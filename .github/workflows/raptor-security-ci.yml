@@ -93,7 +93,7 @@ jobs:
       - name: Run Bandit Python SAST (High Severity Gate)
         run: |
           bandit -r backend/app start.py -ll -f json -o bandit-report.json || true
-          bandit -r backend/app start.py -lll --severity-level high
+          bandit -r backend/app start.py --severity-level high
 
       - name: Run Python Dependency SCA (pip-audit)
         run: |
@@ -202,6 +202,7 @@ jobs:
   build-windows-msi:
     name: Build Windows MSI Installer Artifact
     runs-on: windows-latest
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: [raptor-security-scan, lean4-formal-proof-and-tests]
     steps:
       - name: Checkout repository

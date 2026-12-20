@@ -33,9 +33,12 @@ USER_AGENT = "BuilderCost-Solo-PR-Ship/1.0"
 
 
 def run_git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["BUILDERCOST_SKIP_POST_COMMIT_HOOK"] = "1"
     return subprocess.run(
         ["git", *args],
         cwd=str(REPO_ROOT),
+        env=env,
         text=True,
         encoding="utf-8",
         capture_output=True,
@@ -139,22 +142,39 @@ def main() -> int:
     pr_sha = pr["head"]["sha"]
     print(f"      Opened PR #{pr_num}: {pr_url}")
 
-    print("[4/5] Waiting for Invariant Review Bot and RAPTOR / Lean 4 check-runs...")
+    REQUIRED_CHECKS = {
+        "RAPTOR Security Scan (Semgrep, Bandit, Gitleaks, SCA)",
+        "CodeQL SAST (python)",
+        "CodeQL SAST (javascript-typescript)",
+        "Lean 4 Formal Verification & Backend Security Tests",
+    }
+
+    print("[4/5] Waiting for Invariant Review Bot and all required RAPTOR / CodeQL / Lean 4 check-runs...")
     deadline = time.monotonic() + args.wait_timeout
     attempt = 0
     while time.monotonic() < deadline:
         attempt += 1
         time.sleep(10)
-        _, checks = gh_api(token, "GET", f"/commits/{pr_sha}/check-runs")
+        _, checks = gh_api(token, "GET", f"/commits/{pr_sha}/check-runs?per_page=100")
         runs = checks.get("check_runs", []) if isinstance(checks, dict) else []
         failed = [r for r in runs if r.get("conclusion") in ("failure", "cancelled", "timed_out", "action_required")]
         if failed:
             raise RuntimeError(f"CI check failed on PR #{pr_num}: {[(r.get('name'), r.get('conclusion')) for r in failed]}")
         pending = [r for r in runs if r.get("status") != "completed"]
-        if len(runs) > 0 and not pending:
-            print(f"      All {len(runs)} check-run(s) passed cleanly!")
+        passed_names = {
+            r.get("name")
+            for r in runs
+            if r.get("status") == "completed" and r.get("conclusion") in ("success", "neutral", "skipped")
+        }
+        missing_required = sorted(REQUIRED_CHECKS - passed_names)
+        if not missing_required and not pending and len(runs) >= len(REQUIRED_CHECKS):
+            print(f"      All {len(runs)} check-run(s) including all 4 required security/Lean4 gates passed cleanly!")
             break
-        print(f"      Waiting ({attempt}): total={len(runs)}, pending={len(pending)}...")
+        print(
+            f"      Waiting ({attempt}): total={len(runs)}, pending={len(pending)}, "
+            f"awaiting_required={len(missing_required)}...",
+            flush=True,
+        )
     else:
         raise TimeoutError(f"Timed out waiting for CI checks on PR #{pr_num}: {pr_url}")
 
