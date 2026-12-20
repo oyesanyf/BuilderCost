@@ -617,8 +617,23 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def ensure_git_hooks_configured() -> None:
+    """Keep `.githooks` active so every local commit on `main` ships via solo PR."""
+    if (ROOT_DIR / ".git").exists() and (ROOT_DIR / ".githooks" / "post-commit").is_file():
+        git_exe = shutil.which("git")
+        if git_exe:
+            subprocess.run(
+                [git_exe, "config", "core.hooksPath", ".githooks"],
+                cwd=str(ROOT_DIR),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
+    ensure_git_hooks_configured()
     env = os.environ.copy()
 
     venv_python = ensure_python_venv()

@@ -61,6 +61,11 @@ BuilderCost Studio is configured specifically for a **single solo owner (`@oyesa
   python scripts/solo_pr_ship.py --title "feat: ..."
   ```
   Creates a `pr/solo-*` branch, opens a PR against protected `main`, verifies security invariants via `auto-review-bot.yml` (blocking binaries, `.env`, `.db`, private keys, Lean 4 `sorry`, and unsafe workflow permissions), waits for RAPTOR & Lean 4 checks, and squash-merges cleanly.
+- **Always-On Automatic Post-Commit Hook (`.githooks/post-commit`)**:
+  ```powershell
+  git config core.hooksPath .githooks
+  ```
+  Once enabled (configured automatically in this workspace), **every `git commit` on `main` automatically invokes `scripts/solo_pr_ship.py`** to branch to `pr/solo-*`, open a Pull Request, run `auto-review-bot.yml` + `raptor-security-ci.yml` (Semgrep, Bandit, Gitleaks, CodeQL, Lean 4 proofs & 75 tests, Windows MSI build), squash-merge into protected `main`, delete the feature branch, and sync local `main`.
 - **GitHub Release MSI Publishing (`scripts/upload_msi_release.py`)**:
   ```powershell
   python scripts/upload_msi_release.py --version 1.0.0
