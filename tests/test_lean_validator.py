@@ -394,5 +394,11 @@ def test_api_estimate_recalculate_with_developer_price_edits_passes_lean4_and_te
         assert rec["tiers"]["low"]["totals"]["grand_total_cents"] <= rec["tiers"]["medium"]["totals"]["grand_total_cents"]
         assert rec["tiers"]["medium"]["totals"]["grand_total_cents"] <= rec["tiers"]["high"]["totals"]["grand_total_cents"]
 
+        # 5-Phase Rollup MUST form an exact mutually-exclusive 100.0% partition of Grand Total across all 3 tiers
+        phases = rec["benchmark_comparison"]["five_phase_breakdown"]
+        assert abs(sum(p["low_usd"] for p in phases) - rec["tiers"]["low"]["totals"]["grand_total_usd"]) < 0.05
+        assert abs(sum(p["medium_usd"] for p in phases) - rec["tiers"]["medium"]["totals"]["grand_total_usd"]) < 0.05
+        assert abs(sum(p["high_usd"] for p in phases) - rec["tiers"]["high"]["totals"]["grand_total_usd"]) < 0.05
+
 
 

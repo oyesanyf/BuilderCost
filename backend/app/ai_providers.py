@@ -531,8 +531,11 @@ def _build_cad_pdf_fallback_extraction(
             {"trade": "Concrete & Foundation", "hours": round(conditioned_sqft * 0.12, 1)},
             {"trade": "Rough Carpentry & Framing", "hours": round(conditioned_sqft * 0.24, 1)},
             {"trade": "Roofing & Exterior Envelope", "hours": round(conditioned_sqft * 0.11, 1)},
-            {"trade": "Electrical, Plumbing & HVAC", "hours": round(conditioned_sqft * 0.26, 1)},
-            {"trade": "Insulation, Drywall & Interior Finishes", "hours": round(conditioned_sqft * 0.25, 1)},
+            {"trade": "Plumbing Rough-In & Trim", "hours": round(conditioned_sqft * 0.088, 1)},
+            {"trade": "Electrical Rough-In & Trim", "hours": round(conditioned_sqft * 0.092, 1)},
+            {"trade": "HVAC Ductwork & Equipment", "hours": round(conditioned_sqft * 0.060, 1)},
+            {"trade": "Insulation & Drywall", "hours": round(conditioned_sqft * 0.120, 1)},
+            {"trade": "Interior Trim, Cabinetry & Paint", "hours": round(conditioned_sqft * 0.132, 1)},
         ],
     }
     return normalize_extracted_payload(payload, fallback_vision_notes=notes)

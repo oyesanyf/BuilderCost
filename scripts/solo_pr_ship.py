@@ -147,11 +147,13 @@ def main() -> int:
         "CodeQL SAST (python)",
         "CodeQL SAST (javascript-typescript)",
         "Lean 4 Formal Verification & Backend Security Tests",
+        "Security Invariant Gate & Solo-Dev Review",
     }
 
     print("[4/5] Waiting for Invariant Review Bot and all required RAPTOR / CodeQL / Lean 4 check-runs...")
     deadline = time.monotonic() + args.wait_timeout
     attempt = 0
+    required_ready_since: Optional[float] = None
     while time.monotonic() < deadline:
         attempt += 1
         time.sleep(10)
@@ -161,15 +163,30 @@ def main() -> int:
         if failed:
             raise RuntimeError(f"CI check failed on PR #{pr_num}: {[(r.get('name'), r.get('conclusion')) for r in failed]}")
         pending = [r for r in runs if r.get("status") != "completed"]
+        in_progress = [r for r in pending if r.get("status") == "in_progress"]
         passed_names = {
             r.get("name")
             for r in runs
             if r.get("status") == "completed" and r.get("conclusion") in ("success", "neutral", "skipped")
         }
         missing_required = sorted(REQUIRED_CHECKS - passed_names)
-        if not missing_required and not pending and len(runs) >= len(REQUIRED_CHECKS):
-            print(f"      All {len(runs)} check-run(s) including all 4 required security/Lean4 gates passed cleanly!")
-            break
+        if not missing_required:
+            if not pending:
+                print(f"      All {len(runs)} check-run(s) including all required security/Lean4 gates passed cleanly!")
+                break
+            if required_ready_since is None:
+                required_ready_since = time.monotonic()
+            # GitHub's synthetic SARIF aggregation check-runs (e.g. 'CodeQL', 'Semgrep OSS')
+            # can remain 'queued' even after every workflow job succeeds and the PR is mergeable.
+            if not in_progress and (time.monotonic() - required_ready_since) >= 20.0:
+                _, pr_info = gh_api(token, "GET", f"/pulls/{pr_num}")
+                if isinstance(pr_info, dict) and pr_info.get("mergeable_state") == "clean":
+                    queued_names = [r.get("name") for r in pending]
+                    print(
+                        f"      All {len(REQUIRED_CHECKS)} required gates passed and PR is clean "
+                        f"(skipping lingering queued check-runs: {queued_names})!"
+                    )
+                    break
         print(
             f"      Waiting ({attempt}): total={len(runs)}, pending={len(pending)}, "
             f"awaiting_required={len(missing_required)}...",

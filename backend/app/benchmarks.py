@@ -474,68 +474,70 @@ def compute_five_phase_breakdown(
     totals_med: EstimateTotals,
     totals_high: EstimateTotals,
 ) -> list[BenchmarkPhaseBreakdown]:
-    """Roll up itemized Lean-verified materials, labor, permits, and overhead into the 5 executive construction phases."""
+    """Mutually-exclusive partition of Lean-verified materials, labor, permits, and overhead into 5 executive phases.
 
-    def _cat_sum(items: list[MaterialLineItem], cats: set[str]) -> float:
-        return sum(m.adjusted_total_usd for m in items if m.category in cats)
-
-    def _labor_sum(items: list[LaborLineItem], keywords: tuple[str, ...]) -> float:
-        return sum(l.adjusted_total_usd for l in items if any(k in l.trade.lower() for k in keywords))
-
-    def _phase_triplet(
-        mat_cats: set[str],
-        lab_keys: tuple[str, ...],
-        extra_low: float = 0.0,
-        extra_med: float = 0.0,
-        extra_high: float = 0.0,
-    ) -> tuple[float, float, float]:
-        lo = round(_cat_sum(materials_low, mat_cats) + _labor_sum(labor_low, lab_keys) + extra_low, 2)
-        md = round(_cat_sum(materials_med, mat_cats) + _labor_sum(labor_med, lab_keys) + extra_med, 2)
-        hi = round(_cat_sum(materials_high, mat_cats) + _labor_sum(labor_high, lab_keys) + extra_high, 2)
-        return lo, md, hi
-
-    p1_lo, p1_md, p1_hi = _phase_triplet(
-        {"sitework", "foundation", "masonry_concrete", "framing"},
-        ("excavat", "site", "concrete", "foundation", "masonry", "rebar", "framing", "carpentry", "formwork"),
-    )
-    p2_lo, p2_md, p2_hi = _phase_triplet(
-        {"exterior", "roofing", "windows_doors"},
-        ("roof", "siding", "exterior", "window"),
-    )
-    p3_lo, p3_md, p3_hi = _phase_triplet(
-        {"plumbing", "electrical", "hvac"},
-        ("plumb", "electr", "hvac", "mechanical", "sprinkler"),
-    )
-    p4_lo, p4_md, p4_hi = _phase_triplet(
-        {"insulation", "ceiling", "interior_finishes"},
-        ("insulation", "drywall", "ceiling", "pop", "interior", "cabinet", "floor", "trim", "paint"),
-    )
-    # Phase 5: Soft costs, county permits, utility taps, debris hauling & GC overhead/contingency
-    p5_lo, p5_md, p5_hi = _phase_triplet(
-        {"permits_approvals", "debris_waste"},
-        ("debris", "cleanout", "waste"),
-        extra_low=totals_low.overhead_usd,
-        extra_med=totals_med.overhead_usd,
-        extra_high=totals_high.overhead_usd,
+    Every material item and every labor trade belongs to EXACTLY ONE phase so the 5 phases always
+    sum to 100.0% of the exact Lean 4 verified grand total across Low, Medium, and High tiers.
+    """
+    phase_names = (
+        "Site Work, Foundation & Structural Shell",
+        "Exterior Envelope, Roofing & Openings",
+        "MEP Rough-Ins & Fire Protection",
+        "Insulation, Ceilings & Interior Finishes",
+        "Soft Costs, County/Utility Fees, Debris & Contingency",
     )
 
-    grand_med = max(1.0, totals_med.grand_total_usd)
-    phases = [
-        ("Site Work, Foundation & Structural Shell", p1_lo, p1_md, p1_hi),
-        ("Exterior Envelope, Roofing & Openings", p2_lo, p2_md, p2_hi),
-        ("MEP Rough-Ins & Fire Protection", p3_lo, p3_md, p3_hi),
-        ("Insulation, Ceilings & Interior Finishes", p4_lo, p4_md, p4_hi),
-        ("Soft Costs, County/Utility Fees, Debris & Contingency", p5_lo, p5_md, p5_hi),
-    ]
+    def _classify_material(cat: str) -> int:
+        c = (cat or "").lower()
+        if c in ("sitework", "site_work", "foundation", "masonry_concrete", "framing"):
+            return 0
+        if c in ("exterior", "roofing", "windows_doors"):
+            return 1
+        if c in ("plumbing", "electrical", "hvac"):
+            return 2
+        if c in ("insulation", "ceiling", "interior_finishes"):
+            return 3
+        return 4  # permits_approvals, debris_waste, or other soft costs
+
+    def _classify_labor(trade: str) -> int:
+        t = (trade or "").lower()
+        # Check specific disjoint trades BEFORE broad words like "site" or "trim"
+        if any(k in t for k in ("debris", "cleanout", "waste", "haul")):
+            return 4
+        if any(k in t for k in ("sprinkler", "nfpa", "plumb", "electr", "hvac", "mechanical")):
+            return 2
+        if any(k in t for k in ("roof", "siding", "exterior", "brick veneer", "window")):
+            return 1
+        if any(k in t for k in ("insulation", "drywall", "ceiling", "pop", "interior", "cabinet", "floor", "paint", "finish", "trim")):
+            return 3
+        return 0  # excavation, grading, concrete, foundation, masonry, rebar, framing, carpentry
+
+    def _partition_tier(
+        mats: list[MaterialLineItem],
+        labs: list[LaborLineItem],
+        overhead_usd: float,
+    ) -> list[float]:
+        buckets = [0.0, 0.0, 0.0, 0.0, float(overhead_usd)]
+        for m in mats:
+            buckets[_classify_material(m.category)] += float(m.adjusted_total_usd)
+        for l in labs:
+            buckets[_classify_labor(l.trade)] += float(l.adjusted_total_usd)
+        return [round(v, 2) for v in buckets]
+
+    lo_b = _partition_tier(materials_low, labor_low, totals_low.overhead_usd)
+    md_b = _partition_tier(materials_med, labor_med, totals_med.overhead_usd)
+    hi_b = _partition_tier(materials_high, labor_high, totals_high.overhead_usd)
+
+    grand_med = max(1.0, float(totals_med.grand_total_usd))
     return [
         BenchmarkPhaseBreakdown(
-            phase=name,
-            low_usd=lo,
-            medium_usd=md,
-            high_usd=hi,
-            share_of_total_pct=round((md / grand_med) * 100.0, 1),
+            phase=phase_names[i],
+            low_usd=lo_b[i],
+            medium_usd=md_b[i],
+            high_usd=hi_b[i],
+            share_of_total_pct=round((md_b[i] / grand_med) * 100.0, 1),
         )
-        for name, lo, md, hi in phases
+        for i in range(5)
     ]
 
 
