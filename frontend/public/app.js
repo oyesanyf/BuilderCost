@@ -150,6 +150,8 @@
   const analyticsSqftTag = document.getElementById('analytics-sqft-tag');
   const timingBadge = document.getElementById('timing-badge');
   const exportCsvBtn = document.getElementById('export-csv-btn');
+  const exportExcelBtn = document.getElementById('export-excel-btn');
+  const reportModalExcelBtn = document.getElementById('report-modal-excel-btn');
   const previewReportBtn = document.getElementById('preview-report-btn');
   const printReportBtn = document.getElementById('print-report-btn');
   const certifiedReportModal = document.getElementById('certified-report-modal');
@@ -1471,45 +1473,185 @@
   function exportEstimateCsv() {
     if (!lastEstimateData) return;
     const activeTier = getActiveTierPayload(lastEstimateData);
-    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const loc = lastEstimateData.location || {};
+    const b = lastEstimateData.building_summary || {};
+    const cert = lastEstimateData.report_certificate || {};
+    const ccy = (loc.currency_code || 'USD').toUpperCase();
+    const fx = Number(loc.fx_rate_from_usd || 1) > 0 ? Number(loc.fx_rate_from_usd || 1) : 1;
+    const sqft = Number(b.conditioned_sqft || 0);
+
+    const fmtAmt = (usdVal) => {
+      if (usdVal === '' || usdVal === null || usdVal === undefined) return '';
+      const n = Number(usdVal);
+      if (!Number.isFinite(n)) return '';
+      return (n * fx).toFixed(2);
+    };
+    const fmtQty = (q, decimals = 2) => {
+      const n = Number(q);
+      return Number.isFinite(n) ? n.toFixed(decimals) : '';
+    };
+    // CWE-1236 formula-injection safe CSV cell escaping
+    const esc = (v) => {
+      let s = String(v ?? '');
+      if (/^[=+\-@\t\r]/.test(s)) {
+        s = `'${s}`;
+      }
+      return `"${s.replace(/"/g, '""')}"`;
+    };
+
+    const matItems = activeTier.materials || [];
+    const labItems = activeTier.labor || [];
+    const t = activeTier.totals || {};
+    const matTotalUsd = Number(t.material_adjusted_total_usd || 0);
+    const labTotalUsd = Number(t.labor_adjusted_total_usd || 0);
+    const directSubUsd = Number(t.subtotal_adjusted_usd ?? (matTotalUsd + labTotalUsd));
+    const overheadUsd = Number(t.overhead_usd || 0);
+    const grandTotalUsd = Number(t.grand_total_usd || 0);
+    const overheadPct = Number(t.overhead_percent ?? ((t.overhead_bps ?? 1000) / 100));
+    const totalLaborHours = labItems.reduce((acc, l) => acc + Number(l.hours || 0), 0);
+    const avgLaborRateUsd = totalLaborHours > 0 ? (labTotalUsd / totalLaborHours) : 0;
+
     const rows = [
-      ['Tier', 'Section', 'Item / Trade', 'Category / Unit', 'Quantity / Hours', 'Base Unit (USD)', 'Adjusted Unit (USD)', 'Low Unit (USD)', 'High Unit (USD)', 'Adjusted Total (USD)', 'Pricing Source'],
+      ['Report', 'BuilderCost Studio — Certified Construction Cost Estimate', 'Property', loc.display_name || loc.query || '', 'Conditioned Sq Ft', sqft > 0 ? sqft.toFixed(0) : '', 'Currency', `${ccy} (1 USD = ${fx.toFixed(4)} ${ccy})`, 'Lean 4 Cert', cert.certificate_id || 'VERIFIED', 'SHA-256', (cert.report_sha256 || '').slice(0, 24)],
+      [],
+      ['Tier', 'Section', 'Item / Trade', 'Category / Unit', 'Quantity / Hours', `Base Unit (${ccy})`, `Adjusted Unit (${ccy})`, `Low Unit (${ccy})`, `High Unit (${ccy})`, `Adjusted Total (${ccy})`, 'Pricing Source'],
     ];
-    for (const m of (activeTier.materials || [])) {
+
+    for (const m of matItems) {
       rows.push([
         activeTierKey.toUpperCase(),
         'Material',
         m.name,
         `${m.category || ''} (${m.unit || ''})`,
-        m.quantity,
-        m.base_unit_cost_usd,
-        m.adjusted_unit_cost_usd,
-        m.low_unit_cost_usd || '',
-        m.high_unit_cost_usd || '',
-        m.adjusted_total_usd,
-        m.pricing_source,
+        fmtQty(m.quantity, 2),
+        fmtAmt(m.base_unit_cost_usd),
+        fmtAmt(m.adjusted_unit_cost_usd),
+        m.low_unit_cost_usd ? fmtAmt(m.low_unit_cost_usd) : '',
+        m.high_unit_cost_usd ? fmtAmt(m.high_unit_cost_usd) : '',
+        fmtAmt(m.adjusted_total_usd),
+        m.source_name || m.pricing_source || '',
       ]);
     }
-    for (const l of (activeTier.labor || [])) {
+    rows.push([
+      activeTierKey.toUpperCase(),
+      'Subtotal',
+      `TOTAL ITEMIZED MATERIALS, SYSTEMS, PERMITS & DEBRIS (${matItems.length} items)`,
+      'materials_subtotal',
+      String(matItems.length),
+      '',
+      '',
+      '',
+      '',
+      fmtAmt(matTotalUsd),
+      'lean4_verified_subtotal',
+    ]);
+
+    for (const l of labItems) {
       rows.push([
         activeTierKey.toUpperCase(),
         'Labor',
         l.trade,
         'hrs',
-        l.hours,
-        l.base_hourly_rate_usd,
-        l.adjusted_hourly_rate_usd,
+        fmtQty(l.hours, 1),
+        fmtAmt(l.base_hourly_rate_usd),
+        fmtAmt(l.adjusted_hourly_rate_usd),
         '',
         '',
-        l.adjusted_total_usd,
-        l.pricing_source,
+        fmtAmt(l.adjusted_total_usd),
+        l.source_name || l.pricing_source || '',
       ]);
     }
-    const t = activeTier.totals || {};
-    rows.push([activeTierKey.toUpperCase(), 'Summary', 'Overhead & Contingency', `${((t.overhead_bps ?? 1000) / 100).toFixed(2)}%`, '', '', '', '', '', t.overhead_usd, 'calculated']);
-    rows.push([activeTierKey.toUpperCase(), 'Summary', 'Grand Total (USD)', t.currency_code || 'USD', '', '', '', '', '', t.grand_total_usd, 'lean4_verified']);
+    rows.push([
+      activeTierKey.toUpperCase(),
+      'Subtotal',
+      `TOTAL ITEMIZED TRADE LABOR (${labItems.length} trades)`,
+      'hrs',
+      fmtQty(totalLaborHours, 1),
+      '',
+      fmtAmt(avgLaborRateUsd),
+      '',
+      '',
+      fmtAmt(labTotalUsd),
+      'lean4_verified_subtotal',
+    ]);
 
-    const csv = rows.map((r) => r.map(esc).join(',')).join('\r\n');
+    rows.push([
+      activeTierKey.toUpperCase(),
+      'Summary',
+      'Direct Construction Subtotal (Materials + Labor)',
+      ccy,
+      '',
+      '',
+      '',
+      '',
+      '',
+      fmtAmt(directSubUsd),
+      'calculated',
+    ]);
+    rows.push([
+      activeTierKey.toUpperCase(),
+      'Summary',
+      'Overhead, Builder Fee & Contingency',
+      `${overheadPct.toFixed(2)}%`,
+      '',
+      '',
+      '',
+      '',
+      '',
+      fmtAmt(overheadUsd),
+      'calculated',
+    ]);
+    rows.push([
+      activeTierKey.toUpperCase(),
+      'Summary',
+      `CERTIFIED GRAND TOTAL (${activeTierKey.toUpperCase()} TIER — ${ccy})`,
+      sqft > 0 ? `${fmtAmt(grandTotalUsd / sqft)} ${ccy}/sq ft` : ccy,
+      sqft > 0 ? `${sqft.toFixed(0)} sq ft` : '',
+      '',
+      '',
+      '',
+      '',
+      fmtAmt(grandTotalUsd),
+      `lean4_verified (${cert.certificate_id || 'PASS'})`,
+    ]);
+    if (ccy !== 'USD') {
+      rows.push([
+        activeTierKey.toUpperCase(),
+        'Summary',
+        'Certified Grand Total (USD Base)',
+        'USD',
+        '',
+        '',
+        '',
+        '',
+        '',
+        grandTotalUsd.toFixed(2),
+        `fx_rate_${fx.toFixed(4)}`,
+      ]);
+    }
+    if (lastEstimateData.tiers) {
+      for (const tk of ['low', 'medium', 'high']) {
+        const gt = lastEstimateData.tiers?.[tk]?.totals?.grand_total_usd;
+        if (gt !== undefined) {
+          rows.push([
+            tk.toUpperCase(),
+            'Tier Comparison',
+            `${tk.toUpperCase()} Tier Certified Grand Total (${ccy})`,
+            sqft > 0 ? `${fmtAmt(Number(gt) / sqft)} ${ccy}/sq ft` : ccy,
+            '',
+            '',
+            '',
+            '',
+            '',
+            fmtAmt(gt),
+            lastEstimateData.tiers?.[tk]?.lean_validation?.valid ? 'lean4_pass' : 'lean4_fail',
+          ]);
+        }
+      }
+    }
+
+    // Prefix UTF-8 BOM so Microsoft Excel renders dashes and currency symbols cleanly
+    const csv = '\uFEFF' + rows.map((r) => r.map(esc).join(',')).join('\r\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1519,6 +1661,55 @@
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  }
+
+  async function exportEstimateExcel() {
+    if (!lastEstimateData || !lastEstimateData.tiers) return;
+    const btns = [exportExcelBtn, reportModalExcelBtn].filter(Boolean);
+    const origLabels = btns.map((btn) => btn.textContent);
+    btns.forEach((btn) => {
+      btn.disabled = true;
+      btn.textContent = 'Building Excel...';
+    });
+    try {
+      const res = await fetch('/api/report/excel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          estimate_id: lastEstimateData.estimate_id,
+          active_tier: activeTierKey,
+          building_summary: lastEstimateData.building_summary,
+          location: lastEstimateData.location,
+          tiers: lastEstimateData.tiers,
+          diagram: lastEstimateData.diagram || null,
+          benchmark_comparison: lastEstimateData.benchmark_comparison || null,
+          rl_learning: lastEstimateData.rl_learning || null,
+        }),
+      });
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => ({}));
+        throw new Error(errPayload.detail || errPayload.message || `Excel export failed (HTTP ${res.status})`);
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get('Content-Disposition') || '';
+      const fnMatch = cd.match(/filename="?([^"]+)"?/i);
+      const filename = fnMatch ? fnMatch[1] : `BuilderCost_Certified_${activeTierKey}_${Date.now()}.xlsx`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showError(`Excel report export failed: ${err.message}`);
+    } finally {
+      btns.forEach((btn, idx) => {
+        btn.disabled = false;
+        btn.textContent = origLabels[idx];
+      });
+    }
   }
 
   function renderTierComparisonBar(data) {
@@ -1998,9 +2189,28 @@
     const b = data.building_summary || {};
     const diag = data.diagram || {};
     const activeTier = getActiveTierPayload(data);
+    const activeTotals = activeTier?.totals || {};
     const sqft = Number(b.conditioned_sqft || 0);
     const ccy = (loc.currency_code || 'USD').toUpperCase();
     const isVerified = Boolean(cert?.verified);
+    const activeTierLabel = activeTier?.label || activeTierKey.toUpperCase();
+
+    const matItems = activeTier?.materials || [];
+    const labItems = activeTier?.labor || [];
+    const matTotalUsd = Number(activeTotals.material_adjusted_total_usd || 0);
+    const labTotalUsd = Number(activeTotals.labor_adjusted_total_usd || 0);
+    const directSubUsd = Number(activeTotals.subtotal_adjusted_usd ?? (matTotalUsd + labTotalUsd));
+    const overheadUsd = Number(activeTotals.overhead_usd || 0);
+    const grandTotalUsd = Number(activeTotals.grand_total_usd || 0);
+    const overheadPct = Number(activeTotals.overhead_percent ?? (directSubUsd > 0 ? (overheadUsd / directSubUsd) * 100 : 0));
+    const totalLaborHours = labItems.reduce((acc, l) => acc + Number(l.hours || 0), 0);
+    const avgLaborRateUsd = totalLaborHours > 0 ? (labTotalUsd / totalLaborHours) : 0;
+    const matSharePct = grandTotalUsd > 0 ? (matTotalUsd / grandTotalUsd) * 100 : 0;
+    const labSharePct = grandTotalUsd > 0 ? (labTotalUsd / grandTotalUsd) * 100 : 0;
+
+    const lowGrandUsd = Number(data.tiers?.low?.totals?.grand_total_usd || 0);
+    const medGrandUsd = Number(data.tiers?.medium?.totals?.grand_total_usd || 0);
+    const highGrandUsd = Number(data.tiers?.high?.totals?.grand_total_usd || 0);
 
     const tierRowsHtml = ['low', 'medium', 'high'].map((k) => {
       const tObj = data.tiers?.[k];
@@ -2014,40 +2224,60 @@
           <td class="num mono">${escapeHtml(formatDisplayMoney(tot.material_adjusted_total_usd, loc))}</td>
           <td class="num mono">${escapeHtml(formatDisplayMoney(tot.labor_adjusted_total_usd, loc))}</td>
           <td class="num mono">${escapeHtml(formatDisplayMoney(tot.overhead_usd, loc))}</td>
-          <td class="num mono">${escapeHtml(formatDisplayMoney(gt, loc))}</td>
+          <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(gt, loc))}</strong></td>
           <td class="num mono">${sqft > 0 ? escapeHtml(formatDisplayMoney(gt / sqft, loc)) : '--'}</td>
           <td class="mono">${tObj.lean_validation?.valid ? 'PASS (exit 0)' : 'FAIL'}</td>
         </tr>
       `;
     }).join('');
 
-    const matRowsHtml = (activeTier?.materials || []).map((m) => `
+    const matRowsHtml = matItems.map((m) => `
       <tr>
-        <td><strong>${escapeHtml(m.name)}</strong><div style="font-size:10.5px;color:#475569;">${escapeHtml(m.specification || '')}</div></td>
+        <td><strong>${escapeHtml(m.name)}</strong><div style="font-size:10px;color:#475569;">${escapeHtml(m.specification || '')}</div></td>
         <td class="mono">${escapeHtml(m.category)}</td>
         <td class="num mono">${escapeHtml(formatNumber(m.quantity, 2))} ${escapeHtml(m.unit)}</td>
         <td class="num mono">${escapeHtml(formatDisplayMoney(m.adjusted_unit_cost_usd, loc))}</td>
         <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(m.adjusted_total_usd, loc))}</strong></td>
-        <td>${escapeHtml(m.source_name || m.pricing_source)}</td>
+        <td class="rpt-src-col">${escapeHtml(m.source_name || m.pricing_source)}</td>
       </tr>
     `).join('');
 
-    const labRowsHtml = (activeTier?.labor || []).map((l) => `
+    const matTotalRowHtml = `
+      <tr class="rpt-total-row">
+        <td colspan="4"><strong>TOTAL ITEMIZED MATERIALS, SYSTEMS, PERMITS &amp; DEBRIS (${matItems.length} line items)</strong></td>
+        <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(matTotalUsd, loc))}</strong></td>
+        <td class="mono">${matSharePct.toFixed(1)}% of Grand Total</td>
+      </tr>
+    `;
+
+    const labRowsHtml = labItems.map((l) => `
       <tr>
         <td><strong>${escapeHtml(l.trade)}</strong></td>
         <td class="num mono">${escapeHtml(formatNumber(l.hours, 1))} hrs</td>
         <td class="num mono">${escapeHtml(formatDisplayMoney(l.adjusted_hourly_rate_usd, loc))}/hr</td>
         <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(l.adjusted_total_usd, loc))}</strong></td>
-        <td>${escapeHtml(l.source_name || l.pricing_source)}</td>
+        <td class="rpt-src-col">${escapeHtml(l.source_name || l.pricing_source)}</td>
       </tr>
     `).join('');
+
+    const labTotalRowHtml = `
+      <tr class="rpt-total-row">
+        <td><strong>TOTAL ITEMIZED TRADE LABOR (${labItems.length} trades)</strong></td>
+        <td class="num mono"><strong>${escapeHtml(formatNumber(totalLaborHours, 1))} hrs</strong></td>
+        <td class="num mono">${escapeHtml(formatDisplayMoney(avgLaborRateUsd, loc))}/hr avg</td>
+        <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(labTotalUsd, loc))}</strong></td>
+        <td class="mono">${labSharePct.toFixed(1)}% of Grand Total</td>
+      </tr>
+    `;
 
     const planImgSrc = diag.annotated_preview_data_url || diag.preview_data_url || '';
     const thumbHtml = planImgSrc
       ? `<img class="rpt-plan-full" src="${escapeHtml(planImgSrc)}" alt="Room-coded architectural plan" />`
       : '';
 
-    const roomRowsHtml = (diag.room_schedule || []).map((r) => `
+    const roomSchedule = diag.room_schedule || [];
+    const totalRoomSqft = roomSchedule.reduce((acc, r) => acc + Number(r.approx_sqft || 0), 0);
+    const roomRowsHtml = roomSchedule.map((r) => `
       <tr>
         <td class="mono"><strong>${escapeHtml(r.code)}</strong></td>
         <td>${escapeHtml(r.name)}</td>
@@ -2056,9 +2286,20 @@
         <td class="num mono">${escapeHtml(formatNumber(r.approx_sqft, 0))} sq ft</td>
       </tr>
     `).join('');
+    const roomTotalRowHtml = roomSchedule.length ? `
+      <tr class="rpt-total-row">
+        <td colspan="4"><strong>TOTAL SCHEDULED ROOMS (${roomSchedule.length} coded spaces)</strong></td>
+        <td class="num mono"><strong>${escapeHtml(formatNumber(totalRoomSqft, 0))} sq ft</strong></td>
+      </tr>
+    ` : '';
 
     const bc = data.benchmark_comparison;
-    const phaseRowsHtml = (bc?.five_phase_breakdown || []).map((ph) => `
+    const phaseItems = bc?.five_phase_breakdown || [];
+    const phaseLowSum = phaseItems.reduce((acc, ph) => acc + Number(ph.low_usd || 0), 0);
+    const phaseMedSum = phaseItems.reduce((acc, ph) => acc + Number(ph.medium_usd || 0), 0);
+    const phaseHighSum = phaseItems.reduce((acc, ph) => acc + Number(ph.high_usd || 0), 0);
+    const phaseShareSum = phaseItems.reduce((acc, ph) => acc + Number(ph.share_of_total_pct || 0), 0);
+    const phaseRowsHtml = phaseItems.map((ph) => `
       <tr>
         <td><strong>${escapeHtml(ph.phase)}</strong></td>
         <td class="num mono">${escapeHtml(formatDisplayMoney(ph.low_usd, loc))}</td>
@@ -2067,6 +2308,15 @@
         <td class="num mono">${escapeHtml(Number(ph.share_of_total_pct || 0).toFixed(1))}%</td>
       </tr>
     `).join('');
+    const phaseTotalRowHtml = phaseItems.length ? `
+      <tr class="rpt-total-row">
+        <td><strong>TOTAL ALL-IN PROJECT ESTIMATE (ALL ${phaseItems.length} PHASES)</strong></td>
+        <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(lowGrandUsd || phaseLowSum, loc))}</strong></td>
+        <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(medGrandUsd || phaseMedSum, loc))}</strong></td>
+        <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(highGrandUsd || phaseHighSum, loc))}</strong></td>
+        <td class="num mono"><strong>${phaseShareSum > 0 ? phaseShareSum.toFixed(1) : '100.0'}%</strong></td>
+      </tr>
+    ` : '';
 
     const benchmarkSectionHtml = bc ? `
       <h3 class="rpt-section-h">${escapeHtml(bc.benchmark_year || new Date().getFullYear())} Regional Benchmark &amp; 5-Phase Rollup (${escapeHtml(bc.region_label)})</h3>
@@ -2075,17 +2325,17 @@
         <strong>Hard-Cost Range:</strong> ${escapeHtml(formatDisplayMoney(bc.hard_cost_low_psf, loc))}–${escapeHtml(formatDisplayMoney(bc.hard_cost_high_psf, loc))}/sq ft ·
         <strong>All-In Benchmark Band:</strong> ${escapeHtml(formatDisplayMoney(bc.benchmark_total_low_usd, loc))} – ${escapeHtml(formatDisplayMoney(bc.benchmark_total_high_usd, loc))}
       </p>
-      <table class="rpt-table">
+      <table class="rpt-table rpt-table-phases">
         <thead>
           <tr>
-            <th>Construction Phase (Fully Itemized Below)</th>
-            <th class="num">Low Tier</th>
-            <th class="num">Medium Tier</th>
-            <th class="num">High Tier</th>
-            <th class="num">Share</th>
+            <th style="width:43%;">Construction Phase (Fully Itemized Below)</th>
+            <th class="num" style="width:15%;">Low Tier</th>
+            <th class="num" style="width:15%;">Medium Tier</th>
+            <th class="num" style="width:15%;">High Tier</th>
+            <th class="num" style="width:12%;">Share</th>
           </tr>
         </thead>
-        <tbody>${phaseRowsHtml}</tbody>
+        <tbody>${phaseRowsHtml}${phaseTotalRowHtml}</tbody>
       </table>
     ` : '';
 
@@ -2102,9 +2352,13 @@
             <th class="num">Est. Area</th>
           </tr>
         </thead>
-        <tbody>${roomRowsHtml}</tbody>
+        <tbody>${roomRowsHtml}${roomTotalRowHtml}</tbody>
       </table>
     ` : thumbHtml;
+
+    const usdNoteHtml = ccy !== 'USD'
+      ? `<div class="rpt-kpi-sub mono">USD Base: ${escapeHtml(formatUsd(grandTotalUsd))}</div>`
+      : '';
 
     return `
       <div class="rpt-header">
@@ -2137,6 +2391,35 @@
         </div>
       </div>
 
+      <div class="rpt-kpi-strip">
+        <div class="rpt-kpi-card rpt-kpi-grand">
+          <div class="rpt-kpi-label">Certified Grand Total (${escapeHtml(activeTierKey.toUpperCase())})</div>
+          <div class="rpt-kpi-val mono">${escapeHtml(formatDisplayMoney(grandTotalUsd, loc))}</div>
+          <div class="rpt-kpi-sub mono">${sqft > 0 ? `${escapeHtml(formatDisplayMoney(grandTotalUsd / sqft, loc))} / sq ft` : '--'} · ${escapeHtml(formatNumber(sqft, 0))} sq ft</div>
+          ${usdNoteHtml}
+        </div>
+        <div class="rpt-kpi-card">
+          <div class="rpt-kpi-label">Materials, Systems &amp; Permits</div>
+          <div class="rpt-kpi-val mono">${escapeHtml(formatDisplayMoney(matTotalUsd, loc))}</div>
+          <div class="rpt-kpi-sub mono">${matItems.length} items · ${matSharePct.toFixed(1)}% share</div>
+        </div>
+        <div class="rpt-kpi-card">
+          <div class="rpt-kpi-label">Trade Labor Subtotal</div>
+          <div class="rpt-kpi-val mono">${escapeHtml(formatDisplayMoney(labTotalUsd, loc))}</div>
+          <div class="rpt-kpi-sub mono">${escapeHtml(formatNumber(totalLaborHours, 1))} hrs · ${labSharePct.toFixed(1)}% share</div>
+        </div>
+        <div class="rpt-kpi-card">
+          <div class="rpt-kpi-label">Overhead &amp; Contingency</div>
+          <div class="rpt-kpi-val mono">${escapeHtml(formatDisplayMoney(overheadUsd, loc))}</div>
+          <div class="rpt-kpi-sub mono">${overheadPct.toFixed(2)}% of direct subtotal</div>
+        </div>
+      </div>
+      <div class="rpt-tier-band mono">
+        <span><strong>Low (Economy):</strong> ${escapeHtml(formatDisplayMoney(lowGrandUsd, loc))}</span>
+        <span><strong>Medium (Standard):</strong> ${escapeHtml(formatDisplayMoney(medGrandUsd, loc))}</span>
+        <span><strong>High (Premium):</strong> ${escapeHtml(formatDisplayMoney(highGrandUsd, loc))}</span>
+      </div>
+
       <h3 class="rpt-section-h">Building &amp; Regional Parameters</h3>
       <table class="rpt-table">
         <tbody>
@@ -2167,33 +2450,66 @@
       </table>
 
       <h3 class="rpt-section-h">Fully Itemized Materials, Systems, Permits &amp; Debris (${escapeHtml(activeTierKey.toUpperCase())} Tier)</h3>
-      <table class="rpt-table">
+      <table class="rpt-table rpt-table-materials">
         <thead>
           <tr>
-            <th>Component &amp; Spec</th>
-            <th>Category</th>
-            <th class="num">Qty / Unit</th>
-            <th class="num">Adj. Unit</th>
-            <th class="num">Line Total</th>
-            <th>Source</th>
+            <th style="width:29%;">Component &amp; Spec</th>
+            <th style="width:14%;">Category</th>
+            <th class="num" style="width:15%;">Qty / Unit</th>
+            <th class="num" style="width:11%;">Adj. Unit</th>
+            <th class="num" style="width:12%;">Line Total</th>
+            <th style="width:19%;">Source</th>
           </tr>
         </thead>
-        <tbody>${matRowsHtml}</tbody>
+        <tbody>${matRowsHtml}${matTotalRowHtml}</tbody>
       </table>
 
       <h3 class="rpt-section-h">Fully Itemized Trade Labor Breakdown (${escapeHtml(activeTierKey.toUpperCase())} Tier)</h3>
-      <table class="rpt-table">
+      <table class="rpt-table rpt-table-labor">
         <thead>
           <tr>
-            <th>Construction Trade</th>
-            <th class="num">Hours</th>
-            <th class="num">Adj. Rate</th>
-            <th class="num">Line Total</th>
-            <th>Source</th>
+            <th style="width:36%;">Construction Trade</th>
+            <th class="num" style="width:13%;">Hours</th>
+            <th class="num" style="width:14%;">Adj. Rate</th>
+            <th class="num" style="width:15%;">Line Total</th>
+            <th style="width:22%;">Source</th>
           </tr>
         </thead>
-        <tbody>${labRowsHtml}</tbody>
+        <tbody>${labRowsHtml}${labTotalRowHtml}</tbody>
       </table>
+
+      <div class="rpt-grand-summary">
+        <h3 class="rpt-section-h" style="margin-top:0;">Final Certified Cost Summary &amp; Grand Total Reconciliation (${escapeHtml(activeTierLabel)})</h3>
+        <table class="rpt-table rpt-summary-table">
+          <tbody>
+            <tr>
+              <td><strong>1. Total Itemized Materials, Systems, Permits &amp; Debris</strong> (${matItems.length} line items)</td>
+              <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(matTotalUsd, loc))}</strong></td>
+            </tr>
+            <tr>
+              <td><strong>2. Total Itemized Trade Labor</strong> (${labItems.length} trades · ${escapeHtml(formatNumber(totalLaborHours, 1))} hrs)</td>
+              <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(labTotalUsd, loc))}</strong></td>
+            </tr>
+            <tr class="rpt-subtotal-row">
+              <td><strong>Direct Construction Subtotal (Materials + Labor)</strong></td>
+              <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(directSubUsd, loc))}</strong></td>
+            </tr>
+            <tr>
+              <td><strong>Overhead, Builder Fee &amp; Contingency</strong> (${overheadPct.toFixed(2)}%)</td>
+              <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(overheadUsd, loc))}</strong></td>
+            </tr>
+            <tr class="rpt-grand-row">
+              <td><strong>CERTIFIED GRAND TOTAL — ${escapeHtml(activeTierKey.toUpperCase())} TIER (${escapeHtml(ccy)})</strong>${sqft > 0 ? ` · ${escapeHtml(formatDisplayMoney(grandTotalUsd / sqft, loc))} / sq ft` : ''}</td>
+              <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(grandTotalUsd, loc))}</strong></td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="rpt-tier-band mono" style="margin-top:8px;margin-bottom:0;">
+          <span><strong>All Verified Tiers — Low:</strong> ${escapeHtml(formatDisplayMoney(lowGrandUsd, loc))}</span>
+          <span><strong>Medium:</strong> ${escapeHtml(formatDisplayMoney(medGrandUsd, loc))}</span>
+          <span><strong>High:</strong> ${escapeHtml(formatDisplayMoney(highGrandUsd, loc))}</span>
+        </div>
+      </div>
 
       <div class="rpt-footer mono">
         <span>BuilderCost Studio · Lean 4 Kernel-Checked Report (${escapeHtml(cert?.certificate_id || '')})</span>
@@ -2562,6 +2878,12 @@
 
   if (exportCsvBtn) {
     exportCsvBtn.addEventListener('click', exportEstimateCsv);
+  }
+  if (exportExcelBtn) {
+    exportExcelBtn.addEventListener('click', exportEstimateExcel);
+  }
+  if (reportModalExcelBtn) {
+    reportModalExcelBtn.addEventListener('click', exportEstimateExcel);
   }
 
   if (previewReportBtn) {

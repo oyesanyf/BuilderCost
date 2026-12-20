@@ -207,3 +207,102 @@ def test_api_report_verify_certifies_accurate_report_and_rejects_tampered(
         assert bad_body["all_tiers_verified"] is False
         assert len(bad_body["errors"]) >= 1
 
+
+def test_api_report_excel_multipage_workbook_formulas_and_tamper_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import openpyxl
+    from conftest import FIXTURES_DIR, MockAIHTTPServer, make_backend_client
+
+    png_path = FIXTURES_DIR / "sample_house_2story.png"
+    with MockAIHTTPServer() as mock:
+        client = make_backend_client(monkeypatch, ollama_url=mock.base_url)
+        with png_path.open("rb") as f:
+            est_resp = client.post(
+                "/api/estimate",
+                files={"diagram": ("sample_house_2story.png", f, "image/png")},
+                data={
+                    "location": "Lanham, MD, USA",
+                    "display_currency": "GBP",
+                    "allow_live_pricing": "false",
+                    "auto_pull_ollama": "false",
+                },
+            )
+        assert est_resp.status_code == 200, est_resp.text
+        est = est_resp.json()
+
+        # Inject a CWE-1236 formula-injection string into an untrusted display label to verify sanitization
+        safe_loc = json.loads(json.dumps(est["location"]))
+        safe_loc["display_name"] = "=HYPERLINK(\"http://evil.invalid\",\"click\")"
+
+        excel_payload = {
+            "estimate_id": est["estimate_id"],
+            "active_tier": "medium",
+            "building_summary": est["building_summary"],
+            "location": safe_loc,
+            "tiers": est["tiers"],
+            "diagram": est.get("diagram"),
+            "benchmark_comparison": est.get("benchmark_comparison"),
+            "rl_learning": est.get("rl_learning"),
+        }
+        xls_resp = client.post("/api/report/excel", json=excel_payload)
+        assert xls_resp.status_code == 200, xls_resp.text
+        assert "spreadsheetml.sheet" in xls_resp.headers.get("content-type", "")
+        assert xls_resp.headers.get("x-lean4-verified") == "true"
+        assert len(xls_resp.headers.get("x-report-sha256", "")) == 64
+
+        wb = openpyxl.load_workbook(io.BytesIO(xls_resp.content), data_only=False)
+        assert wb.sheetnames == [
+            "Executive Summary",
+            "5-Phase & Benchmark",
+            "Materials & Permits",
+            "Trade Labor",
+            "Room Code Schedule",
+            "Lean 4 & Audit Trail",
+        ]
+
+        # Verify live =SUM formulas and cross-sheet totals exist
+        exec_vals = [
+            cell.value
+            for row in wb["Executive Summary"].iter_rows()
+            for cell in row
+            if cell.value is not None
+        ]
+        assert any(isinstance(v, str) and v.startswith("='Materials & Permits'!I") for v in exec_vals)
+        assert any(isinstance(v, str) and v.startswith("='Trade Labor'!F") for v in exec_vals)
+        assert any(isinstance(v, str) and v.startswith("=SUM(") for v in exec_vals)
+        assert any(isinstance(v, str) and "CERTIFIED GRAND TOTAL" in v for v in exec_vals)
+
+        # Verify untrusted formula payload was neutralized (prefixed with apostrophe)
+        assert not any(
+            isinstance(v, str) and v.startswith("=HYPERLINK(")
+            for ws in wb.worksheets
+            for row in ws.iter_rows()
+            for cell in row
+            for v in (cell.value,)
+        )
+
+        mat_vals = [c.value for r in wb["Materials & Permits"].iter_rows() for c in r if c.value is not None]
+        assert any(isinstance(v, str) and v.startswith("=SUM(I") for v in mat_vals)
+
+        lab_vals = [c.value for r in wb["Trade Labor"].iter_rows() for c in r if c.value is not None]
+        assert any(isinstance(v, str) and v.startswith("=SUM(C") for v in lab_vals)
+        assert any(isinstance(v, str) and v.startswith("=SUM(F") for v in lab_vals)
+
+        phase_vals = [c.value for r in wb["5-Phase & Benchmark"].iter_rows() for c in r if c.value is not None]
+        assert any(isinstance(v, str) and v.startswith("=SUM(C") for v in phase_vals)
+
+        rooms_ws = wb["Room Code Schedule"]
+        rooms_vals = [c.value for r in rooms_ws.iter_rows() for c in r if c.value is not None]
+        assert any(isinstance(v, str) and v.startswith("=SUM(E") for v in rooms_vals)
+        assert len(rooms_ws._images) >= 1, "Expected embedded room-coded floor plan image in Excel sheet"
+
+        # Tamper 1 cent -> Lean 4 MUST refuse to generate a certified Excel workbook (422)
+        tampered = json.loads(json.dumps(excel_payload))
+        tampered["tiers"]["medium"]["totals"]["grand_total_cents"] += 1
+        bad_xls = client.post("/api/report/excel", json=tampered)
+        assert bad_xls.status_code == 422, bad_xls.text
+        assert bad_xls.json().get("error") == "LEAN4_REPORT_VERIFICATION_FAILED"
+
+

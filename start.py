@@ -59,7 +59,7 @@ OLLAMA_MACOS_ZIP_URL = "https://ollama.com/download/Ollama-darwin.zip"
 OLLAMA_LINUX_INSTALL_URL = "https://ollama.com/install.sh"
 
 REQUIRED_IMPORTS_CHECK = (
-    "import fastapi, uvicorn, httpx, PIL, pypdfium2, pydantic, pydantic_settings, ddgs, playwright"
+    "import fastapi, uvicorn, httpx, PIL, pypdfium2, pydantic, pydantic_settings, ddgs, openpyxl, playwright"
 )
 
 

@@ -39,6 +39,7 @@ REQUIRED_PYTHON_PACKAGES: list[tuple[tuple[str, ...], str]] = [
     (("pypdfium2",), "pypdfium2"),
     (("python_multipart", "multipart"), "python-multipart"),
     (("ddgs",), "ddgs"),
+    (("openpyxl",), "openpyxl"),
     (("pytest",), "pytest"),
     (("playwright",), "playwright"),
 ]
