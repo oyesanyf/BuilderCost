@@ -295,6 +295,8 @@
     if (!data) return null;
     try {
       const copy = JSON.parse(JSON.stringify(data));
+      // Never persist verification stamps in browser storage; live /api/report/verify regenerates them
+      delete copy.report_certificate;
       // Keep the room-coded preview when small enough; strip duplicate raw copy if huge to stay inside localStorage quota
       if (copy.diagram) {
         const rawLen = (copy.diagram.preview_data_url || '').length;
@@ -1600,7 +1602,11 @@
           tr.classList.add('row-edited');
           tr.classList.remove('row-agreed');
           const previewUsd = (validQ * validP) / fx;
-          totalTd.innerHTML = `${escapeHtml(formatDisplayMoney(previewUsd, loc))}<span class="preview-edited-tag">Edited</span>`;
+          totalTd.textContent = formatDisplayMoney(previewUsd, loc);
+          const edTag = document.createElement('span');
+          edTag.className = 'preview-edited-tag';
+          edTag.textContent = 'Edited';
+          totalTd.appendChild(edTag);
         } else {
           pendingMaterialEdits.delete(item.id);
           tr.classList.remove('row-edited');
@@ -1612,7 +1618,11 @@
 
       if (pending) {
         const previewUsd = (curQty * curAdjDisplay) / fx;
-        totalTd.innerHTML = `${escapeHtml(formatDisplayMoney(previewUsd, loc))}<span class="preview-edited-tag">Edited</span>`;
+        totalTd.textContent = formatDisplayMoney(previewUsd, loc);
+        const edTag = document.createElement('span');
+        edTag.className = 'preview-edited-tag';
+        edTag.textContent = 'Edited';
+        totalTd.appendChild(edTag);
       } else {
         totalTd.textContent = formatDisplayMoney(item.adjusted_total_usd, loc);
       }
@@ -1731,7 +1741,11 @@
           tr.classList.add('row-edited');
           tr.classList.remove('row-agreed');
           const previewUsd = (validH * validR) / fx;
-          totalTd.innerHTML = `${escapeHtml(formatDisplayMoney(previewUsd, loc))}<span class="preview-edited-tag">Edited</span>`;
+          totalTd.textContent = formatDisplayMoney(previewUsd, loc);
+          const edTag = document.createElement('span');
+          edTag.className = 'preview-edited-tag';
+          edTag.textContent = 'Edited';
+          totalTd.appendChild(edTag);
         } else {
           pendingLaborEdits.delete(item.id);
           tr.classList.remove('row-edited');
@@ -1743,7 +1757,11 @@
 
       if (pending) {
         const previewUsd = (curHours * curRateDisplay) / fx;
-        totalTd.innerHTML = `${escapeHtml(formatDisplayMoney(previewUsd, loc))}<span class="preview-edited-tag">Edited</span>`;
+        totalTd.textContent = formatDisplayMoney(previewUsd, loc);
+        const edTag = document.createElement('span');
+        edTag.className = 'preview-edited-tag';
+        edTag.textContent = 'Edited';
+        totalTd.appendChild(edTag);
       } else {
         totalTd.textContent = formatDisplayMoney(item.adjusted_total_usd, loc);
       }
@@ -2896,7 +2914,7 @@
     if (!lastEstimateData || !certifiedReportModal || !certifiedReportSheet) return;
     if (previewReportBtn) previewReportBtn.disabled = true;
     if (printReportBtn) printReportBtn.disabled = true;
-    let cert = lastEstimateData.report_certificate || null;
+    let proofStamp = lastEstimateData.report_certificate || null;
 
     try {
       if (lastEstimateData.tiers) {
@@ -2910,35 +2928,35 @@
             tiers: lastEstimateData.tiers,
           }),
         });
-        const verifiedCert = await res.json().catch(() => null);
-        if (verifiedCert && typeof verifiedCert === 'object') {
-          cert = verifiedCert;
-          lastEstimateData.report_certificate = cert;
-          if (leanCertId) leanCertId.textContent = cert.certificate_id || '--';
-          if (leanCertHash && cert.report_sha256) {
-            leanCertHash.textContent = `${cert.report_sha256.slice(0, 16)}…`;
+        const verifiedProof = await res.json().catch(() => null);
+        if (verifiedProof && typeof verifiedProof === 'object') {
+          proofStamp = verifiedProof;
+          lastEstimateData.report_certificate = proofStamp;
+          if (leanCertId) leanCertId.textContent = proofStamp.certificate_id || '--';
+          if (leanCertHash && proofStamp.report_sha256) {
+            leanCertHash.textContent = `${proofStamp.report_sha256.slice(0, 16)}…`;
           }
         }
       }
     } catch {
-      // Fall back to the estimate's embedded Lean 4 certificate if network hiccups
+      // Fall back to the estimate's embedded Lean 4 proof if network hiccups
     } finally {
       if (previewReportBtn) previewReportBtn.disabled = false;
       if (printReportBtn) printReportBtn.disabled = false;
     }
 
     if (reportVerifyPill) {
-      const ok = Boolean(cert?.verified);
+      const ok = Boolean(proofStamp?.verified);
       reportVerifyPill.textContent = ok
-        ? `Lean 4 Verified (${cert.certificate_id})`
+        ? `Lean 4 Verified (${proofStamp.certificate_id})`
         : 'Lean 4 Verification Failed';
       reportVerifyPill.className = `status-pill ${ok ? 'status-ok' : 'status-err'}`;
     }
 
-    certifiedReportSheet.innerHTML = buildPrintableReportHtml(lastEstimateData, cert);
+    certifiedReportSheet.innerHTML = buildPrintableReportHtml(lastEstimateData, proofStamp);
     certifiedReportModal.hidden = false;
 
-    if (autoPrint && cert?.verified) {
+    if (autoPrint && proofStamp?.verified) {
       setTimeout(() => window.print(), 120);
     }
   }
