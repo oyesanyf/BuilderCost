@@ -8,5 +8,5 @@ pypdfium2>=4.30.0
 python-multipart>=0.0.18
 ddgs>=9.0.0
 openpyxl>=3.1.5
-pytest>=8.3.0
+pytest>=9.2.0
 playwright>=1.49.0
