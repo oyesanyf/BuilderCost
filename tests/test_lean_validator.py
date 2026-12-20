@@ -1,0 +1,209 @@
+"""Black-box tests for Lean 4 formal validator CLI and POST /api/validate-lean."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any, Callable, Dict
+
+import pytest
+
+from conftest import LEAN_BIN, build_valid_estimate_input, make_backend_client
+
+
+def _run_lean_cli(payload: str, *, use_file: bool = False, tmp_path: Path | None = None) -> subprocess.CompletedProcess[str]:
+    assert LEAN_BIN.exists(), f"Missing compiled Lean validator binary: {LEAN_BIN}"
+    if use_file:
+        assert tmp_path is not None
+        json_file = tmp_path / "estimate.json"
+        json_file.write_text(payload, encoding="utf-8")
+        args = [str(LEAN_BIN), str(json_file)]
+        stdin_data = None
+    else:
+        args = [str(LEAN_BIN), "--stdin"]
+        stdin_data = payload
+
+    return subprocess.run(
+        args,
+        input=stdin_data,
+        text=True,
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+
+
+def _extract_validation_body(resp_json: Dict[str, Any]) -> Dict[str, Any]:
+    if "valid" in resp_json:
+        return resp_json
+    if isinstance(resp_json.get("lean_validation"), dict):
+        return resp_json["lean_validation"]
+    if isinstance(resp_json.get("detail"), dict):
+        detail = resp_json["detail"]
+        if "valid" in detail:
+            return detail
+        if isinstance(detail.get("lean_validation"), dict):
+            return detail["lean_validation"]
+    return resp_json
+
+
+def _mutate_tampered_material_total(d: Dict[str, Any]) -> None:
+    d["components"][0]["adjusted_total_cents"] += 1
+
+
+def _mutate_tampered_grand_total(d: Dict[str, Any]) -> None:
+    d["grand_total_cents"] += 250
+
+
+def _mutate_tampered_overhead(d: Dict[str, Any]) -> None:
+    d["overhead_cents"] += 100
+
+
+def _mutate_tampered_labor_rate(d: Dict[str, Any]) -> None:
+    d["labor"][0]["adjusted_hourly_rate_cents"] += 50
+
+
+def _mutate_empty_components(d: Dict[str, Any]) -> None:
+    d["components"] = []
+
+
+def _mutate_empty_labor(d: Dict[str, Any]) -> None:
+    d["labor"] = []
+
+
+def _mutate_zero_unit_cost(d: Dict[str, Any]) -> None:
+    d["components"][0]["base_unit_cost_cents"] = 0
+    d["components"][0]["adjusted_unit_cost_cents"] = 0
+    d["components"][0]["adjusted_total_cents"] = 0
+
+
+def _mutate_invalid_category(d: Dict[str, Any]) -> None:
+    d["components"][0]["category"] = "invalid_category_name"
+
+
+def _mutate_impossible_dimensions(d: Dict[str, Any]) -> None:
+    d["stories"] = 1
+    d["footprint_sqft_milli"] = 500_000
+    d["conditioned_sqft_milli"] = 5_000_000
+
+
+NEGATIVE_CASES = [
+    ("tampered_material_line_total", _mutate_tampered_material_total),
+    ("tampered_grand_total", _mutate_tampered_grand_total),
+    ("tampered_overhead", _mutate_tampered_overhead),
+    ("tampered_labor_rate", _mutate_tampered_labor_rate),
+    ("empty_components", _mutate_empty_components),
+    ("empty_labor", _mutate_empty_labor),
+    ("zero_material_unit_cost", _mutate_zero_unit_cost),
+    ("invalid_category", _mutate_invalid_category),
+    ("impossible_dimensions_500_vs_5000", _mutate_impossible_dimensions),
+]
+
+
+def test_lean_cli_valid_estimate_stdin_and_file(tmp_path: Path) -> None:
+    payload = build_valid_estimate_input()
+    raw = json.dumps(payload)
+
+    for use_file in (False, True):
+        proc = _run_lean_cli(raw, use_file=use_file, tmp_path=tmp_path)
+        assert proc.returncode == 0, f"Lean CLI failed (stdout={proc.stdout}, stderr={proc.stderr})"
+        data = json.loads(proc.stdout)
+        assert data["valid"] is True
+        assert data["exit_code"] == 0
+        assert data["errors"] == []
+        assert "validateEstimate_sound" in data["theorem_ref"]
+        assert len(data["checked_invariants"]) >= 5
+        assert data["computed"]["grand_total_cents"] == payload["grand_total_cents"]
+        assert data["computed"]["material_adjusted_total_cents"] == payload["material_adjusted_total_cents"]
+        assert data["computed"]["labor_adjusted_total_cents"] == payload["labor_adjusted_total_cents"]
+
+
+@pytest.mark.parametrize("case_name,mutator", NEGATIVE_CASES)
+def test_lean_cli_rejects_invalid_estimates(
+    case_name: str, mutator: Callable[[Dict[str, Any]], None]
+) -> None:
+    payload = build_valid_estimate_input()
+    mutator(payload)
+
+    proc = _run_lean_cli(json.dumps(payload))
+    assert proc.returncode == 2, f"{case_name}: expected exit 2, got {proc.returncode} (stdout={proc.stdout})"
+    data = json.loads(proc.stdout)
+    assert data["valid"] is False
+    assert data["exit_code"] == 2
+    assert isinstance(data["errors"], list) and len(data["errors"]) >= 1
+
+
+def test_lean_cli_malformed_json_returns_nonzero() -> None:
+    proc = _run_lean_cli("{not valid json")
+    assert proc.returncode != 0
+
+
+def test_api_validate_lean_valid_and_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = make_backend_client(monkeypatch)
+    valid_payload = build_valid_estimate_input()
+
+    resp_ok = client.post("/api/validate-lean", json=valid_payload)
+    assert resp_ok.status_code == 200, resp_ok.text
+    body_ok = _extract_validation_body(resp_ok.json())
+    assert body_ok["valid"] is True
+    assert body_ok["errors"] == []
+
+    for _, mutator in NEGATIVE_CASES[:5] + [NEGATIVE_CASES[-1]]:
+        bad_payload = build_valid_estimate_input()
+        mutator(bad_payload)
+        resp_bad = client.post("/api/validate-lean", json=bad_payload)
+        assert resp_bad.status_code == 422, f"Expected HTTP 422, got {resp_bad.status_code}: {resp_bad.text}"
+        body_bad = _extract_validation_body(resp_bad.json())
+        assert body_bad["valid"] is False
+        assert len(body_bad["errors"]) >= 1
+
+
+def test_api_report_verify_certifies_accurate_report_and_rejects_tampered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from conftest import FIXTURES_DIR, MockAIHTTPServer
+
+    with MockAIHTTPServer() as mock:
+        client = make_backend_client(monkeypatch, ollama_url=mock.base_url)
+        png_path = FIXTURES_DIR / "sample_house_2story.png"
+        with png_path.open("rb") as f:
+            est_resp = client.post(
+                "/api/estimate",
+                files={"diagram": ("sample_house_2story.png", f, "image/png")},
+                data={
+                    "location": "Austin, TX, USA",
+                    "allow_live_pricing": "false",
+                    "auto_pull_ollama": "false",
+                },
+            )
+        assert est_resp.status_code == 200, est_resp.text
+        est = est_resp.json()
+        assert est["report_certificate"]["verified"] is True
+        assert est["report_certificate"]["all_tiers_verified"] is True
+        assert est["report_certificate"]["tier_ordering_verified"] is True
+        assert len(est["report_certificate"]["report_sha256"]) == 64
+        assert est["timing"]["parallel_mode"] == "multiprocess"
+
+        verify_payload = {
+            "estimate_id": est["estimate_id"],
+            "building_summary": est["building_summary"],
+            "location": est["location"],
+            "tiers": est["tiers"],
+        }
+        ok_cert = client.post("/api/report/verify", json=verify_payload)
+        assert ok_cert.status_code == 200, ok_cert.text
+        ok_body = ok_cert.json()
+        assert ok_body["verified"] is True
+        assert ok_body["report_sha256"] == est["report_certificate"]["report_sha256"]
+
+        # Tamper 1 cent on the Medium tier grand total -> Lean 4 MUST reject the printable report!
+        tampered = json.loads(json.dumps(verify_payload))
+        tampered["tiers"]["medium"]["totals"]["grand_total_cents"] += 1
+        bad_cert = client.post("/api/report/verify", json=tampered)
+        assert bad_cert.status_code == 422, bad_cert.text
+        bad_body = bad_cert.json()
+        assert bad_body["verified"] is False
+        assert bad_body["all_tiers_verified"] is False
+        assert len(bad_body["errors"]) >= 1
+

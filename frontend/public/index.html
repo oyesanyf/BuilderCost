@@ -1,0 +1,1053 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BuilderCost Studio — AI &amp; Lean 4 Construction Cost Estimator</title>
+  <meta name="theme-color" content="#172554" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+  <link rel="shortcut icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Executive Hero Topbar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 10.5L12 3l9 7.5" />
+            <path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5" />
+            <path d="M9 21v-6h6v6" />
+            <path d="M12 3v5" />
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title-row">
+            <h1>BuilderCost Studio</h1>
+            <span class="brand-badge">AI + Lean 4</span>
+          </div>
+          <p class="brand-subtitle">Diagram Component Takeoff, Live Regional Market Pricing &amp; Formal Proof Verification</p>
+        </div>
+      </div>
+
+      <div class="status-cluster" aria-label="System readiness">
+        <span id="pill-backend" class="status-pill status-pending">Backend: Checking...</span>
+        <span id="pill-ollama" class="status-pill status-pending">Ollama: Checking...</span>
+        <span id="pill-lean" class="status-pill status-pending">Lean 4: Checking...</span>
+        <button id="clear-session-btn" type="button" class="btn btn-topbar btn-sm" data-testid="clear-session-btn" title="Clear current diagram, estimate & session to start fresh">
+          New / Clear
+        </button>
+        <button id="simple-mode-btn" type="button" class="btn btn-topbar btn-sm" title="Toggle clean Simple View vs. Full Controls" aria-pressed="false">
+          <span id="simple-mode-label">Simple View</span>
+        </button>
+        <button id="theme-toggle-btn" type="button" class="btn btn-topbar btn-sm" title="Quick switch light / dark mode" aria-pressed="false">
+          <span id="theme-toggle-label">Midnight Mode</span>
+        </button>
+        <button id="theme-settings-btn" type="button" class="btn btn-topbar btn-sm" data-testid="theme-settings-btn" title="Customize page theme, accent color, density &amp; text scale" aria-expanded="false">
+          Theme Settings
+        </button>
+        <button id="refresh-status-btn" type="button" class="btn btn-topbar btn-sm" title="Refresh system readiness">Refresh</button>
+      </div>
+    </header>
+
+    <!-- Page Theme & Appearance Settings Drawer -->
+    <section id="theme-settings-panel" class="theme-panel card" data-testid="theme-settings-panel" aria-label="Page theme and appearance settings" hidden>
+      <div class="theme-panel-header">
+        <div>
+          <strong>Page Theme &amp; Appearance Settings</strong>
+          <span class="muted"> — saved automatically in your browser session</span>
+        </div>
+        <div class="theme-panel-actions">
+          <button id="theme-reset-btn" type="button" class="btn btn-ghost btn-sm">Reset Default</button>
+          <button id="theme-close-btn" type="button" class="btn btn-secondary btn-sm">Done</button>
+        </div>
+      </div>
+      <div class="theme-settings-grid">
+        <div class="theme-group">
+          <span class="theme-group-label">Architectural Color Theme</span>
+          <div class="theme-swatch-row">
+            <button type="button" class="theme-option-btn active" data-theme-choice="light" data-testid="theme-choice-light">
+              <span class="swatch-preview sw-light"></span> Daylight Blueprint
+            </button>
+            <button type="button" class="theme-option-btn" data-theme-choice="dark" data-testid="theme-choice-dark">
+              <span class="swatch-preview sw-dark"></span> Midnight Blueprint
+            </button>
+            <button type="button" class="theme-option-btn" data-theme-choice="emerald" data-testid="theme-choice-emerald">
+              <span class="swatch-preview sw-emerald"></span> Emerald Architect
+            </button>
+            <button type="button" class="theme-option-btn" data-theme-choice="sandstone" data-testid="theme-choice-sandstone">
+              <span class="swatch-preview sw-sandstone"></span> Warm Sandstone
+            </button>
+            <button type="button" class="theme-option-btn" data-theme-choice="obsidian" data-testid="theme-choice-obsidian">
+              <span class="swatch-preview sw-obsidian"></span> Obsidian Contrast
+            </button>
+          </div>
+        </div>
+        <div class="theme-group">
+          <span class="theme-group-label">Primary Accent Color</span>
+          <div class="accent-row">
+            <button type="button" class="accent-dot active" data-accent-choice="sapphire" title="Sapphire Blue" style="background:#2563eb;"></button>
+            <button type="button" class="accent-dot" data-accent-choice="teal" title="Emerald Teal" style="background:#0d9488;"></button>
+            <button type="button" class="accent-dot" data-accent-choice="indigo" title="Royal Indigo" style="background:#4f46e5;"></button>
+            <button type="button" class="accent-dot" data-accent-choice="amber" title="Architect Amber" style="background:#d97706;"></button>
+            <button type="button" class="accent-dot" data-accent-choice="crimson" title="Structural Crimson" style="background:#be123c;"></button>
+          </div>
+        </div>
+        <div class="theme-group">
+          <span class="theme-group-label">Layout Density &amp; Text Size</span>
+          <div class="density-row">
+            <select id="theme-density-select" aria-label="Layout density">
+              <option value="comfortable" selected>Comfortable Spacing</option>
+              <option value="compact">Compact Estimator Grid</option>
+            </select>
+            <select id="theme-font-select" aria-label="Text size">
+              <option value="normal" selected>Standard Text (100%)</option>
+              <option value="large">Large Text (108%)</option>
+            </select>
+            <label class="checkbox-label">
+              <input id="theme-grid-toggle" type="checkbox" checked />
+              <span>Blueprint Grid</span>
+            </label>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Workflow Breadcrumbs & Session History Bar -->
+    <nav id="workflow-breadcrumbs" class="breadcrumb-bar card" data-testid="workflow-breadcrumbs" aria-label="Estimation workflow steps">
+      <ol class="breadcrumb-list">
+        <li><button type="button" class="crumb-btn crumb-active" data-crumb="upload" data-target="card-upload"><span class="crumb-num">1</span> Upload Plan</button></li>
+        <li class="crumb-sep" aria-hidden="true">›</li>
+        <li><button type="button" class="crumb-btn" data-crumb="location" data-target="card-location"><span class="crumb-num">2</span> Location &amp; Currency</button></li>
+        <li class="crumb-sep" aria-hidden="true">›</li>
+        <li><button type="button" class="crumb-btn" data-crumb="specs" data-target="materials-spec-card"><span class="crumb-num">3</span> Systems &amp; Permits</button></li>
+        <li class="crumb-sep" aria-hidden="true">›</li>
+        <li><button type="button" class="crumb-btn" data-crumb="results" data-target="results-dashboard"><span class="crumb-num">4</span> Itemized Estimate</button></li>
+        <li class="crumb-sep" aria-hidden="true">›</li>
+        <li><button type="button" class="crumb-btn" data-crumb="report" data-target="report-modal"><span class="crumb-num">5</span> Lean 4 Certified Report</button></li>
+      </ol>
+      <div class="session-toolbar">
+        <span id="session-status-badge" class="session-badge mono" data-testid="session-status-badge" hidden>Session Restored</span>
+        <select id="recent-sessions-select" class="session-select" aria-label="Switch recent estimate session" hidden>
+          <option value="">Recent Estimates...</option>
+        </select>
+        <button id="clear-session-bar-btn" type="button" class="btn btn-ghost btn-sm" title="Clear session and start a new estimate">Reset Form</button>
+      </div>
+    </nav>
+
+    <!-- Runtime & Tool Auto-Provisioning Ribbon -->
+    <section id="tools-status-panel" class="tools-panel card" data-testid="tools-status-panel" aria-label="Tool and runtime auto-provisioning">
+      <div class="tools-panel-row">
+        <div class="tools-panel-title">
+          <span class="tools-heading">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
+            </svg>
+            Runtime &amp; Tool Readiness
+          </span>
+          <div class="tools-pills">
+            <span id="tool-pill-lean4" class="status-pill status-pending">Lean 4 Validator: Checking...</span>
+            <span id="tool-pill-ollama" class="status-pill status-pending">Ollama Service &amp; Models: Checking...</span>
+            <span id="tool-pill-python" class="status-pill status-pending">Python Backend: Checking...</span>
+            <span id="tool-pill-node" class="status-pill status-pending">Node.js Web UI: Checking...</span>
+          </div>
+        </div>
+        <button
+          id="provision-all-tools-btn"
+          type="button"
+          class="btn btn-accent-teal btn-sm"
+          data-testid="provision-all-tools-btn"
+        >Auto-Provision All Tools</button>
+      </div>
+      <div id="tools-provision-feedback" class="inline-note" hidden></div>
+    </section>
+
+    <main class="workspace-grid">
+      <!-- Left Column: Configuration & Upload -->
+      <section class="config-column" aria-label="Estimate configuration">
+        <form id="estimate-form" novalidate autocomplete="off">
+          <!-- 1. Building Diagram Upload -->
+          <div id="card-upload" class="card card-accent-blue">
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="step-badge step-blue" aria-hidden="true">01</span>
+                <h2>1. Building Diagram</h2>
+              </div>
+              <span class="tag tag-blue">PNG · JPG · WEBP · PDF</span>
+            </div>
+            <div
+              id="diagram-dropzone"
+              class="dropzone"
+              data-testid="diagram-dropzone"
+              tabindex="0"
+              role="button"
+              aria-label="Upload building diagram"
+            >
+              <input
+                id="diagram-input"
+                name="diagram"
+                type="file"
+                accept=".png,.jpg,.jpeg,.webp,.pdf"
+                data-testid="diagram-input"
+                class="sr-only"
+              />
+              <div id="dropzone-prompt" class="dropzone-prompt">
+                <div class="dropzone-icon" aria-hidden="true">
+                  <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <path d="M3 9h18" />
+                    <path d="M9 21V9" />
+                    <path d="M15 15h3" />
+                    <path d="M15 18h2" />
+                  </svg>
+                </div>
+                <p class="dropzone-title">Drop floorplan or elevation here, or <span class="link-accent">browse file</span></p>
+                <p class="dropzone-hint">Works with a simple 1-page plan (PNG, JPG, WEBP, PDF) or multi-page permit sets up to 50 MB</p>
+              </div>
+              <div id="diagram-preview-wrap" class="preview-wrap" hidden>
+                <img
+                  id="diagram-preview"
+                  data-testid="diagram-preview"
+                  alt="Uploaded building diagram preview"
+                  class="diagram-preview-img"
+                />
+                <div class="preview-meta">
+                  <span id="diagram-filename" class="mono"></span>
+                  <span id="diagram-fileinfo" class="muted"></span>
+                  <span id="diagram-pdf-notice" class="pdf-notice" hidden>PDF selected — page 1 raster preview will render after upload.</span>
+                  <span id="diagram-quality-badge" class="quality-badge mono" data-testid="diagram-quality-badge" hidden></span>
+                  <span id="diagram-address-banner" class="address-banner" data-testid="diagram-address-banner" hidden></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. Property Location & Estimation Options -->
+          <div id="card-location" class="card card-accent-teal">
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="step-badge step-teal" aria-hidden="true">02</span>
+                <h2>2. Property Location</h2>
+              </div>
+              <span class="tag tag-teal">US &amp; International</span>
+            </div>
+
+            <div class="field-group">
+              <label for="location-input">Property Location (City, State/Region, Country) <span class="required-mark">*</span></label>
+              <div class="input-row">
+                <input
+                  id="location-input"
+                  name="location"
+                  type="text"
+                  value="Austin, TX, USA"
+                  placeholder="Enter build city/state/country — material &amp; labor prices vary by region"
+                  data-testid="location-input"
+                  required
+                  autocomplete="off"
+                />
+                <button id="geocode-preview-btn" type="button" class="btn btn-secondary">Preview</button>
+              </div>
+              <span class="field-hint">Drives local retailer searches (Home Depot, Lowe's, B&amp;Q, RONA), regional material &amp; labor multipliers, and currency FX.</span>
+            </div>
+
+            <div class="chip-row" aria-label="Quick location presets">
+              <button type="button" class="chip chip-active" data-location="Austin, TX, USA">Austin, TX, USA</button>
+              <button type="button" class="chip" data-location="San Francisco, CA, USA">San Francisco, CA, USA</button>
+              <button type="button" class="chip" data-location="Lagos, Nigeria">Lagos, Nigeria</button>
+              <button type="button" class="chip" data-location="London, UK">London, UK</button>
+              <button type="button" class="chip" data-location="Toronto, Canada">Toronto, Canada</button>
+              <button type="button" class="chip" data-location="Tokyo, Japan">Tokyo, Japan</button>
+            </div>
+
+            <div class="field-group">
+              <label for="currency-select">Display Currency (Can Match Another Country)</label>
+              <select id="currency-select" name="display_currency" data-testid="currency-select">
+                <option value="AUTO" selected>Auto (Use Property Country Currency)</option>
+                <option value="USD">USD ($) — US Dollar</option>
+                <option value="NGN">NGN (₦) — Nigerian Naira</option>
+                <option value="GBP">GBP (£) — British Pound</option>
+                <option value="EUR">EUR (€) — Euro</option>
+                <option value="CAD">CAD (CA$) — Canadian Dollar</option>
+                <option value="AUD">AUD (A$) — Australian Dollar</option>
+                <option value="GHS">GHS (₵) — Ghanaian Cedi</option>
+                <option value="KES">KES (KSh) — Kenyan Shilling</option>
+                <option value="ZAR">ZAR (R) — South African Rand</option>
+                <option value="INR">INR (₹) — Indian Rupee</option>
+                <option value="AED">AED — UAE Dirham</option>
+                <option value="JPY">JPY (¥) — Japanese Yen</option>
+                <option value="CNY">CNY (¥) — Chinese Yuan</option>
+                <option value="MXN">MXN ($) — Mexican Peso</option>
+                <option value="BRL">BRL (R$) — Brazilian Real</option>
+                <option value="CHF">CHF — Swiss Franc</option>
+                <option value="SGD">SGD (S$) — Singapore Dollar</option>
+                <option value="JMD">JMD (J$) — Jamaican Dollar</option>
+                <option value="EGP">EGP (E£) — Egyptian Pound</option>
+                <option value="XOF">XOF (CFA) — West African CFA Franc</option>
+                <option value="PHP">PHP (₱) — Philippine Peso</option>
+              </select>
+              <span class="field-hint">Build in one country and view every line item, tier &amp; chart in any currency.</span>
+            </div>
+
+            <div id="geocode-preview-card" class="geocode-preview" hidden>
+              <div class="geocode-title" id="geocode-display-name"></div>
+              <div class="geocode-grid">
+                <div><span class="muted">Coords:</span> <span id="geocode-coords" class="mono"></span></div>
+                <div><span class="muted">Source:</span> <span id="geocode-source" class="mono"></span></div>
+                <div><span class="muted">Material Mult:</span> <span id="geocode-mat-mult" class="mono mult-teal"></span></div>
+                <div><span class="muted">Labor Mult:</span> <span id="geocode-lab-mult" class="mono mult-amber"></span></div>
+                <div class="geocode-wide"><span class="muted">Currency / FX:</span> <span id="geocode-fx" class="mono"></span></div>
+              </div>
+            </div>
+
+            <div class="options-grid">
+              <div class="field-group">
+                <label for="overhead-pct-input">GC Overhead &amp; Contingency (%)</label>
+                <input
+                  id="overhead-pct-input"
+                  type="number"
+                  min="0"
+                  max="50"
+                  step="0.5"
+                  value="15"
+                />
+              </div>
+              <div class="field-group checkbox-field">
+                <label class="checkbox-label">
+                  <input id="allow-live-pricing-input" type="checkbox" checked />
+                  <span>Query live online pricing (BLS + Web)</span>
+                </label>
+                <label class="checkbox-label">
+                  <input id="use-diagram-address-input" type="checkbox" checked />
+                  <span>Auto-use residential address found on plan</span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3. Building Systems, Materials, Permits & Debris -->
+          <div id="materials-spec-card" class="card card-accent-amber advanced-panel">
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="step-badge step-amber" aria-hidden="true">03</span>
+                <h2>3. Materials, Systems &amp; Permits</h2>
+              </div>
+              <span class="tag tag-amber">Cement · Rebar · POP · Permits</span>
+            </div>
+
+            <div class="spec-grid">
+              <div class="field-group">
+                <label for="structure-type-select">Wall / Structure System</label>
+                <select id="structure-type-select" name="structure_type" data-testid="structure-type-select">
+                  <option value="auto" selected>Auto (Match Diagram / Region)</option>
+                  <option value="cement_block_rc">Cement / Block &amp; Reinforced Concrete (Gravel, Sand, Rods)</option>
+                  <option value="wood_frame">Wood / Timber Frame (2x4 / 2x6 SPF)</option>
+                  <option value="clay_brick_rc">Clay Brick &amp; Reinforced Concrete Beams</option>
+                  <option value="steel_frame">Structural Steel Frame &amp; Concrete</option>
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label for="rebar-spec-select">Beams &amp; Slab Steel Rods (Rebar)</label>
+                <select id="rebar-spec-select" name="rebar_spec" data-testid="rebar-spec-select">
+                  <option value="auto" selected>Auto (Match Structure)</option>
+                  <option value="standard_rc_beams">RC Beams &amp; Columns (12mm / 16mm Rods + Stirrups)</option>
+                  <option value="heavy_suspended_slab">Heavy Suspended Slab / Decking (16mm / 12mm Rods)</option>
+                  <option value="foundation_only">Foundation Footings &amp; Slab Rebar Only</option>
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label for="ceiling-type-select">Ceiling System (POP / Suspended)</label>
+                <select id="ceiling-type-select" name="ceiling_type" data-testid="ceiling-type-select">
+                  <option value="auto" selected>Auto (Match Region)</option>
+                  <option value="pop_ceiling">POP (Plaster of Paris) Decorative Ceiling</option>
+                  <option value="suspended_grid">Suspended Ceiling (Acoustic / Gypsum Grid)</option>
+                  <option value="pop_and_suspended">Hybrid: POP (Living/Primary) + Suspended Grid</option>
+                  <option value="drywall_ceiling">Standard Gypsum Drywall Ceiling</option>
+                  <option value="pvc_ceiling">PVC Interlocking Ceiling Panels</option>
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label for="roofing-type-select">Roofing System</label>
+                <select id="roofing-type-select" name="roofing_type" data-testid="roofing-type-select">
+                  <option value="auto" selected>Auto (Match Region)</option>
+                  <option value="longspan_aluminum">Long-Span Aluminum / Stone-Coated Steel</option>
+                  <option value="asphalt_shingles">Architectural Asphalt Shingles</option>
+                  <option value="standing_seam_metal">Standing Seam Metal Roof</option>
+                  <option value="clay_concrete_tile">Clay / Concrete Roof Tiles</option>
+                  <option value="flat_concrete_roof">Flat Concrete Roof Slab + Waterproofing</option>
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label for="doors-type-select">Doors Specification</label>
+                <select id="doors-type-select" name="doors_type" data-testid="doors-type-select">
+                  <option value="auto" selected>Auto (Match Region)</option>
+                  <option value="security_steel_flush">Armored Steel Security + Flush Interior</option>
+                  <option value="hardwood_panel">Solid Hardwood / Mahogany Panel Doors</option>
+                  <option value="standard_composite">Fiberglass Exterior + Standard Interior</option>
+                  <option value="aluminum_glass">Architectural Aluminum &amp; Tempered Glass</option>
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label for="windows-type-select">Windows Specification</label>
+                <select id="windows-type-select" name="windows_type" data-testid="windows-type-select">
+                  <option value="auto" selected>Auto (Match Region)</option>
+                  <option value="aluminum_casement">Aluminum Casement / Sliding Windows</option>
+                  <option value="vinyl_double_pane">Double-Pane Low-E Vinyl (uPVC)</option>
+                  <option value="thermal_clad_wood">Thermal-Break Aluminum / Clad Wood</option>
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label for="plumbing-type-select">Plumbing Scope</label>
+                <select id="plumbing-type-select" name="plumbing_type" data-testid="plumbing-type-select">
+                  <option value="auto" selected>Auto (Match Region)</option>
+                  <option value="standard_concealed">Standard Concealed PEX / PVC + Fixtures</option>
+                  <option value="borehole_tank_septic">Borehole, Overhead Tank, Septic + Plumbing</option>
+                  <option value="premium_copper_tankless">Premium Copper / Tankless + Designer Fixtures</option>
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label for="electrical-type-select">Electrical Scope</label>
+                <select id="electrical-type-select" name="electrical_type" data-testid="electrical-type-select">
+                  <option value="auto" selected>Auto (Match Region)</option>
+                  <option value="standard_conduit">Standard Concealed Conduit + Main Panel</option>
+                  <option value="solar_inverter_ready">Conduit + Solar / Inverter Backup Pre-Wire</option>
+                  <option value="smart_three_phase">3-Phase Smart Distribution &amp; LED Lighting</option>
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label for="permit-scope-select">Permits &amp; Approvals</label>
+                <select id="permit-scope-select" name="permit_scope" data-testid="permit-scope-select">
+                  <option value="full_permits" selected>Full Municipal Permits, Plan Approvals &amp; Inspections</option>
+                  <option value="basic_building_permit">Basic Building Plan Permit Only</option>
+                  <option value="none">Exclude Permits (Owner-Supplied)</option>
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label for="debris-scope-select">Debris Collection &amp; Hauling</label>
+                <select id="debris-scope-select" name="debris_scope" data-testid="debris-scope-select">
+                  <option value="full_debris_haul" selected>Full Site Clearing, Rubble &amp; Debris Hauling</option>
+                  <option value="standard_dumpster">Standard Construction Dumpster / Skip</option>
+                  <option value="none">Exclude Debris Collection</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="size-override-row">
+              <div class="field-group">
+                <label for="override-area-input">Optional Size Override</label>
+                <div class="input-row">
+                  <input
+                    id="override-area-input"
+                    name="override_area"
+                    type="number"
+                    min="100"
+                    step="10"
+                    placeholder="Auto from plan"
+                    data-testid="override-area-input"
+                  />
+                  <select id="override-area-unit-select" name="override_area_unit" class="unit-select" aria-label="Area unit">
+                    <option value="sq_ft" selected>sq ft</option>
+                    <option value="sq_m">sq m</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-group">
+                <label for="override-stories-input">Floors (Optional)</label>
+                <input
+                  id="override-stories-input"
+                  name="override_stories"
+                  type="number"
+                  min="1"
+                  max="20"
+                  step="1"
+                  placeholder="Auto"
+                  data-testid="override-stories-input"
+                />
+              </div>
+            </div>
+          </div>
+
+          <!-- 4. AI Provider Settings -->
+          <div id="ai-provider-card" class="card card-accent-violet advanced-panel">
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="step-badge step-violet" aria-hidden="true">04</span>
+                <h2>4. AI Provider</h2>
+              </div>
+              <span class="tag tag-violet">Local Default · Paid Optional</span>
+            </div>
+
+            <div class="field-group">
+              <label for="provider-select">Extraction Provider</label>
+              <select id="provider-select" name="ai_provider" data-testid="provider-select">
+                <option value="ollama" selected>Local Ollama (Auto-Provisioned)</option>
+                <option value="gemini">Google Gemini (Optional Paid API)</option>
+                <option value="openai">OpenAI (Optional Paid API)</option>
+                <option value="anthropic">Anthropic (Optional Paid API)</option>
+              </select>
+            </div>
+
+            <!-- Ollama Panel -->
+            <div id="ollama-panel" class="provider-subpanel">
+              <div class="hw-box" id="ollama-hardware-summary">
+                <div class="hw-row">
+                  <span class="muted">Host Hardware:</span>
+                  <span id="hw-profile-text" class="mono">Loading hardware profile...</span>
+                </div>
+                <div class="hw-row">
+                  <span class="muted">Selected Vision:</span>
+                  <span id="ollama-selected-vision" class="mono badge-soft badge-cyan">--</span>
+                </div>
+                <div class="hw-row">
+                  <span class="muted">Selected Reasoning:</span>
+                  <span id="ollama-selected-reasoning" class="mono badge-soft badge-violet">--</span>
+                </div>
+                <div class="hw-row">
+                  <span class="muted">Selected Search Model:</span>
+                  <span id="ollama-selected-search" class="mono badge-soft badge-emerald">--</span>
+                </div>
+              </div>
+
+              <div class="field-group">
+                <div class="subpanel-row">
+                  <span class="label-sm">Installed Local Models</span>
+                  <button
+                    id="provision-ollama-btn"
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    data-testid="provision-ollama-btn"
+                  >Inspect &amp; Auto-Provision</button>
+                </div>
+                <ul id="ollama-installed-list" class="model-list">
+                  <li class="muted">Checking local Ollama models...</li>
+                </ul>
+              </div>
+
+              <div class="pull-row">
+                <input
+                  id="ollama-pull-input"
+                  type="text"
+                  placeholder="Optional model tag to pull (e.g. qwen2.5:7b)"
+                  autocomplete="off"
+                />
+                <select id="ollama-pull-role" aria-label="Target role for pulled model">
+                  <option value="reasoning">Reasoning</option>
+                  <option value="search">Search / Pricing</option>
+                  <option value="vision">Vision</option>
+                </select>
+                <button id="ollama-pull-btn" type="button" class="btn btn-ghost btn-sm">Pull Model</button>
+              </div>
+
+              <label class="checkbox-label">
+                <input id="auto-pull-ollama-input" type="checkbox" checked />
+                <span>Auto-pull missing required models during estimation</span>
+              </label>
+
+              <div id="ollama-provision-status" class="inline-note" hidden></div>
+            </div>
+
+            <!-- Paid Provider Panel (strictly blank by default, disabled when Ollama is active) -->
+            <div id="paid-provider-panel" class="provider-subpanel" hidden>
+              <p class="security-note">
+                Paid provider credentials are strictly blank by default, never stored in browser storage, and never logged.
+              </p>
+              <div class="field-group">
+                <label for="paid-api-key-input">API Key <span class="required-mark">*</span></label>
+                <input
+                  id="paid-api-key-input"
+                  name="ai_api_key"
+                  type="password"
+                  value=""
+                  autocomplete="off"
+                  placeholder="Enter API key (blank by default)"
+                  data-testid="paid-api-key-input"
+                  disabled
+                />
+              </div>
+              <div class="field-group">
+                <label for="paid-model-input">Model Override</label>
+                <input
+                  id="paid-model-input"
+                  name="ai_model"
+                  type="text"
+                  value=""
+                  autocomplete="off"
+                  placeholder="Leave blank for provider default"
+                  data-testid="paid-model-input"
+                  disabled
+                />
+              </div>
+              <div class="field-group">
+                <label for="paid-base-url-input">Custom Base URL</label>
+                <input
+                  id="paid-base-url-input"
+                  name="ai_base_url"
+                  type="url"
+                  value=""
+                  autocomplete="off"
+                  placeholder="Leave blank for official endpoint"
+                  data-testid="paid-base-url-input"
+                  disabled
+                />
+              </div>
+            </div>
+          </div>
+
+          <div id="form-error-banner" class="alert alert-error" role="alert" hidden></div>
+
+          <button
+            id="estimate-submit-btn"
+            type="submit"
+            class="btn btn-primary btn-block"
+            data-testid="estimate-submit-btn"
+          >
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+            </svg>
+            <span>Estimate Build Cost</span>
+          </button>
+
+          <div id="loading-indicator" class="loading-box" hidden>
+            <div class="spinner" aria-hidden="true"></div>
+            <div>
+              <div id="loading-stage" class="loading-title">Analyzing diagram and estimating costs...</div>
+              <div id="loading-elapsed" class="muted mono">Elapsed: 0s</div>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <!-- Right Column: Results Dashboard -->
+      <section class="results-column" aria-label="Cost estimation results">
+        <div id="empty-state" class="card empty-state">
+          <div class="empty-hero-badge">Structural Estimating Pipeline</div>
+          <div class="empty-grid-icon" aria-hidden="true">
+            <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 21h18" />
+              <path d="M5 21V7l7-4 7 4v14" />
+              <path d="M9 21v-6h6v6" />
+              <path d="M9 9h.01M15 9h.01M9 12h.01M15 12h.01" />
+            </svg>
+          </div>
+          <h2>Ready for Structural Cost Analysis</h2>
+          <p>
+            Upload a building diagram (PNG, JPG, WEBP, or PDF), choose a US or international property location,
+            and run <strong>Estimate Build Cost</strong>. Every component extraction and cost calculation is formally
+            checked by Lean 4 before results are accepted.
+          </p>
+
+          <div class="pipeline-steps-grid" aria-hidden="true">
+            <div class="pipeline-step p-blue">
+              <span class="p-step-num">01</span>
+              <strong>Vision Takeoff</strong>
+              <span>Extracts rooms, footprint, stories &amp; materials</span>
+            </div>
+            <div class="pipeline-step p-teal">
+              <span class="p-step-num">02</span>
+              <strong>Online Pricing</strong>
+              <span>Queries BLS API v2 &amp; live web sources</span>
+            </div>
+            <div class="pipeline-step p-amber">
+              <span class="p-step-num">03</span>
+              <strong>Location &amp; Labor</strong>
+              <span>Applies regional material, wage &amp; FX indexes</span>
+            </div>
+            <div class="pipeline-step p-emerald">
+              <span class="p-step-num">04</span>
+              <strong>Lean 4 Proof</strong>
+              <span>Verifies exact cent &amp; dimensional invariants</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="results-dashboard" class="results-stack" hidden>
+          <!-- Low / Medium / High Material Tier Comparison Selector -->
+          <div id="tier-comparison-bar" class="tier-comparison-bar" data-testid="tier-comparison-bar" hidden>
+            <button type="button" class="tier-card tier-low" data-tier="low" data-testid="tier-btn-low" aria-pressed="false">
+              <div class="tier-card-top">
+                <span class="tier-pill tier-pill-low">LOW · ECONOMY</span>
+                <span id="tier-low-lean" class="tier-lean-tag mono">Lean 4 PASS</span>
+              </div>
+              <strong id="tier-low-total" class="tier-price mono">$0.00</strong>
+              <div class="tier-meta-row">
+                <span id="tier-low-sqft" class="mono"></span>
+                <span id="tier-low-mat" class="muted"></span>
+              </div>
+              <p class="tier-desc">Builder-grade economy materials (volume retail pricing)</p>
+            </button>
+
+            <button type="button" class="tier-card tier-medium tier-active" data-tier="medium" data-testid="tier-btn-medium" aria-pressed="true">
+              <div class="tier-card-top">
+                <span class="tier-pill tier-pill-medium">MEDIUM · STANDARD</span>
+                <span id="tier-medium-lean" class="tier-lean-tag mono">Lean 4 PASS</span>
+              </div>
+              <strong id="tier-medium-total" class="tier-price mono">$0.00</strong>
+              <div class="tier-meta-row">
+                <span id="tier-medium-sqft" class="mono"></span>
+                <span id="tier-medium-mat" class="muted"></span>
+              </div>
+              <p class="tier-desc">Standard retail mid-range spec (Home Depot / Lowe's baseline)</p>
+            </button>
+
+            <button type="button" class="tier-card tier-high" data-tier="high" data-testid="tier-btn-high" aria-pressed="false">
+              <div class="tier-card-top">
+                <span class="tier-pill tier-pill-high">HIGH · PREMIUM</span>
+                <span id="tier-high-lean" class="tier-lean-tag mono">Lean 4 PASS</span>
+              </div>
+              <strong id="tier-high-total" class="tier-price mono">$0.00</strong>
+              <div class="tier-meta-row">
+                <span id="tier-high-sqft" class="mono"></span>
+                <span id="tier-high-mat" class="muted"></span>
+              </div>
+              <p class="tier-desc">Architectural-grade finishes, high-SEER MEP &amp; custom trim</p>
+            </button>
+          </div>
+
+          <!-- KPI Summary Row -->
+          <div class="kpi-grid">
+            <div class="kpi-card kpi-primary">
+              <div class="kpi-head">
+                <span id="kpi-grand-total-label" class="kpi-label">Grand Total (USD)</span>
+                <span class="kpi-dot dot-white" aria-hidden="true"></span>
+              </div>
+              <strong id="kpi-grand-total-usd" class="kpi-value mono">$0.00</strong>
+              <div class="kpi-foot-row">
+                <span id="kpi-grand-total-local" class="kpi-sub mono"></span>
+                <span id="kpi-cost-per-sqft" class="kpi-pill-light mono"></span>
+              </div>
+            </div>
+            <div class="kpi-card kpi-materials">
+              <div class="kpi-head">
+                <span class="kpi-label">Material Subtotal</span>
+                <span class="kpi-dot dot-teal" aria-hidden="true"></span>
+              </div>
+              <strong id="kpi-materials-usd" class="kpi-value mono">$0.00</strong>
+              <span id="kpi-materials-share" class="kpi-sub">Location-adjusted</span>
+            </div>
+            <div class="kpi-card kpi-labor">
+              <div class="kpi-head">
+                <span class="kpi-label">Labor Subtotal</span>
+                <span class="kpi-dot dot-amber" aria-hidden="true"></span>
+              </div>
+              <strong id="kpi-labor-usd" class="kpi-value mono">$0.00</strong>
+              <span id="kpi-labor-share" class="kpi-sub">Location-adjusted</span>
+            </div>
+            <div class="kpi-card kpi-overhead">
+              <div class="kpi-head">
+                <span class="kpi-label">Overhead &amp; Contingency</span>
+                <span class="kpi-dot dot-violet" aria-hidden="true"></span>
+              </div>
+              <strong id="kpi-overhead-usd" class="kpi-value mono">$0.00</strong>
+              <span id="kpi-overhead-pct" class="kpi-sub mono">10.00%</span>
+            </div>
+            <div class="kpi-card kpi-lean">
+              <div class="kpi-head">
+                <span class="kpi-label">Lean 4 Verification</span>
+                <span class="kpi-dot dot-emerald" aria-hidden="true"></span>
+              </div>
+              <div id="lean-status-badge" class="lean-badge" data-testid="lean-status-badge">PENDING</div>
+              <span id="kpi-lean-theorem" class="kpi-sub mono"></span>
+            </div>
+          </div>
+
+          <!-- Visual Cost Analytics Panel -->
+          <div id="cost-analytics-card" class="card analytics-card" hidden>
+            <div class="card-header">
+              <div class="card-title-group">
+                <h3>Visual Cost Distribution &amp; Trade Breakdown</h3>
+                <span id="analytics-sqft-tag" class="tag tag-blue mono"></span>
+                <span id="timing-badge" class="tag tag-teal mono" hidden></span>
+              </div>
+              <div class="action-toolbar">
+                <button id="copy-summary-btn" type="button" class="btn btn-ghost btn-sm" data-testid="copy-summary-btn">Copy Summary</button>
+                <button id="export-csv-btn" type="button" class="btn btn-secondary btn-sm">Export CSV</button>
+                <button id="export-json-btn" type="button" class="btn btn-secondary btn-sm">Export JSON</button>
+                <button id="preview-report-btn" type="button" class="btn btn-secondary btn-sm" data-testid="preview-report-btn">Preview Certified Report</button>
+                <button id="print-report-btn" type="button" class="btn btn-accent-teal btn-sm" data-testid="print-report-btn">Print Lean 4 Report</button>
+              </div>
+            </div>
+            <div class="quick-jump-row" aria-label="Quick section jump">
+              <span class="muted">Jump to:</span>
+              <button type="button" class="jump-pill" data-jump="room-schedule-card">Room Codes</button>
+              <button type="button" class="jump-pill" data-jump="benchmark-card">5-Phase Benchmark</button>
+              <button type="button" class="jump-pill" data-jump="materials-card">Itemized Materials</button>
+              <button type="button" class="jump-pill" data-jump="labor-card">Trade Labor</button>
+              <button type="button" class="jump-pill" data-jump="rl-card">Continuous RL</button>
+              <button type="button" class="jump-pill" data-jump="lean-details-panel">Lean 4 Proof</button>
+            </div>
+            <div class="analytics-grid">
+              <div class="donut-panel">
+                <div id="cost-donut-container" class="donut-container" aria-label="Material, labor, and overhead split chart"></div>
+                <div id="cost-donut-legend" class="donut-legend"></div>
+              </div>
+              <div class="bars-panel">
+                <div class="bars-panel-header">
+                  <span class="subhead">Cost Share by Division &amp; Trade</span>
+                  <span id="bars-total-label" class="mono muted"></span>
+                </div>
+                <div id="category-bars-container" class="category-bars"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Architectural Room-Coded Plan & Schedule -->
+          <div id="room-schedule-card" class="card card-accent-blue" data-testid="room-schedule-card" hidden>
+            <div class="card-header table-header-wrap">
+              <div class="card-title-group">
+                <h3>Room-Coded Floor Plan &amp; Architectural Room Schedule</h3>
+                <span id="room-count-tag" class="tag tag-blue mono">0 rooms</span>
+                <span id="plan-quality-tag" class="tag tag-emerald mono" hidden></span>
+              </div>
+              <button id="toggle-room-overlay-btn" type="button" class="btn btn-secondary btn-sm" data-testid="toggle-room-overlay-btn">
+                Show Clean Enhanced Plan
+              </button>
+            </div>
+            <div class="room-plan-layout">
+              <div class="room-plan-img-wrap">
+                <img id="room-coded-plan-img" data-testid="room-coded-plan-img" class="room-coded-plan-img" alt="Room-coded architectural floor plan" />
+              </div>
+              <div class="table-scroll">
+                <table class="data-table compact-table" data-testid="room-schedule-table">
+                  <thead>
+                    <tr>
+                      <th>Code</th>
+                      <th>Room / Space</th>
+                      <th>Floor</th>
+                      <th>Zone</th>
+                      <th class="num">Est. Area</th>
+                    </tr>
+                  </thead>
+                  <tbody id="room-schedule-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- Current-Year Regional Benchmark & 5-Phase Alignment -->
+          <div id="benchmark-card" class="card card-accent-violet" data-testid="benchmark-card" hidden>
+            <div class="card-header table-header-wrap">
+              <div class="card-title-group">
+                <h3 id="benchmark-card-title">Regional Construction Benchmark &amp; 5-Phase Breakdown</h3>
+                <span id="benchmark-year-tag" class="tag tag-violet mono">2026</span>
+                <span id="benchmark-alignment-tag" class="tag tag-emerald mono">In Range</span>
+              </div>
+              <span id="benchmark-range-summary" class="mono muted"></span>
+            </div>
+            <div id="benchmark-drivers-wrap" class="drivers-chip-row" hidden></div>
+            <div class="table-scroll">
+              <table class="data-table compact-table" data-testid="benchmark-phase-table">
+                <thead>
+                  <tr>
+                    <th>Construction Phase (Itemized Below)</th>
+                    <th class="num">Low Tier</th>
+                    <th class="num">Medium Tier</th>
+                    <th class="num">High Tier</th>
+                    <th class="num">Share</th>
+                  </tr>
+                </thead>
+                <tbody id="benchmark-phase-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Building Extraction & Location Summary -->
+          <div id="summary-panels" class="two-col-cards" hidden>
+            <div class="card card-accent-blue">
+              <div class="card-header">
+                <h3>Building Extraction Summary</h3>
+                <span id="provider-used-tag" class="tag tag-violet mono"></span>
+              </div>
+              <dl class="detail-dl">
+                <div><dt>Building Type</dt><dd id="summary-building-type"></dd></div>
+                <div><dt>Stories</dt><dd id="summary-stories" class="mono"></dd></div>
+                <div><dt>Footprint</dt><dd id="summary-footprint" class="mono"></dd></div>
+                <div><dt>Conditioned Area</dt><dd id="summary-conditioned" class="mono"></dd></div>
+                <div><dt>Dimensions</dt><dd id="summary-dimensions" class="mono"></dd></div>
+                <div><dt>Rooms</dt><dd id="summary-rooms"></dd></div>
+                <div><dt>Models Used</dt><dd id="summary-models" class="mono"></dd></div>
+                <div><dt>Vision Notes</dt><dd id="summary-vision-notes" class="muted"></dd></div>
+              </dl>
+            </div>
+
+            <div class="card card-accent-teal">
+              <div class="card-header">
+                <h3>Location &amp; Pricing Multipliers</h3>
+                <span id="pricing-mix-tag" class="tag tag-teal mono"></span>
+              </div>
+              <dl class="detail-dl">
+                <div><dt>Resolved Location</dt><dd id="loc-display-name"></dd></div>
+                <div><dt>Country / Coords</dt><dd id="loc-coords" class="mono"></dd></div>
+                <div><dt>Geocode Source</dt><dd id="loc-geocode-source" class="mono"></dd></div>
+                <div><dt>Material Multiplier</dt><dd id="loc-mat-mult" class="mono mult-teal"></dd></div>
+                <div><dt>Labor Multiplier</dt><dd id="loc-lab-mult" class="mono mult-amber"></dd></div>
+                <div><dt>FX Rate (from USD)</dt><dd id="loc-fx-rate" class="mono"></dd></div>
+                <div><dt>Pricing Breakdown</dt><dd id="loc-pricing-counts" class="mono"></dd></div>
+              </dl>
+            </div>
+          </div>
+
+          <!-- Itemized Materials Table -->
+          <div id="materials-card" class="card card-accent-teal" hidden>
+            <div class="card-header table-header-wrap">
+              <div class="card-title-group">
+                <h3>Itemized Material Breakdown</h3>
+                <span id="materials-count-tag" class="tag tag-teal mono">0 items</span>
+              </div>
+              <div class="table-controls">
+                <input
+                  id="materials-search-input"
+                  type="text"
+                  class="table-search-input"
+                  placeholder="Filter components..."
+                  aria-label="Filter itemized materials"
+                />
+                <div class="filter-pills" role="group" aria-label="Filter by pricing source">
+                  <button type="button" class="filter-pill active" data-mat-filter="all">All</button>
+                  <button type="button" class="filter-pill" data-mat-filter="live">Live</button>
+                  <button type="button" class="filter-pill" data-mat-filter="fallback">Fallback</button>
+                </div>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table" data-testid="materials-table">
+                <thead>
+                  <tr>
+                    <th>Component</th>
+                    <th>Category</th>
+                    <th class="num">Qty / Unit</th>
+                    <th class="num">Base Unit</th>
+                    <th class="num">Adjusted Unit</th>
+                    <th class="num">Line Total</th>
+                    <th>Pricing Source</th>
+                  </tr>
+                </thead>
+                <tbody id="materials-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Itemized Labor Table -->
+          <div id="labor-card" class="card card-accent-amber" hidden>
+            <div class="card-header">
+              <div class="card-title-group">
+                <h3>Itemized Labor Cost Breakdown</h3>
+                <span id="labor-count-tag" class="tag tag-amber mono">0 trades</span>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table" data-testid="labor-table">
+                <thead>
+                  <tr>
+                    <th>Trade</th>
+                    <th class="num">Hours</th>
+                    <th class="num">Base Rate</th>
+                    <th class="num">Adjusted Rate</th>
+                    <th class="num">Line Total</th>
+                    <th>Pricing Source</th>
+                  </tr>
+                </thead>
+                <tbody id="labor-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Continuous Reinforcement Learning (RL) & Human Feedback -->
+          <div id="rl-card" class="card card-accent-blue" data-testid="rl-card">
+            <div class="card-header table-header-wrap">
+              <div class="card-title-group">
+                <h3>Continuous RL Learning Engine (Extraction &amp; Pricing)</h3>
+                <span id="rl-episodes-tag" class="tag tag-blue mono" data-testid="rl-episodes-tag">0 episodes</span>
+                <span id="rl-reward-tag" class="tag tag-emerald mono">Avg Reward: 0.00</span>
+              </div>
+              <a id="rl-export-link" href="/api/rl/export" download="buildercost_rl_trajectories.jsonl" class="btn btn-secondary btn-sm">
+                Export RL Dataset (JSONL)
+              </a>
+            </div>
+            <div class="rl-metrics-grid mono">
+              <div><span class="muted">Active UCB1 Arm:</span> <strong id="rl-active-arm">--</strong></div>
+              <div><span class="muted">Last Episode Reward:</span> <strong id="rl-last-reward">--</strong></div>
+              <div><span class="muted">Learned TD(0) Prices:</span> <strong id="rl-pricing-count">0</strong></div>
+              <div><span class="muted">Extraction Lessons:</span> <strong id="rl-lessons-count">0</strong></div>
+            </div>
+            <div class="rl-feedback-bar">
+              <div class="rl-quick-rate">
+                <span class="muted">Rate accuracy to train RL policy:</span>
+                <button id="rl-thumbs-up-btn" type="button" class="btn btn-secondary btn-sm" data-testid="rl-thumbs-up-btn">Accurate (+Reward)</button>
+                <button id="rl-thumbs-down-btn" type="button" class="btn btn-ghost btn-sm" data-testid="rl-thumbs-down-btn">Needs Tuning (-Reward)</button>
+              </div>
+              <div class="rl-teach-grid">
+                <select id="rl-material-select" aria-label="Select material to calibrate">
+                  <option value="">Optional: select material line to calibrate actual unit price...</option>
+                </select>
+                <input id="rl-actual-price-input" type="number" min="0.01" step="0.01" placeholder="Actual unit USD (e.g. 14.25)" />
+                <input id="rl-extraction-note-input" type="text" placeholder="Optional: extraction lesson (e.g. include detached garage roof)" />
+                <button id="rl-train-btn" type="button" class="btn btn-accent-teal btn-sm" data-testid="rl-train-btn">Train RL Now</button>
+              </div>
+              <div id="rl-feedback-msg" class="inline-note" data-testid="rl-feedback-msg" hidden></div>
+            </div>
+          </div>
+
+          <!-- Lean 4 Formal Verification Details -->
+          <div id="lean-details-panel" class="card card-accent-emerald" data-testid="lean-details-panel">
+            <div class="card-header">
+              <div class="card-title-group">
+                <h3>Lean 4 Formal Verification Details</h3>
+                <span id="lean-exit-tag" class="tag mono"></span>
+              </div>
+            </div>
+            <div class="lean-meta-grid">
+              <div><span class="muted">Lean Version:</span> <span id="lean-version" class="mono"></span></div>
+              <div><span class="muted">Theorem:</span> <span id="lean-theorem-ref" class="mono"></span></div>
+              <div><span class="muted">Exit Code:</span> <span id="lean-exit-code" class="mono"></span></div>
+              <div><span class="muted">Report Cert:</span> <span id="lean-cert-id" class="mono">--</span></div>
+              <div><span class="muted">SHA-256:</span> <span id="lean-cert-hash" class="mono">--</span></div>
+            </div>
+            <div class="lean-columns">
+              <div>
+                <h4 class="subhead">Checked Invariants</h4>
+                <ul id="lean-invariants-list" class="invariant-list"></ul>
+              </div>
+              <div id="lean-errors-wrap" hidden>
+                <h4 class="subhead error-text">Verification Diagnostics</h4>
+                <ul id="lean-errors-list" class="error-list"></ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Lean 4 Certified Printable Report Modal & Sheet -->
+  <div id="certified-report-modal" class="report-modal" data-testid="certified-report-modal" role="dialog" aria-modal="true" aria-labelledby="report-modal-title" hidden>
+    <div class="report-modal-backdrop" id="report-modal-backdrop"></div>
+    <div class="report-modal-dialog">
+      <div class="report-modal-toolbar">
+        <div class="report-modal-toolbar-left">
+          <strong id="report-modal-title">Lean 4 Certified Cost Estimate Report</strong>
+          <span id="report-verify-pill" class="status-pill status-ok" data-testid="report-verify-pill">Lean 4 Verified</span>
+        </div>
+        <div class="report-modal-actions">
+          <button id="report-modal-print-btn" type="button" class="btn btn-primary btn-sm" data-testid="report-modal-print-btn">Print / Save PDF</button>
+          <button id="report-modal-close-btn" type="button" class="btn btn-ghost btn-sm" data-testid="report-modal-close-btn">Close</button>
+        </div>
+      </div>
+      <div id="certified-report-sheet" class="report-sheet" data-testid="certified-report-sheet"></div>
+    </div>
+  </div>
+
+  <button id="back-to-top-btn" type="button" class="back-to-top-btn" title="Scroll back to top" hidden>↑ Top</button>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

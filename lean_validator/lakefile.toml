@@ -1,0 +1,10 @@
+name = "buildercost_validator"
+version = "0.1.0"
+defaultTargets = ["BuilderCost", "buildercost_validator"]
+
+[[lean_lib]]
+name = "BuilderCost"
+
+[[lean_exe]]
+name = "buildercost_validator"
+root = "Main"

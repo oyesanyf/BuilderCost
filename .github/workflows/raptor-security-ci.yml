@@ -1,0 +1,252 @@
+name: RAPTOR Security Scans & Lean 4 CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      run_raptor_container:
+        description: "Also run full danielcuthbert/raptor Docker container scan"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  raptor-security-scan:
+    name: RAPTOR Security Scan (Semgrep, Bandit, Gitleaks, SCA)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Secret Scanning (Gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install RAPTOR SAST & SCA toolchain (Semgrep, Bandit, pip-audit)
+        run: |
+          python -m pip install --upgrade pip
+          pip install semgrep bandit pip-audit
+
+      - name: Verify Zero Hardcoded Paid API Keys & Blank Defaults
+        run: |
+          python - <<'PY'
+          import sys
+          sys.path.insert(0, "backend")
+          from app.config import Settings
+          s = Settings(_env_file=None)
+          secret_fields = [
+              "paid_ai_provider", "gemini_api_key", "gemini_model", "gemini_base_url",
+              "openai_api_key", "openai_model", "openai_base_url",
+              "anthropic_api_key", "anthropic_model", "anthropic_base_url",
+              "brave_search_api_key", "serper_api_key", "tavily_api_key", "bls_api_key",
+          ]
+          bad = [f for f in secret_fields if getattr(s, f, "") != ""]
+          assert not bad, f"Non-blank default settings detected: {bad}"
+          print("OK: All paid provider & search API defaults are strictly blank.")
+          PY
+
+      - name: Run Semgrep SAST (RAPTOR Ruleset -> SARIF)
+        run: |
+          semgrep scan \
+            --config p/default \
+            --config p/python \
+            --config p/javascript \
+            --config p/owasp-top-ten \
+            --config p/secrets \
+            --exclude "tests/**" \
+            --sarif \
+            --output raptor-semgrep.sarif \
+            backend/app frontend/server.js frontend/public/app.js start.py
+        continue-on-error: true
+
+      - name: Upload RAPTOR Semgrep SARIF to GitHub Security Tab
+        if: always() && hashFiles('raptor-semgrep.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: raptor-semgrep.sarif
+          category: raptor-semgrep
+
+      - name: Run Bandit Python SAST (High Severity Gate)
+        run: |
+          bandit -r backend/app start.py -ll -f json -o bandit-report.json || true
+          bandit -r backend/app start.py -lll --severity-level high
+
+      - name: Run Python Dependency SCA (pip-audit)
+        run: |
+          pip-audit -r backend/requirements.txt --desc on || true
+
+      - name: Run Node.js Frontend SCA (npm audit)
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          npm audit --omit=dev --audit-level=high
+
+      - name: Optional Full RAPTOR Container Scan (gadievron/raptor)
+        if: ${{ inputs.run_raptor_container == true }}
+        run: |
+          mkdir -p raptor-out
+          docker run --rm \
+            -v "${{ github.workspace }}:/workspace:ro" \
+            -v "${{ github.workspace }}/raptor-out:/out" \
+            danielcuthbert/raptor:latest \
+            scan --repo /workspace --out /out || true
+
+      - name: Upload Security Reports Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: raptor-security-reports
+          path: |
+            raptor-semgrep.sarif
+            bandit-report.json
+            raptor-out/
+          if-no-files-found: ignore
+
+  codeql-analysis:
+    name: CodeQL SAST (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ["python", "javascript-typescript"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          queries: security-extended
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:${{ matrix.language }}"
+
+  lean4-formal-proof-and-tests:
+    name: Lean 4 Formal Verification & Backend Security Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Zero 'sorry' in Lean 4 Formal Proofs
+        run: |
+          if grep -rnE '\bsorry\b' lean_validator/BuilderCost lean_validator/Main.lean; then
+            echo "ERROR: Unproved 'sorry' found in Lean 4 validator!"
+            exit 1
+          fi
+          echo "OK: Zero sorry statements in Lean 4 formal proofs."
+
+      - name: Install Lean 4 (elan) & Build Formal Validator
+        run: |
+          curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          cd lean_validator
+          "$HOME/.elan/bin/lake" build
+
+      - name: Set up Node.js 22 & Install Frontend Dependencies
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Frontend Dependencies
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+
+      - name: Set up Python 3.12 & Backend Dependencies
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Backend Requirements
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Run Lean 4, Security, RL, Dynamic Port & Benchmark Test Suite
+        env:
+          LEAN_VALIDATOR_EXE: ${{ github.workspace }}/lean_validator/.lake/build/bin/buildercost_validator
+        run: |
+          pytest tests --ignore=tests/test_e2e_browser.py -v --tb=short
+
+  build-windows-msi:
+    name: Build Windows MSI Installer Artifact
+    runs-on: windows-latest
+    needs: [raptor-security-scan, lean4-formal-proof-and-tests]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Production Frontend Dependencies
+        working-directory: frontend
+        shell: pwsh
+        run: npm.cmd ci --omit=dev --ignore-scripts
+
+      - name: Install Lean 4 (elan) & Build Standalone Windows Validator
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://win.elan.run/elan-init.exe" -OutFile "$env:TEMP\elan-init.exe" -UseBasicParsing
+          & "$env:TEMP\elan-init.exe" -y --default-toolchain leanprover/lean4:v4.36.0
+          $env:PATH = "$env:USERPROFILE\.elan\bin;$env:PATH"
+          Push-Location lean_validator
+          lake build
+          Pop-Location
+
+      - name: Install WiX Toolset v5
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build Self-Contained BuilderCost Studio MSI
+        shell: pwsh
+        run: python installer/build_msi.py --version 1.0.0 --output-dir dist/msi --skip-lean-build --skip-npm-install
+
+      - name: Upload Windows MSI Installer Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BuilderCostStudio-Windows-MSI
+          path: |
+            dist/msi/BuilderCostStudio-*.msi
+            dist/msi/BuilderCostStudio-*.msi.sha256
+          if-no-files-found: error

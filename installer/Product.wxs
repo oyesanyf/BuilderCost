@@ -1,0 +1,87 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="BuilderCost Studio"
+    Manufacturer="BuilderCost Studio (oyesanyf)"
+    Version="$(var.ProductVersion)"
+    UpgradeCode="A7D8E9C1-4B2F-4E9A-9C3E-5B8D2F1E6A4C"
+    Scope="perUser"
+    InstallerVersion="500"
+    Compressed="yes">
+
+    <SummaryInformation
+      Description="AI &amp; Lean 4 Construction Cost Estimator — Full Self-Contained Package"
+      Manufacturer="BuilderCost Studio (oyesanyf)" />
+
+    <MajorUpgrade
+      DowngradeErrorMessage="A newer version of [ProductName] is already installed."
+      Schedule="afterInstallInitialize" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="BuilderCostIcon.ico" SourceFile="!(bindpath.StageDir)\frontend\public\favicon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="BuilderCostIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/oyesanyf/BuilderCost" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/oyesanyf/BuilderCost/blob/main/README.md" />
+    <Property Id="ARPCOMMENTS" Value="AI &amp; Lean 4 formally verified building construction cost estimator with global current-year benchmarks, room coding, and Continuous RL." />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsLocalFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="BuilderCost Studio" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="BuilderCost Studio" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="MainApplication" Title="BuilderCost Studio (Complete Suite)" Level="1" ConfigurableDirectory="INSTALLFOLDER">
+      <ComponentGroupRef Id="StagedApplicationFiles" />
+      <ComponentGroupRef Id="ApplicationShortcuts" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="StagedApplicationFiles" Directory="INSTALLFOLDER">
+      <Files Include="!(bindpath.StageDir)\**" />
+    </ComponentGroup>
+
+    <ComponentGroup Id="ApplicationShortcuts">
+      <Component Id="StartMenuShortcutsComponent" Directory="ApplicationProgramsFolder" Guid="B8C1F4A2-7D3E-4C1B-8E9F-2A6D5C1B4E7A">
+        <Shortcut
+          Id="StartMenuLaunchShortcut"
+          Name="BuilderCost Studio"
+          Description="Launch BuilderCost Studio (AI &amp; Lean 4 Construction Cost Estimator)"
+          Target="[INSTALLFOLDER]Launch-BuilderCost.cmd"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="BuilderCostIcon.ico" />
+        <Shortcut
+          Id="StartMenuReadmeShortcut"
+          Name="BuilderCost Studio Documentation"
+          Description="Open BuilderCost Studio README Documentation"
+          Target="[INSTALLFOLDER]README.md"
+          WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut
+          Id="StartMenuUninstallShortcut"
+          Name="Uninstall BuilderCost Studio"
+          Description="Uninstall BuilderCost Studio"
+          Target="[System64Folder]msiexec.exe"
+          Arguments="/x [ProductCode]" />
+        <RemoveFolder Id="CleanupStartMenuFolder" Directory="ApplicationProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\BuilderCostStudio" Name="StartMenuInstalled" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <Component Id="DesktopShortcutComponent" Directory="DesktopFolder" Guid="C9D2E5B3-8E4F-4D2C-9F0A-3B7E6D2C5F8B">
+        <Shortcut
+          Id="DesktopLaunchShortcut"
+          Name="BuilderCost Studio"
+          Description="Launch BuilderCost Studio (AI &amp; Lean 4 Construction Cost Estimator)"
+          Target="[INSTALLFOLDER]Launch-BuilderCost.cmd"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="BuilderCostIcon.ico" />
+        <RegistryValue Root="HKCU" Key="Software\BuilderCostStudio" Name="DesktopShortcutInstalled" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

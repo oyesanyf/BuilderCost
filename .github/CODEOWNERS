@@ -1,0 +1,9 @@
+# Solo Developer Ownership — BuilderCost Studio
+# Only @oyesanyf owns and approves changes across all code, Lean 4 proofs, and CI/security workflows.
+* @oyesanyf
+/.github/ @oyesanyf
+/lean_validator/ @oyesanyf
+/backend/ @oyesanyf
+/frontend/ @oyesanyf
+/installer/ @oyesanyf
+/docs/ @oyesanyf

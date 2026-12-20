@@ -1,0 +1,2727 @@
+'use strict';
+
+(function initBuilderCostApp() {
+  const PROVIDER_MODEL_PLACEHOLDERS = {
+    gemini: 'Leave blank for default (gemini-2.5-flash)',
+    openai: 'Leave blank for default (gpt-4o-mini)',
+    anthropic: 'Leave blank for default (claude-sonnet-4-20250514)',
+  };
+
+  const PROVIDER_BASE_URL_PLACEHOLDERS = {
+    gemini: 'Leave blank for https://generativelanguage.googleapis.com',
+    openai: 'Leave blank for https://api.openai.com',
+    anthropic: 'Leave blank for https://api.anthropic.com',
+  };
+
+  const CATEGORY_PALETTE = {
+    foundation: { color: '#2563eb', soft: 'rgba(37, 99, 235, 0.14)' },
+    masonry_concrete: { color: '#0369a1', soft: 'rgba(3, 105, 161, 0.15)' },
+    structural: { color: '#4f46e5', soft: 'rgba(79, 70, 229, 0.14)' },
+    framing: { color: '#d97706', soft: 'rgba(217, 119, 6, 0.15)' },
+    roofing: { color: '#e11d48', soft: 'rgba(225, 29, 72, 0.13)' },
+    ceiling: { color: '#6366f1', soft: 'rgba(99, 102, 241, 0.15)' },
+    exterior: { color: '#0d9488', soft: 'rgba(13, 148, 136, 0.14)' },
+    windows_doors: { color: '#0284c7', soft: 'rgba(2, 132, 199, 0.14)' },
+    mep_electrical: { color: '#ca8a04', soft: 'rgba(202, 138, 4, 0.15)' },
+    electrical: { color: '#ca8a04', soft: 'rgba(202, 138, 4, 0.15)' },
+    mep_plumbing: { color: '#0891b2', soft: 'rgba(8, 145, 178, 0.14)' },
+    plumbing: { color: '#0891b2', soft: 'rgba(8, 145, 178, 0.14)' },
+    mep_hvac: { color: '#7c3aed', soft: 'rgba(124, 58, 237, 0.14)' },
+    hvac: { color: '#7c3aed', soft: 'rgba(124, 58, 237, 0.14)' },
+    interior: { color: '#db2777', soft: 'rgba(219, 39, 119, 0.13)' },
+    interior_finishes: { color: '#db2777', soft: 'rgba(219, 39, 119, 0.14)' },
+    finishes: { color: '#db2777', soft: 'rgba(219, 39, 119, 0.13)' },
+    insulation: { color: '#ea580c', soft: 'rgba(234, 88, 12, 0.14)' },
+    sitework: { color: '#059669', soft: 'rgba(5, 150, 105, 0.14)' },
+    permits_approvals: { color: '#9333ea', soft: 'rgba(147, 51, 234, 0.14)' },
+    debris_waste: { color: '#c2410c', soft: 'rgba(194, 65, 12, 0.14)' },
+    labor: { color: '#f59e0b', soft: 'rgba(245, 158, 11, 0.16)' },
+    other: { color: '#64748b', soft: 'rgba(100, 116, 139, 0.14)' },
+  };
+  const FALLBACK_COLORS = ['#2563eb', '#0d9488', '#d97706', '#7c3aed', '#e11d48', '#0284c7', '#059669', '#db2777'];
+
+  // DOM References
+  const pillBackend = document.getElementById('pill-backend');
+  const pillOllama = document.getElementById('pill-ollama');
+  const pillLean = document.getElementById('pill-lean');
+  const clearSessionBtn = document.getElementById('clear-session-btn');
+  const clearSessionBarBtn = document.getElementById('clear-session-bar-btn');
+  const sessionStatusBadge = document.getElementById('session-status-badge');
+  const recentSessionsSelect = document.getElementById('recent-sessions-select');
+  const crumbButtons = document.querySelectorAll('.crumb-btn[data-crumb]');
+  const quickJumpButtons = document.querySelectorAll('.jump-pill[data-jump]');
+  const backToTopBtn = document.getElementById('back-to-top-btn');
+  const copySummaryBtn = document.getElementById('copy-summary-btn');
+  const exportJsonBtn = document.getElementById('export-json-btn');
+  const simpleModeBtn = document.getElementById('simple-mode-btn');
+  const simpleModeLabel = document.getElementById('simple-mode-label');
+  const themeToggleBtn = document.getElementById('theme-toggle-btn');
+  const themeToggleLabel = document.getElementById('theme-toggle-label');
+  const themeSettingsBtn = document.getElementById('theme-settings-btn');
+  const themeSettingsPanel = document.getElementById('theme-settings-panel');
+  const themeResetBtn = document.getElementById('theme-reset-btn');
+  const themeCloseBtn = document.getElementById('theme-close-btn');
+  const themeOptionBtns = document.querySelectorAll('.theme-option-btn[data-theme-choice]');
+  const accentDotBtns = document.querySelectorAll('.accent-dot[data-accent-choice]');
+  const themeDensitySelect = document.getElementById('theme-density-select');
+  const themeFontSelect = document.getElementById('theme-font-select');
+  const themeGridToggle = document.getElementById('theme-grid-toggle');
+  const refreshStatusBtn = document.getElementById('refresh-status-btn');
+
+  const toolPillLean4 = document.getElementById('tool-pill-lean4');
+  const toolPillOllama = document.getElementById('tool-pill-ollama');
+  const toolPillPython = document.getElementById('tool-pill-python');
+  const toolPillNode = document.getElementById('tool-pill-node');
+  const provisionAllToolsBtn = document.getElementById('provision-all-tools-btn');
+  const toolsProvisionFeedback = document.getElementById('tools-provision-feedback');
+
+  const estimateForm = document.getElementById('estimate-form');
+  const diagramDropzone = document.getElementById('diagram-dropzone');
+  const diagramInput = document.getElementById('diagram-input');
+  const dropzonePrompt = document.getElementById('dropzone-prompt');
+  const diagramPreviewWrap = document.getElementById('diagram-preview-wrap');
+  const diagramPreviewImg = document.getElementById('diagram-preview');
+  const diagramFilename = document.getElementById('diagram-filename');
+  const diagramFileinfo = document.getElementById('diagram-fileinfo');
+  const diagramPdfNotice = document.getElementById('diagram-pdf-notice');
+  const diagramQualityBadge = document.getElementById('diagram-quality-badge');
+  const diagramAddressBanner = document.getElementById('diagram-address-banner');
+
+  const locationInput = document.getElementById('location-input');
+  const useDiagramAddressInput = document.getElementById('use-diagram-address-input');
+  const currencySelect = document.getElementById('currency-select');
+  const geocodePreviewBtn = document.getElementById('geocode-preview-btn');
+  const geocodePreviewCard = document.getElementById('geocode-preview-card');
+  const geocodeDisplayName = document.getElementById('geocode-display-name');
+  const geocodeCoords = document.getElementById('geocode-coords');
+  const geocodeSource = document.getElementById('geocode-source');
+  const geocodeMatMult = document.getElementById('geocode-mat-mult');
+  const geocodeLabMult = document.getElementById('geocode-lab-mult');
+  const geocodeFx = document.getElementById('geocode-fx');
+  const locationChips = document.querySelectorAll('.chip[data-location]');
+
+  const structureTypeSelect = document.getElementById('structure-type-select');
+  const rebarSpecSelect = document.getElementById('rebar-spec-select');
+  const ceilingTypeSelect = document.getElementById('ceiling-type-select');
+  const roofingTypeSelect = document.getElementById('roofing-type-select');
+  const doorsTypeSelect = document.getElementById('doors-type-select');
+  const windowsTypeSelect = document.getElementById('windows-type-select');
+  const plumbingTypeSelect = document.getElementById('plumbing-type-select');
+  const electricalTypeSelect = document.getElementById('electrical-type-select');
+  const permitScopeSelect = document.getElementById('permit-scope-select');
+  const debrisScopeSelect = document.getElementById('debris-scope-select');
+  const overrideAreaInput = document.getElementById('override-area-input');
+  const overrideAreaUnitSelect = document.getElementById('override-area-unit-select');
+  const overrideStoriesInput = document.getElementById('override-stories-input');
+
+  const overheadPctInput = document.getElementById('overhead-pct-input');
+  const allowLivePricingInput = document.getElementById('allow-live-pricing-input');
+
+  const providerSelect = document.getElementById('provider-select');
+  const ollamaPanel = document.getElementById('ollama-panel');
+  const hwProfileText = document.getElementById('hw-profile-text');
+  const ollamaSelectedVision = document.getElementById('ollama-selected-vision');
+  const ollamaSelectedReasoning = document.getElementById('ollama-selected-reasoning');
+  const ollamaSelectedSearch = document.getElementById('ollama-selected-search');
+  const ollamaInstalledList = document.getElementById('ollama-installed-list');
+  const provisionOllamaBtn = document.getElementById('provision-ollama-btn');
+  const ollamaPullInput = document.getElementById('ollama-pull-input');
+  const ollamaPullRole = document.getElementById('ollama-pull-role');
+  const ollamaPullBtn = document.getElementById('ollama-pull-btn');
+  const autoPullOllamaInput = document.getElementById('auto-pull-ollama-input');
+  const ollamaProvisionStatus = document.getElementById('ollama-provision-status');
+
+  const paidProviderPanel = document.getElementById('paid-provider-panel');
+  const paidApiKeyInput = document.getElementById('paid-api-key-input');
+  const paidModelInput = document.getElementById('paid-model-input');
+  const paidBaseUrlInput = document.getElementById('paid-base-url-input');
+
+  const formErrorBanner = document.getElementById('form-error-banner');
+  const estimateSubmitBtn = document.getElementById('estimate-submit-btn');
+  const loadingIndicator = document.getElementById('loading-indicator');
+  const loadingStage = document.getElementById('loading-stage');
+  const loadingElapsed = document.getElementById('loading-elapsed');
+
+  const emptyState = document.getElementById('empty-state');
+  const resultsDashboard = document.getElementById('results-dashboard');
+  const tierComparisonBar = document.getElementById('tier-comparison-bar');
+  const tierButtons = document.querySelectorAll('.tier-card[data-tier]');
+  const costAnalyticsCard = document.getElementById('cost-analytics-card');
+  const analyticsSqftTag = document.getElementById('analytics-sqft-tag');
+  const timingBadge = document.getElementById('timing-badge');
+  const exportCsvBtn = document.getElementById('export-csv-btn');
+  const previewReportBtn = document.getElementById('preview-report-btn');
+  const printReportBtn = document.getElementById('print-report-btn');
+  const certifiedReportModal = document.getElementById('certified-report-modal');
+  const reportModalBackdrop = document.getElementById('report-modal-backdrop');
+  const reportVerifyPill = document.getElementById('report-verify-pill');
+  const reportModalPrintBtn = document.getElementById('report-modal-print-btn');
+  const reportModalCloseBtn = document.getElementById('report-modal-close-btn');
+  const certifiedReportSheet = document.getElementById('certified-report-sheet');
+  const costDonutContainer = document.getElementById('cost-donut-container');
+  const costDonutLegend = document.getElementById('cost-donut-legend');
+  const barsTotalLabel = document.getElementById('bars-total-label');
+  const categoryBarsContainer = document.getElementById('category-bars-container');
+  const summaryPanels = document.getElementById('summary-panels');
+  const materialsCard = document.getElementById('materials-card');
+  const laborCard = document.getElementById('labor-card');
+
+  const kpiGrandTotalLabel = document.getElementById('kpi-grand-total-label');
+  const kpiGrandTotalUsd = document.getElementById('kpi-grand-total-usd');
+  const kpiGrandTotalLocal = document.getElementById('kpi-grand-total-local');
+  const kpiCostPerSqft = document.getElementById('kpi-cost-per-sqft');
+  const kpiMaterialsUsd = document.getElementById('kpi-materials-usd');
+  const kpiMaterialsShare = document.getElementById('kpi-materials-share');
+  const kpiLaborUsd = document.getElementById('kpi-labor-usd');
+  const kpiLaborShare = document.getElementById('kpi-labor-share');
+  const kpiOverheadUsd = document.getElementById('kpi-overhead-usd');
+  const kpiOverheadPct = document.getElementById('kpi-overhead-pct');
+  const leanStatusBadge = document.getElementById('lean-status-badge');
+  const kpiLeanTheorem = document.getElementById('kpi-lean-theorem');
+
+  const providerUsedTag = document.getElementById('provider-used-tag');
+  const summaryBuildingType = document.getElementById('summary-building-type');
+  const summaryStories = document.getElementById('summary-stories');
+  const summaryFootprint = document.getElementById('summary-footprint');
+  const summaryConditioned = document.getElementById('summary-conditioned');
+  const summaryDimensions = document.getElementById('summary-dimensions');
+  const summaryRooms = document.getElementById('summary-rooms');
+  const summaryModels = document.getElementById('summary-models');
+  const summaryVisionNotes = document.getElementById('summary-vision-notes');
+
+  const pricingMixTag = document.getElementById('pricing-mix-tag');
+  const locDisplayName = document.getElementById('loc-display-name');
+  const locCoords = document.getElementById('loc-coords');
+  const locGeocodeSource = document.getElementById('loc-geocode-source');
+  const locMatMult = document.getElementById('loc-mat-mult');
+  const locLabMult = document.getElementById('loc-lab-mult');
+  const locFxRate = document.getElementById('loc-fx-rate');
+  const locPricingCounts = document.getElementById('loc-pricing-counts');
+
+  const materialsCountTag = document.getElementById('materials-count-tag');
+  const materialsSearchInput = document.getElementById('materials-search-input');
+  const materialFilterPills = document.querySelectorAll('.filter-pill[data-mat-filter]');
+  const materialsTbody = document.getElementById('materials-tbody');
+  const laborCountTag = document.getElementById('labor-count-tag');
+  const laborTbody = document.getElementById('labor-tbody');
+
+  const leanExitTag = document.getElementById('lean-exit-tag');
+  const leanVersion = document.getElementById('lean-version');
+  const leanTheoremRef = document.getElementById('lean-theorem-ref');
+  const leanExitCode = document.getElementById('lean-exit-code');
+  const leanCertId = document.getElementById('lean-cert-id');
+  const leanCertHash = document.getElementById('lean-cert-hash');
+  const leanInvariantsList = document.getElementById('lean-invariants-list');
+  const leanErrorsWrap = document.getElementById('lean-errors-wrap');
+  const leanErrorsList = document.getElementById('lean-errors-list');
+
+  const roomScheduleCard = document.getElementById('room-schedule-card');
+  const roomCountTag = document.getElementById('room-count-tag');
+  const planQualityTag = document.getElementById('plan-quality-tag');
+  const toggleRoomOverlayBtn = document.getElementById('toggle-room-overlay-btn');
+  const roomCodedPlanImg = document.getElementById('room-coded-plan-img');
+  const roomScheduleTbody = document.getElementById('room-schedule-tbody');
+
+  const benchmarkCard = document.getElementById('benchmark-card');
+  const benchmarkCardTitle = document.getElementById('benchmark-card-title');
+  const benchmarkYearTag = document.getElementById('benchmark-year-tag');
+  const benchmarkAlignmentTag = document.getElementById('benchmark-alignment-tag');
+  const benchmarkRangeSummary = document.getElementById('benchmark-range-summary');
+  const benchmarkDriversWrap = document.getElementById('benchmark-drivers-wrap');
+  const benchmarkPhaseTbody = document.getElementById('benchmark-phase-tbody');
+
+  const rlEpisodesTag = document.getElementById('rl-episodes-tag');
+  const rlRewardTag = document.getElementById('rl-reward-tag');
+  const rlActiveArm = document.getElementById('rl-active-arm');
+  const rlLastReward = document.getElementById('rl-last-reward');
+  const rlPricingCount = document.getElementById('rl-pricing-count');
+  const rlLessonsCount = document.getElementById('rl-lessons-count');
+  const rlThumbsUpBtn = document.getElementById('rl-thumbs-up-btn');
+  const rlThumbsDownBtn = document.getElementById('rl-thumbs-down-btn');
+  const rlMaterialSelect = document.getElementById('rl-material-select');
+  const rlActualPriceInput = document.getElementById('rl-actual-price-input');
+  const rlExtractionNoteInput = document.getElementById('rl-extraction-note-input');
+  const rlTrainBtn = document.getElementById('rl-train-btn');
+  const rlFeedbackMsg = document.getElementById('rl-feedback-msg');
+
+  let selectedFile = null;
+  let elapsedTimer = null;
+  let lastEstimateData = null;
+  let activeTierKey = 'medium';
+  let activeMaterialFilter = 'all';
+  let showingRoomCodesOverlay = true;
+  let sessionHistory = [];
+
+  const SESSION_STORAGE_KEY = 'buildercost_studio_session_v2';
+  const HISTORY_STORAGE_KEY = 'buildercost_studio_history_v2';
+
+  function updateBreadcrumbs() {
+    const hasFile = Boolean(selectedFile || lastEstimateData?.diagram);
+    const hasLoc = Boolean((locationInput?.value || '').trim());
+    const hasEstimate = Boolean(lastEstimateData);
+    const hasCert = Boolean(lastEstimateData?.report_certificate?.verified);
+    crumbButtons.forEach((btn) => {
+      const k = btn.dataset.crumb;
+      let state = 'upcoming';
+      if (k === 'upload') state = hasFile ? 'done' : 'active';
+      else if (k === 'location') state = hasEstimate ? 'done' : (hasFile && hasLoc ? 'done' : (hasFile ? 'active' : 'upcoming'));
+      else if (k === 'specs') state = hasEstimate ? 'done' : (hasFile ? 'active' : 'upcoming');
+      else if (k === 'results') state = hasEstimate ? (hasCert ? 'done' : 'active') : 'upcoming';
+      else if (k === 'report') state = hasCert ? 'active' : 'upcoming';
+      btn.classList.toggle('crumb-done', state === 'done');
+      btn.classList.toggle('crumb-active', state === 'active');
+    });
+  }
+
+  function compactEstimateForStorage(data) {
+    if (!data) return null;
+    try {
+      const copy = JSON.parse(JSON.stringify(data));
+      // Keep the room-coded preview when small enough; strip duplicate raw copy if huge to stay inside localStorage quota
+      if (copy.diagram) {
+        const rawLen = (copy.diagram.preview_data_url || '').length;
+        const annLen = (copy.diagram.annotated_preview_data_url || '').length;
+        if (rawLen + annLen > 900000) {
+          if (copy.diagram.annotated_preview_data_url && annLen <= 800000) {
+            copy.diagram.preview_data_url = copy.diagram.annotated_preview_data_url;
+          } else {
+            copy.diagram.annotated_preview_data_url = null;
+            if (rawLen > 700000) copy.diagram.preview_data_url = '';
+          }
+        }
+      }
+      return copy;
+    } catch {
+      return null;
+    }
+  }
+
+  function applyAppearanceSettings({ theme, accent, density, fontScale, showGrid }) {
+    const t = theme || 'light';
+    const a = accent || 'sapphire';
+    const d = density || 'comfortable';
+    const f = fontScale || 'normal';
+    const g = showGrid !== false;
+
+    document.documentElement.dataset.theme = t;
+    document.documentElement.dataset.accent = a;
+    document.documentElement.dataset.density = d;
+    document.documentElement.dataset.font = f;
+    document.documentElement.dataset.grid = g ? 'on' : 'off';
+
+    const isDarkLike = t === 'dark' || t === 'obsidian';
+    if (themeToggleBtn) themeToggleBtn.setAttribute('aria-pressed', String(isDarkLike));
+    if (themeToggleLabel) themeToggleLabel.textContent = isDarkLike ? 'Daylight Mode' : 'Midnight Mode';
+
+    themeOptionBtns.forEach((b) => b.classList.toggle('active', b.dataset.themeChoice === t));
+    accentDotBtns.forEach((b) => b.classList.toggle('active', b.dataset.accentChoice === a));
+    if (themeDensitySelect) themeDensitySelect.value = d;
+    if (themeFontSelect) themeFontSelect.value = f;
+    if (themeGridToggle) themeGridToggle.checked = g;
+  }
+
+  function persistSessionState() {
+    try {
+      // Security invariant: NEVER persist paid provider API keys, models, or custom base URLs
+      const payload = {
+        savedAt: new Date().toISOString(),
+        theme: document.documentElement.dataset.theme || 'light',
+        accent: document.documentElement.dataset.accent || 'sapphire',
+        density: document.documentElement.dataset.density || 'comfortable',
+        fontScale: document.documentElement.dataset.font || 'normal',
+        showGrid: document.documentElement.dataset.grid !== 'off',
+        view: document.documentElement.dataset.view || 'full',
+        location: locationInput?.value || 'Austin, TX, USA',
+        displayCurrency: currencySelect?.value || 'AUTO',
+        overheadPct: overheadPctInput?.value || '15',
+        allowLivePricing: Boolean(allowLivePricingInput?.checked ?? true),
+        useDiagramAddress: Boolean(useDiagramAddressInput?.checked ?? true),
+        specs: {
+          structure: structureTypeSelect?.value || 'auto',
+          rebar: rebarSpecSelect?.value || 'auto',
+          ceiling: ceilingTypeSelect?.value || 'auto',
+          roofing: roofingTypeSelect?.value || 'auto',
+          doors: doorsTypeSelect?.value || 'auto',
+          windows: windowsTypeSelect?.value || 'auto',
+          plumbing: plumbingTypeSelect?.value || 'auto',
+          electrical: electricalTypeSelect?.value || 'auto',
+          permits: permitScopeSelect?.value || 'full_permits',
+          debris: debrisScopeSelect?.value || 'full_debris_haul',
+          overrideArea: overrideAreaInput?.value || '',
+          overrideAreaUnit: overrideAreaUnitSelect?.value || 'sq_ft',
+          overrideStories: overrideStoriesInput?.value || '',
+        },
+        activeTierKey,
+        lastEstimate: compactEstimateForStorage(lastEstimateData),
+      };
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Storage quota fallback: persist form state without heavy base64 preview
+      try {
+        const slim = {
+          location: locationInput?.value || 'Austin, TX, USA',
+          displayCurrency: currencySelect?.value || 'AUTO',
+          overheadPct: overheadPctInput?.value || '15',
+          activeTierKey,
+        };
+        localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(slim));
+      } catch {
+        // Ignore if storage disabled
+      }
+    }
+  }
+
+  function renderSessionHistoryDropdown() {
+    if (!recentSessionsSelect) return;
+    recentSessionsSelect.textContent = '';
+    const def = document.createElement('option');
+    def.value = '';
+    def.textContent = `Recent Estimates (${sessionHistory.length})`;
+    recentSessionsSelect.appendChild(def);
+    for (const item of sessionHistory) {
+      const opt = document.createElement('option');
+      opt.value = item.estimate_id;
+      const locShort = (item.location?.display_name || item.location?.query || 'Unknown').split(',').slice(0, 2).join(',');
+      const totalTxt = formatDisplayMoney(item.totals?.grand_total_usd, item.location);
+      opt.textContent = `${locShort} · ${totalTxt} (${item.diagram?.filename || 'plan'})`;
+      recentSessionsSelect.appendChild(opt);
+    }
+    recentSessionsSelect.hidden = sessionHistory.length === 0;
+  }
+
+  function pushSessionHistory(data) {
+    if (!data?.estimate_id) return;
+    const compact = compactEstimateForStorage(data);
+    if (!compact) return;
+    sessionHistory = [compact, ...sessionHistory.filter((h) => h.estimate_id !== compact.estimate_id)].slice(0, 5);
+    try {
+      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(sessionHistory));
+    } catch {
+      sessionHistory = sessionHistory.slice(0, 2);
+      try { localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(sessionHistory)); } catch { /* ignore */ }
+    }
+    renderSessionHistoryDropdown();
+  }
+
+  function restoreSessionState() {
+    try {
+      const rawHist = localStorage.getItem(HISTORY_STORAGE_KEY);
+      if (rawHist) {
+        const parsedHist = JSON.parse(rawHist);
+        if (Array.isArray(parsedHist)) {
+          sessionHistory = parsedHist;
+          renderSessionHistoryDropdown();
+        }
+      }
+      const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+      if (!raw) {
+        updateBreadcrumbs();
+        return;
+      }
+      const s = JSON.parse(raw);
+      if (!s || typeof s !== 'object') return;
+
+      applyAppearanceSettings({
+        theme: s.theme || 'light',
+        accent: s.accent || 'sapphire',
+        density: s.density || 'comfortable',
+        fontScale: s.fontScale || 'normal',
+        showGrid: s.showGrid !== false,
+      });
+      if (s.view === 'simple') {
+        document.documentElement.dataset.view = 'simple';
+        if (simpleModeBtn) simpleModeBtn.setAttribute('aria-pressed', 'true');
+        if (simpleModeLabel) simpleModeLabel.textContent = 'Full Controls';
+      }
+      if (s.location && locationInput) locationInput.value = s.location;
+      if (s.displayCurrency && currencySelect) currencySelect.value = s.displayCurrency;
+      if (s.overheadPct && overheadPctInput) overheadPctInput.value = s.overheadPct;
+      if (typeof s.allowLivePricing === 'boolean' && allowLivePricingInput) allowLivePricingInput.checked = s.allowLivePricing;
+      if (typeof s.useDiagramAddress === 'boolean' && useDiagramAddressInput) useDiagramAddressInput.checked = s.useDiagramAddress;
+      if (s.specs) {
+        if (structureTypeSelect && s.specs.structure) structureTypeSelect.value = s.specs.structure;
+        if (rebarSpecSelect && s.specs.rebar) rebarSpecSelect.value = s.specs.rebar;
+        if (ceilingTypeSelect && s.specs.ceiling) ceilingTypeSelect.value = s.specs.ceiling;
+        if (roofingTypeSelect && s.specs.roofing) roofingTypeSelect.value = s.specs.roofing;
+        if (doorsTypeSelect && s.specs.doors) doorsTypeSelect.value = s.specs.doors;
+        if (windowsTypeSelect && s.specs.windows) windowsTypeSelect.value = s.specs.windows;
+        if (plumbingTypeSelect && s.specs.plumbing) plumbingTypeSelect.value = s.specs.plumbing;
+        if (electricalTypeSelect && s.specs.electrical) electricalTypeSelect.value = s.specs.electrical;
+        if (permitScopeSelect && s.specs.permits) permitScopeSelect.value = s.specs.permits;
+        if (debrisScopeSelect && s.specs.debris) debrisScopeSelect.value = s.specs.debris;
+        if (overrideAreaInput && s.specs.overrideArea !== undefined) overrideAreaInput.value = s.specs.overrideArea;
+        if (overrideAreaUnitSelect && s.specs.overrideAreaUnit) overrideAreaUnitSelect.value = s.specs.overrideAreaUnit;
+        if (overrideStoriesInput && s.specs.overrideStories !== undefined) overrideStoriesInput.value = s.specs.overrideStories;
+      }
+      if (s.lastEstimate && typeof s.lastEstimate === 'object' && s.lastEstimate.estimate_id) {
+        renderEstimateSuccess(s.lastEstimate, { fromSessionRestore: true });
+        if (s.activeTierKey && ['low', 'medium', 'high'].includes(s.activeTierKey)) {
+          activeTierKey = s.activeTierKey;
+          renderTierComparisonBar(s.lastEstimate);
+          renderActiveTierView(s.lastEstimate);
+        }
+        if (sessionStatusBadge) {
+          sessionStatusBadge.textContent = 'Session Restored';
+          sessionStatusBadge.hidden = false;
+        }
+      }
+    } catch {
+      // Ignore corrupt storage
+    }
+    updateBreadcrumbs();
+  }
+
+  function clearSessionAndRestart() {
+    clearFormError();
+    selectedFile = null;
+    lastEstimateData = null;
+    activeTierKey = 'medium';
+    activeMaterialFilter = 'all';
+    showingRoomCodesOverlay = true;
+    try {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+
+    if (diagramInput) diagramInput.value = '';
+    if (diagramPreviewImg) diagramPreviewImg.removeAttribute('src');
+    if (diagramPreviewWrap) diagramPreviewWrap.hidden = true;
+    if (dropzonePrompt) dropzonePrompt.hidden = false;
+    if (diagramPdfNotice) diagramPdfNotice.hidden = true;
+    if (diagramQualityBadge) diagramQualityBadge.hidden = true;
+    if (diagramAddressBanner) diagramAddressBanner.hidden = true;
+    if (geocodePreviewCard) geocodePreviewCard.hidden = true;
+
+    if (locationInput) locationInput.value = 'Austin, TX, USA';
+    locationChips.forEach((c) => c.classList.toggle('chip-active', c.dataset.location === 'Austin, TX, USA'));
+    if (currencySelect) currencySelect.value = 'AUTO';
+    if (overheadPctInput) overheadPctInput.value = '15';
+    if (allowLivePricingInput) allowLivePricingInput.checked = true;
+    if (useDiagramAddressInput) useDiagramAddressInput.checked = true;
+    if (structureTypeSelect) structureTypeSelect.value = 'auto';
+    if (rebarSpecSelect) rebarSpecSelect.value = 'auto';
+    if (ceilingTypeSelect) ceilingTypeSelect.value = 'auto';
+    if (roofingTypeSelect) roofingTypeSelect.value = 'auto';
+    if (doorsTypeSelect) doorsTypeSelect.value = 'auto';
+    if (windowsTypeSelect) windowsTypeSelect.value = 'auto';
+    if (plumbingTypeSelect) plumbingTypeSelect.value = 'auto';
+    if (electricalTypeSelect) electricalTypeSelect.value = 'auto';
+    if (permitScopeSelect) permitScopeSelect.value = 'full_permits';
+    if (debrisScopeSelect) debrisScopeSelect.value = 'full_debris_haul';
+    if (overrideAreaInput) overrideAreaInput.value = '';
+    if (overrideAreaUnitSelect) overrideAreaUnitSelect.value = 'sq_ft';
+    if (overrideStoriesInput) overrideStoriesInput.value = '';
+
+    providerSelect.value = 'ollama';
+    setProviderMode('ollama');
+
+    if (resultsDashboard) resultsDashboard.hidden = true;
+    if (emptyState) emptyState.hidden = false;
+    if (roomScheduleCard) roomScheduleCard.hidden = true;
+    if (benchmarkCard) benchmarkCard.hidden = true;
+    if (sessionStatusBadge) sessionStatusBadge.hidden = true;
+    if (rlFeedbackMsg) rlFeedbackMsg.hidden = true;
+    closeCertifiedReport();
+    updateBreadcrumbs();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function exportEstimateJson() {
+    if (!lastEstimateData) return;
+    const blob = new Blob([JSON.stringify(lastEstimateData, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `buildercost-certified-${(lastEstimateData.estimate_id || 'est').slice(0, 8)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function copyExecutiveSummary() {
+    if (!lastEstimateData) return;
+    const loc = lastEstimateData.location || {};
+    const b = lastEstimateData.building_summary || {};
+    const tLow = lastEstimateData.tiers?.low?.totals;
+    const tMed = lastEstimateData.tiers?.medium?.totals || lastEstimateData.totals;
+    const tHigh = lastEstimateData.tiers?.high?.totals;
+    const cert = lastEstimateData.report_certificate;
+    const lines = [
+      `BuilderCost Studio — Certified Estimate Summary`,
+      `Property: ${loc.display_name || loc.query}`,
+      `Plan: ${lastEstimateData.diagram?.filename || 'diagram'} (${formatNumber(b.conditioned_sqft, 0)} sq ft, ${b.stories} stories)`,
+      `Low Tier: ${tLow ? formatDisplayMoney(tLow.grand_total_usd, loc) : '--'}`,
+      `Medium Tier: ${tMed ? formatDisplayMoney(tMed.grand_total_usd, loc) : '--'}`,
+      `High Tier: ${tHigh ? formatDisplayMoney(tHigh.grand_total_usd, loc) : '--'}`,
+      `Lean 4 Certificate: ${cert?.certificate_id || 'PASS'} · SHA-256: ${(cert?.report_sha256 || '').slice(0, 16)}...`,
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      if (copySummaryBtn) {
+        const orig = copySummaryBtn.textContent;
+        copySummaryBtn.textContent = 'Copied!';
+        setTimeout(() => { copySummaryBtn.textContent = orig; }, 1600);
+      }
+    } catch {
+      // Clipboard fallback ignored
+    }
+  }
+
+  function formatUsd(amount) {
+    const val = Number.isFinite(Number(amount)) ? Number(amount) : 0;
+    return new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: 'USD',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(val);
+  }
+
+  function formatCurrency(amount, currencyCode) {
+    const val = Number.isFinite(Number(amount)) ? Number(amount) : 0;
+    const code = (currencyCode || 'USD').toUpperCase();
+    try {
+      return new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: code,
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      }).format(val);
+    } catch {
+      return `${val.toFixed(2)} ${code}`;
+    }
+  }
+
+  function formatDisplayMoney(usdAmount, loc) {
+    const code = (loc?.currency_code || 'USD').toUpperCase();
+    const fx = Number(loc?.fx_rate_from_usd || 1);
+    const val = (Number.isFinite(Number(usdAmount)) ? Number(usdAmount) : 0) * (Number.isFinite(fx) && fx > 0 ? fx : 1);
+    const isZeroDecimal = code === 'JPY' || code === 'KRW' || code === 'VND' || code === 'UGX' || code === 'TZS' || code === 'RWF' || code === 'XOF' || code === 'XAF';
+    try {
+      return new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: code,
+        minimumFractionDigits: isZeroDecimal ? 0 : 2,
+        maximumFractionDigits: isZeroDecimal ? 0 : 2,
+      }).format(val);
+    } catch {
+      return `${val.toFixed(isZeroDecimal ? 0 : 2)} ${code}`;
+    }
+  }
+
+  function formatCompactMoney(usdAmount, loc) {
+    const code = (loc?.currency_code || 'USD').toUpperCase();
+    const fx = Number(loc?.fx_rate_from_usd || 1);
+    const val = (Number.isFinite(Number(usdAmount)) ? Number(usdAmount) : 0) * (Number.isFinite(fx) && fx > 0 ? fx : 1);
+    const prefix = code === 'USD' ? '$' : `${code} `;
+    if (val >= 1000000000) return `${prefix}${(val / 1000000000).toFixed(2)}B`;
+    if (val >= 1000000) return `${prefix}${(val / 1000000).toFixed(2)}M`;
+    if (val >= 1000) return `${prefix}${(val / 1000).toFixed(1)}k`;
+    return formatDisplayMoney(usdAmount, loc);
+  }
+
+  function formatNumber(num, decimals = 2) {
+    const val = Number.isFinite(Number(num)) ? Number(num) : 0;
+    return new Intl.NumberFormat('en-US', {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    }).format(val);
+  }
+
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function makePdfBadgeSvgDataUrl(filename) {
+    const safeName = String(filename || 'diagram.pdf')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .slice(0, 36);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="420" height="190" viewBox="0 0 420 190">
+      <rect width="420" height="190" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+      <rect x="160" y="24" width="100" height="44" rx="6" fill="#1d4ed8"/>
+      <text x="210" y="53" text-anchor="middle" font-family="Consolas, monospace" font-size="22" font-weight="700" fill="#ffffff">PDF</text>
+      <text x="210" y="102" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#0f172a">${safeName}</text>
+      <text x="210" y="128" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="12" fill="#475569">Page 1 raster preview renders after upload</text>
+    </svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  }
+
+  function setStatusPill(el, label, state) {
+    el.textContent = label;
+    el.className = `status-pill status-${state}`;
+  }
+
+  function showFormError(message) {
+    formErrorBanner.textContent = message;
+    formErrorBanner.hidden = false;
+  }
+
+  function clearFormError() {
+    formErrorBanner.textContent = '';
+    formErrorBanner.hidden = true;
+  }
+
+  function setProviderMode(provider) {
+    clearFormError();
+    const isOllama = provider === 'ollama';
+
+    ollamaPanel.hidden = !isOllama;
+    paidProviderPanel.hidden = isOllama;
+
+    paidApiKeyInput.disabled = isOllama;
+    paidModelInput.disabled = isOllama;
+    paidBaseUrlInput.disabled = isOllama;
+
+    if (isOllama) {
+      // Strictly reset paid inputs when returning to Ollama; never persist secrets.
+      paidApiKeyInput.value = '';
+      paidModelInput.value = '';
+      paidBaseUrlInput.value = '';
+    } else {
+      paidModelInput.placeholder = PROVIDER_MODEL_PLACEHOLDERS[provider] || 'Leave blank for provider default';
+      paidBaseUrlInput.placeholder = PROVIDER_BASE_URL_PLACEHOLDERS[provider] || 'Leave blank for official endpoint';
+    }
+  }
+
+  function handleSelectedFile(file) {
+    clearFormError();
+    if (!file) return;
+
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    const allowed = new Set(['png', 'jpg', 'jpeg', 'webp', 'pdf']);
+    if (!allowed.has(ext)) {
+      showFormError('Unsupported file format. Please upload a PNG, JPG, WEBP, or PDF diagram.');
+      return;
+    }
+
+    selectedFile = file;
+    try {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      diagramInput.files = dt.files;
+    } catch {
+      // Some environments disallow programmatic assignment to input.files; selectedFile holds the reference.
+    }
+
+    diagramFilename.textContent = file.name;
+    diagramFileinfo.textContent = `${ext.toUpperCase()} · ${formatBytes(file.size)}`;
+    dropzonePrompt.hidden = true;
+    diagramPreviewWrap.hidden = false;
+
+    if (diagramQualityBadge) diagramQualityBadge.hidden = true;
+    if (diagramAddressBanner) diagramAddressBanner.hidden = true;
+
+    if (ext === 'pdf') {
+      diagramPdfNotice.textContent = 'PDF selected — inspecting sheets, enhancing clarity & checking for address...';
+      diagramPdfNotice.hidden = false;
+      diagramPreviewImg.src = makePdfBadgeSvgDataUrl(file.name);
+    } else {
+      diagramPdfNotice.hidden = true;
+      const reader = new FileReader();
+      reader.onload = (evt) => {
+        if (typeof evt.target?.result === 'string') {
+          diagramPreviewImg.src = evt.target.result;
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+
+    // Fast background inspection: auto-enhances poor images, selects PDF floor plan sheet, and detects residential address
+    inspectUploadedDiagram(file);
+  }
+
+  async function inspectUploadedDiagram(file) {
+    try {
+      const fd = new FormData();
+      fd.append('diagram', file);
+      const res = await fetch('/api/diagram/inspect', { method: 'POST', body: fd });
+      if (!res.ok) return;
+      const info = await res.json().catch(() => null);
+      if (!info || selectedFile !== file) return;
+
+      if (info.preview_data_url) {
+        diagramPreviewImg.src = info.preview_data_url;
+      }
+      if (info.format === 'pdf') {
+        diagramPdfNotice.textContent = `PDF Sheet ${info.selected_page || 1} of ${info.page_count || 1} selected`;
+        diagramPdfNotice.hidden = false;
+      }
+      if (info.image_quality && diagramQualityBadge) {
+        const iq = info.image_quality;
+        diagramQualityBadge.textContent = iq.was_enhanced
+          ? `Image Auto-Enhanced: ${iq.quality_score_before} → ${iq.quality_score_after} (${iq.resolution_px})`
+          : `Image Quality: ${iq.quality_score_after}/100 (${iq.resolution_px})`;
+        diagramQualityBadge.hidden = false;
+      }
+      if (info.detected_address && diagramAddressBanner) {
+        diagramAddressBanner.textContent = `Plan address detected: ${info.detected_address}`;
+        diagramAddressBanner.hidden = false;
+        const curLoc = (locationInput.value || '').trim().toLowerCase();
+        if (
+          useDiagramAddressInput?.checked &&
+          (curLoc === '' || curLoc === 'austin, tx, usa' || info.detected_address.toLowerCase().includes(curLoc))
+        ) {
+          locationInput.value = info.detected_address;
+          locationChips.forEach((c) => c.classList.remove('chip-active'));
+        }
+      }
+    } catch {
+      // Non-fatal preview enhancement check
+    }
+  }
+
+  function renderOllamaStatus(statusData) {
+    const hw = statusData?.host_hardware || {};
+    const ram = hw.ram_gb !== undefined ? `${hw.ram_gb} GB RAM` : 'Unknown RAM';
+    const gpu = hw.gpu_name || 'Integrated Graphics';
+    const discrete = hw.has_discrete_nvidia_gpu ? 'Discrete NVIDIA GPU' : 'No discrete NVIDIA GPU';
+    const maxGb = hw.recommended_max_model_gb ? `<= ${hw.recommended_max_model_gb} GB models` : '';
+    hwProfileText.textContent = [ram, gpu, discrete, maxGb].filter(Boolean).join(' · ');
+
+    const ollama = statusData?.ollama || {};
+    ollamaSelectedVision.textContent = ollama.selected_vision_model || 'None (auto-pull ready)';
+    ollamaSelectedReasoning.textContent = ollama.selected_reasoning_model || 'None (auto-pull ready)';
+    if (ollamaSelectedSearch) {
+      ollamaSelectedSearch.textContent = ollama.selected_search_model || ollama.selected_reasoning_model || 'None (auto-pull ready)';
+    }
+
+    ollamaInstalledList.textContent = '';
+    const models = Array.isArray(ollama.installed_models) ? ollama.installed_models : [];
+    if (models.length === 0) {
+      const li = document.createElement('li');
+      li.className = 'muted';
+      li.textContent = ollama.reachable
+        ? 'No compatible local models installed yet. Click Inspect & Auto-Provision.'
+        : 'Ollama service not reachable at http://127.0.0.1:11434.';
+      ollamaInstalledList.appendChild(li);
+    } else {
+      for (const model of models) {
+        const li = document.createElement('li');
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'mono';
+        nameSpan.textContent = typeof model === 'string' ? model : (model.name || model.model || 'unknown');
+
+        const metaSpan = document.createElement('span');
+        metaSpan.className = 'muted mono';
+        if (typeof model === 'object' && model !== null) {
+          const parts = [];
+          if (model.parameter_size) parts.push(model.parameter_size);
+          if (model.size_gb) parts.push(`${Number(model.size_gb).toFixed(1)} GB`);
+          if (Array.isArray(model.capabilities) && model.capabilities.length) {
+            parts.push(model.capabilities.join(','));
+          }
+          metaSpan.textContent = parts.join(' · ');
+        }
+        li.appendChild(nameSpan);
+        li.appendChild(metaSpan);
+        ollamaInstalledList.appendChild(li);
+      }
+    }
+  }
+
+  function renderToolsStatus(toolsData) {
+    if (!toolsData || typeof toolsData !== 'object') {
+      setStatusPill(toolPillLean4, 'Lean 4 Validator: Unknown', 'pending');
+      setStatusPill(toolPillOllama, 'Ollama Service & Models: Unknown', 'pending');
+      setStatusPill(toolPillPython, 'Python Backend: Unknown', 'pending');
+      setStatusPill(toolPillNode, 'Node.js Web UI: Unknown', 'pending');
+      return;
+    }
+
+    const lean4 = toolsData.lean4 || {};
+    if (lean4.ready) {
+      const ver = lean4.lean_version ? ` (${lean4.lean_version})` : '';
+      setStatusPill(toolPillLean4, `Lean 4 Validator: Ready${ver}`, 'ok');
+    } else if (lean4.elan_installed) {
+      setStatusPill(toolPillLean4, 'Lean 4 Validator: Needs Build', 'warn');
+    } else {
+      setStatusPill(toolPillLean4, 'Lean 4 Validator: Missing', 'err');
+    }
+
+    const ollamaSvc = toolsData.ollama_service || {};
+    const ollamaModels = toolsData.ollama_models || {};
+    if (ollamaSvc.ready && ollamaModels.ready) {
+      setStatusPill(toolPillOllama, 'Ollama Service & Models: Ready', 'ok');
+    } else if (ollamaSvc.reachable) {
+      const missing = Array.isArray(ollamaModels.missing_required_roles) && ollamaModels.missing_required_roles.length
+        ? ` (Missing: ${ollamaModels.missing_required_roles.join(', ')})`
+        : '';
+      setStatusPill(toolPillOllama, `Ollama Service: Ready · Models Needed${missing}`, 'warn');
+    } else {
+      setStatusPill(toolPillOllama, 'Ollama Service & Models: Offline', 'warn');
+    }
+
+    const pyEnv = toolsData.python_env || {};
+    if (pyEnv.ready) {
+      const pyVer = pyEnv.python_version ? ` (${pyEnv.python_version})` : '';
+      setStatusPill(toolPillPython, `Python Backend: Ready${pyVer}`, 'ok');
+    } else {
+      setStatusPill(toolPillPython, 'Python Backend: Missing Deps', 'err');
+    }
+
+    const nodeUi = toolsData.node_frontend || {};
+    if (nodeUi.ready) {
+      const nodeVer = nodeUi.node_version ? ` (${nodeUi.node_version})` : '';
+      setStatusPill(toolPillNode, `Node.js Web UI: Ready${nodeVer}`, 'ok');
+    } else {
+      setStatusPill(toolPillNode, 'Node.js Web UI: Missing Deps', 'warn');
+    }
+  }
+
+  async function refreshSystemStatus() {
+    setStatusPill(pillBackend, 'Backend: Checking...', 'pending');
+    setStatusPill(pillOllama, 'Ollama: Checking...', 'pending');
+    setStatusPill(pillLean, 'Lean 4: Checking...', 'pending');
+    setStatusPill(toolPillLean4, 'Lean 4 Validator: Checking...', 'pending');
+    setStatusPill(toolPillOllama, 'Ollama Service & Models: Checking...', 'pending');
+    setStatusPill(toolPillPython, 'Python Backend: Checking...', 'pending');
+    setStatusPill(toolPillNode, 'Node.js Web UI: Checking...', 'pending');
+
+    try {
+      const [healthRes, providersRes, toolsRes] = await Promise.all([
+        fetch('/api/health'),
+        fetch('/api/providers/status'),
+        fetch('/api/tools/status').catch(() => null),
+      ]);
+
+      let healthData = null;
+      if (healthRes.ok) {
+        healthData = await healthRes.json();
+        setStatusPill(pillBackend, 'Backend: Ready', 'ok');
+        setStatusPill(
+          pillOllama,
+          healthData.ollama_reachable ? 'Ollama: Ready' : 'Ollama: Offline',
+          healthData.ollama_reachable ? 'ok' : 'warn'
+        );
+        setStatusPill(
+          pillLean,
+          healthData.lean_validator_ready ? 'Lean 4: Ready' : 'Lean 4: Missing',
+          healthData.lean_validator_ready ? 'ok' : 'err'
+        );
+      } else {
+        setStatusPill(pillBackend, `Backend: HTTP ${healthRes.status}`, 'err');
+        setStatusPill(pillOllama, 'Ollama: Unknown', 'warn');
+        setStatusPill(pillLean, 'Lean 4: Unknown', 'warn');
+      }
+
+      if (providersRes.ok) {
+        const statusData = await providersRes.json();
+        renderOllamaStatus(statusData);
+      }
+
+      if (toolsRes && toolsRes.ok) {
+        const toolsData = await toolsRes.json();
+        renderToolsStatus(toolsData);
+      } else if (healthData) {
+        // Fallback summary when /api/tools/status is absent on minimal test mocks
+        setStatusPill(toolPillLean4, healthData.lean_validator_ready ? 'Lean 4 Validator: Ready' : 'Lean 4 Validator: Missing', healthData.lean_validator_ready ? 'ok' : 'err');
+        setStatusPill(toolPillOllama, healthData.ollama_reachable ? 'Ollama Service & Models: Ready' : 'Ollama Service & Models: Offline', healthData.ollama_reachable ? 'ok' : 'warn');
+        setStatusPill(toolPillPython, 'Python Backend: Ready', 'ok');
+        setStatusPill(toolPillNode, 'Node.js Web UI: Ready', 'ok');
+      } else {
+        renderToolsStatus(null);
+      }
+    } catch {
+      setStatusPill(pillBackend, 'Backend: Offline', 'err');
+      setStatusPill(pillOllama, 'Ollama: Offline', 'warn');
+      setStatusPill(pillLean, 'Lean 4: Unknown', 'warn');
+      renderToolsStatus(null);
+    }
+  }
+
+  async function provisionAllTools() {
+    clearFormError();
+    provisionAllToolsBtn.disabled = true;
+    toolsProvisionFeedback.hidden = false;
+    toolsProvisionFeedback.textContent = 'Auto-provisioning Lean 4, Node.js, Ollama service, and required AI models...';
+
+    try {
+      const res = await fetch('/api/tools/provision', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          auto_install: true,
+          auto_start_ollama: true,
+          auto_pull_models: true,
+          build_lean: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toolsProvisionFeedback.textContent = extractErrorMessage(data, `Tool auto-provisioning failed (HTTP ${res.status}).`);
+        return;
+      }
+
+      if (data.tools_status) {
+        renderToolsStatus(data.tools_status);
+      }
+
+      const actions = Array.isArray(data.actions_taken) && data.actions_taken.length
+        ? `Actions: ${data.actions_taken.join('; ')}.`
+        : 'All runtimes and tools already provisioned.';
+      const errs = Array.isArray(data.errors) && data.errors.length
+        ? ` Warnings: ${data.errors.join('; ')}.`
+        : '';
+      toolsProvisionFeedback.textContent = `Status: ${data.status || 'ready'} — ${actions}${errs}`;
+      await refreshSystemStatus();
+    } catch (err) {
+      toolsProvisionFeedback.textContent = `Tool provisioning error: ${err.message}`;
+    } finally {
+      provisionAllToolsBtn.disabled = false;
+    }
+  }
+
+  async function provisionOllama(payload, triggerBtn) {
+    clearFormError();
+    ollamaProvisionStatus.hidden = false;
+    ollamaProvisionStatus.textContent = 'Inspecting local Ollama models and hardware compatibility...';
+    triggerBtn.disabled = true;
+
+    try {
+      const res = await fetch('/api/providers/ollama/provision', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = extractErrorMessage(data, `Ollama provisioning failed (HTTP ${res.status}).`);
+        ollamaProvisionStatus.textContent = msg;
+        return;
+      }
+
+      const pulled = Array.isArray(data.pulled_models) && data.pulled_models.length
+        ? ` Pulled: ${data.pulled_models.join(', ')}.`
+        : '';
+      ollamaProvisionStatus.textContent = `Status: ${data.status || 'ready'} — Vision: ${data.selected_vision_model || 'none'}, Reasoning: ${data.selected_reasoning_model || 'none'}.${pulled}`;
+      await refreshSystemStatus();
+    } catch (err) {
+      ollamaProvisionStatus.textContent = `Provisioning request error: ${err.message}`;
+    } finally {
+      triggerBtn.disabled = false;
+    }
+  }
+
+  async function previewGeocode() {
+    const location = locationInput.value.trim();
+    if (!location) {
+      showFormError('Enter a property location before previewing geocoding.');
+      return;
+    }
+    clearFormError();
+    geocodePreviewBtn.disabled = true;
+    try {
+      const displayCurrency = currencySelect ? (currencySelect.value || 'AUTO') : 'AUTO';
+      const res = await fetch('/api/geocode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ location, display_currency: displayCurrency }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showFormError(extractErrorMessage(data, `Geocode preview failed (HTTP ${res.status}).`));
+        return;
+      }
+
+      const matMult = data.material_multiplier ?? ((data.material_multiplier_bps || 10000) / 10000);
+      const labMult = data.labor_multiplier ?? ((data.labor_multiplier_bps || 10000) / 10000);
+      geocodeDisplayName.textContent = data.display_name || data.query || location;
+      geocodeCoords.textContent = `${Number(data.latitude || 0).toFixed(4)}, ${Number(data.longitude || 0).toFixed(4)} (${data.country_code || '--'})`;
+      geocodeSource.textContent = data.geocode_source || '--';
+      geocodeMatMult.textContent = `${Number(matMult).toFixed(2)}x (${data.material_multiplier_bps || 10000} bps)`;
+      geocodeLabMult.textContent = `${Number(labMult).toFixed(2)}x (${data.labor_multiplier_bps || 10000} bps)`;
+      geocodeFx.textContent = `${data.currency_code || 'USD'} @ ${Number(data.fx_rate_from_usd || 1).toFixed(4)} (${data.fx_source || 'usd_base'})`;
+      geocodePreviewCard.hidden = false;
+    } catch (err) {
+      showFormError(`Geocode error: ${err.message}`);
+    } finally {
+      geocodePreviewBtn.disabled = false;
+    }
+  }
+
+  function extractErrorMessage(data, fallbackMsg) {
+    if (!data || typeof data !== 'object') return fallbackMsg;
+    if (data.detail && typeof data.detail === 'object') {
+      return data.detail.message || data.detail.error || fallbackMsg;
+    }
+    if (typeof data.detail === 'string') return data.detail;
+    return data.message || data.error || fallbackMsg;
+  }
+
+  function extractLeanValidation(data) {
+    if (!data || typeof data !== 'object') return null;
+    if (data.lean_validation && typeof data.lean_validation === 'object') {
+      return data.lean_validation;
+    }
+    if (data.detail && typeof data.detail === 'object' && data.detail.lean_validation) {
+      return data.detail.lean_validation;
+    }
+    return null;
+  }
+
+  function createPricingSourceCell(item) {
+    const td = document.createElement('td');
+
+    const badge = document.createElement('span');
+    const src = item.pricing_source || 'regional_baseline_fallback';
+    if (src === 'live_api') {
+      badge.className = 'source-badge source-live-api';
+      badge.textContent = 'Live API';
+    } else if (src === 'live_web') {
+      badge.className = 'source-badge source-live-web';
+      badge.textContent = 'Live Web';
+    } else {
+      badge.className = 'source-badge source-fallback';
+      badge.textContent = 'Regional Baseline Fallback';
+    }
+    td.appendChild(badge);
+
+    const meta = document.createElement('div');
+    meta.className = 'source-meta';
+
+    if (item.source_name) {
+      const nameEl = document.createElement('span');
+      nameEl.textContent = item.source_name;
+      meta.appendChild(nameEl);
+    }
+
+    if (item.source_url && (item.source_url.startsWith('https://') || item.source_url.startsWith('http://'))) {
+      const link = document.createElement('a');
+      link.href = item.source_url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = 'View source';
+      meta.appendChild(link);
+    }
+
+    if (item.fallback_reason) {
+      const reasonEl = document.createElement('span');
+      reasonEl.textContent = `Reason: ${item.fallback_reason}`;
+      meta.appendChild(reasonEl);
+    }
+
+    td.appendChild(meta);
+
+    if (Array.isArray(item.retailer_quotes) && item.retailer_quotes.length > 0) {
+      const quotesWrap = document.createElement('div');
+      quotesWrap.className = 'retailer-quotes-row';
+      for (const q of item.retailer_quotes.slice(0, 4)) {
+        const chip = q.url && (q.url.startsWith('https://') || q.url.startsWith('http://'))
+          ? document.createElement('a')
+          : document.createElement('span');
+        chip.className = 'quote-chip mono';
+        chip.textContent = `${q.retailer} ${formatUsd(q.price_usd)}`;
+        if (chip.tagName === 'A') {
+          chip.href = q.url;
+          chip.target = '_blank';
+          chip.rel = 'noopener noreferrer';
+          chip.title = q.title || q.retailer;
+        }
+        quotesWrap.appendChild(chip);
+      }
+      td.appendChild(quotesWrap);
+    }
+
+    return td;
+  }
+
+  function renderLeanPanel(lean) {
+    if (!lean) return;
+    const isValid = Boolean(lean.valid);
+    leanStatusBadge.textContent = isValid ? 'PASS' : 'FAIL';
+    leanStatusBadge.className = `lean-badge ${isValid ? 'lean-pass' : 'lean-fail'}`;
+    kpiLeanTheorem.textContent = lean.theorem_ref || 'BuilderCost.validateEstimate_sound';
+
+    leanExitTag.textContent = isValid ? 'VERIFIED' : 'REJECTED';
+    leanExitTag.className = `tag mono ${isValid ? 'status-ok' : 'status-err'}`;
+    leanVersion.textContent = lean.lean_version || '4.36.0';
+    leanTheoremRef.textContent = lean.theorem_ref || 'BuilderCost.validateEstimate_sound';
+    leanExitCode.textContent = String(lean.exit_code ?? (isValid ? 0 : 2));
+
+    leanInvariantsList.textContent = '';
+    const invariants = Array.isArray(lean.checked_invariants) ? lean.checked_invariants : [];
+    if (invariants.length === 0) {
+      const li = document.createElement('li');
+      li.textContent = 'No invariant checklist reported.';
+      leanInvariantsList.appendChild(li);
+    } else {
+      for (const inv of invariants) {
+        const li = document.createElement('li');
+        li.textContent = inv;
+        leanInvariantsList.appendChild(li);
+      }
+    }
+
+    leanErrorsList.textContent = '';
+    const errors = Array.isArray(lean.errors) ? lean.errors : [];
+    if (errors.length > 0) {
+      leanErrorsWrap.hidden = false;
+      for (const err of errors) {
+        const li = document.createElement('li');
+        li.textContent = String(err);
+        leanErrorsList.appendChild(li);
+      }
+    } else {
+      leanErrorsWrap.hidden = true;
+    }
+  }
+
+  function getCategoryStyle(category) {
+    const key = String(category || 'other').toLowerCase().trim().replace(/[\s-]+/g, '_');
+    if (CATEGORY_PALETTE[key]) return CATEGORY_PALETTE[key];
+    let hash = 0;
+    for (let i = 0; i < key.length; i += 1) {
+      hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+    }
+    const color = FALLBACK_COLORS[hash % FALLBACK_COLORS.length];
+    return { color, soft: `${color}22` };
+  }
+
+  function formatCategoryLabel(category) {
+    return String(category || 'other')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+
+  function renderCostAnalytics(data) {
+    if (!costAnalyticsCard || !costDonutContainer || !costDonutLegend || !categoryBarsContainer) return;
+
+    const totals = data.totals || {};
+    const loc = data.location || {};
+    const matUsd = Number(totals.material_adjusted_total_usd || 0);
+    const labUsd = Number(totals.labor_adjusted_total_usd || 0);
+    const ovhUsd = Number(totals.overhead_usd || 0);
+    const grandUsd = Number(totals.grand_total_usd || 0) || (matUsd + labUsd + ovhUsd);
+    const conditionedSqft = Number(data.building_summary?.conditioned_sqft || 0);
+
+    if (analyticsSqftTag) {
+      analyticsSqftTag.textContent = conditionedSqft > 0 && grandUsd > 0
+        ? `${formatDisplayMoney(grandUsd / conditionedSqft, loc)} / sq ft`
+        : 'Cost Split';
+    }
+
+    const slices = [
+      { label: 'Materials', value: matUsd, color: '#0d9488' },
+      { label: 'Labor', value: labUsd, color: '#f59e0b' },
+      { label: 'Overhead & Contingency', value: ovhUsd, color: '#7c3aed' },
+    ];
+    const safeTotal = grandUsd > 0 ? grandUsd : 1;
+
+    // Build crisp SVG ring donut chart
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNs, 'svg');
+    svg.setAttribute('viewBox', '0 0 180 180');
+    svg.setAttribute('width', '184');
+    svg.setAttribute('height', '184');
+
+    const radius = 66;
+    const circumference = 2 * Math.PI * radius;
+
+    const bgCircle = document.createElementNS(svgNs, 'circle');
+    bgCircle.setAttribute('cx', '90');
+    bgCircle.setAttribute('cy', '90');
+    bgCircle.setAttribute('r', String(radius));
+    bgCircle.setAttribute('fill', 'none');
+    bgCircle.setAttribute('stroke', 'var(--border-soft)');
+    bgCircle.setAttribute('stroke-width', '22');
+    svg.appendChild(bgCircle);
+
+    let offset = 0;
+    for (const s of slices) {
+      const frac = Math.max(0, s.value / safeTotal);
+      if (frac <= 0) continue;
+      const segLen = frac * circumference;
+      const arc = document.createElementNS(svgNs, 'circle');
+      arc.setAttribute('cx', '90');
+      arc.setAttribute('cy', '90');
+      arc.setAttribute('r', String(radius));
+      arc.setAttribute('fill', 'none');
+      arc.setAttribute('stroke', s.color);
+      arc.setAttribute('stroke-width', '22');
+      arc.setAttribute('stroke-dasharray', `${Math.max(1.5, segLen - 1.5)} ${circumference}`);
+      arc.setAttribute('stroke-dashoffset', String(-offset));
+      arc.setAttribute('transform', 'rotate(-90 90 90)');
+      svg.appendChild(arc);
+      offset += segLen;
+    }
+
+    const centerLabel = document.createElementNS(svgNs, 'text');
+    centerLabel.setAttribute('x', '90');
+    centerLabel.setAttribute('y', '83');
+    centerLabel.setAttribute('text-anchor', 'middle');
+    centerLabel.setAttribute('font-size', '11');
+    centerLabel.setAttribute('font-weight', '700');
+    centerLabel.setAttribute('fill', 'var(--ink-muted)');
+    centerLabel.textContent = 'GRAND TOTAL';
+    svg.appendChild(centerLabel);
+
+    const centerVal = document.createElementNS(svgNs, 'text');
+    centerVal.setAttribute('x', '90');
+    centerVal.setAttribute('y', '103');
+    centerVal.setAttribute('text-anchor', 'middle');
+    centerVal.setAttribute('font-size', '15');
+    centerVal.setAttribute('font-weight', '800');
+    centerVal.setAttribute('font-family', 'var(--font-mono)');
+    centerVal.setAttribute('fill', 'var(--ink)');
+    centerVal.textContent = formatCompactMoney(grandUsd, loc);
+    svg.appendChild(centerVal);
+
+    costDonutContainer.textContent = '';
+    costDonutContainer.appendChild(svg);
+
+    costDonutLegend.textContent = '';
+    for (const s of slices) {
+      const pct = ((s.value / safeTotal) * 100).toFixed(1);
+      const row = document.createElement('div');
+      row.className = 'legend-row';
+
+      const left = document.createElement('div');
+      left.className = 'legend-left';
+      const sw = document.createElement('span');
+      sw.className = 'legend-swatch';
+      sw.style.background = s.color;
+      const lbl = document.createElement('span');
+      lbl.textContent = s.label;
+      left.append(sw, lbl);
+
+      const right = document.createElement('span');
+      right.className = 'mono';
+      right.textContent = `${formatDisplayMoney(s.value, loc)} (${pct}%)`;
+
+      row.append(left, right);
+      costDonutLegend.appendChild(row);
+    }
+
+    // Group material costs by category + Labor trades total
+    const grouped = new Map();
+    const materials = Array.isArray(data.materials) ? data.materials : [];
+    for (const item of materials) {
+      const cat = String(item.category || 'other').toLowerCase();
+      grouped.set(cat, (grouped.get(cat) || 0) + Number(item.adjusted_total_usd || 0));
+    }
+    if (labUsd > 0) {
+      grouped.set('labor', (grouped.get('labor') || 0) + labUsd);
+    }
+
+    const sortedBars = Array.from(grouped.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 8);
+    const maxVal = sortedBars.length ? Math.max(...sortedBars.map((e) => e[1]), 1) : 1;
+
+    if (barsTotalLabel) {
+      barsTotalLabel.textContent = `Direct Build: ${formatDisplayMoney(matUsd + labUsd, loc)}`;
+    }
+
+    categoryBarsContainer.textContent = '';
+    for (const [cat, amount] of sortedBars) {
+      const style = getCategoryStyle(cat);
+      const pctOfGrand = ((amount / safeTotal) * 100).toFixed(1);
+      const widthPct = Math.max(3, (amount / maxVal) * 100);
+
+      const barRow = document.createElement('div');
+      barRow.className = 'cat-bar-row';
+
+      const meta = document.createElement('div');
+      meta.className = 'cat-bar-meta';
+
+      const lbl = document.createElement('span');
+      lbl.className = 'cat-bar-label';
+      const dot = document.createElement('span');
+      dot.className = 'cat-dot';
+      dot.style.background = style.color;
+      const lblTxt = document.createElement('span');
+      lblTxt.textContent = cat === 'labor' ? 'Skilled Trade Labor (All Trades)' : formatCategoryLabel(cat);
+      lbl.append(dot, lblTxt);
+
+      const val = document.createElement('span');
+      val.className = 'mono';
+      val.textContent = `${formatDisplayMoney(amount, loc)} · ${pctOfGrand}%`;
+      meta.append(lbl, val);
+
+      const track = document.createElement('div');
+      track.className = 'cat-bar-track';
+      const fill = document.createElement('div');
+      fill.className = 'cat-bar-fill';
+      fill.style.width = `${widthPct.toFixed(1)}%`;
+      fill.style.background = style.color;
+      track.appendChild(fill);
+
+      barRow.append(meta, track);
+      categoryBarsContainer.appendChild(barRow);
+    }
+
+    costAnalyticsCard.hidden = false;
+  }
+
+  function renderMaterialsTable(materials) {
+    materialsTbody.textContent = '';
+    const query = (materialsSearchInput?.value || '').trim().toLowerCase();
+    const filtered = materials.filter((item) => {
+      const src = item.pricing_source || 'regional_baseline_fallback';
+      if (activeMaterialFilter === 'live' && src !== 'live_api' && src !== 'live_web') return false;
+      if (activeMaterialFilter === 'fallback' && (src === 'live_api' || src === 'live_web')) return false;
+      if (query) {
+        const hay = `${item.name || ''} ${item.specification || ''} ${item.category || ''}`.toLowerCase();
+        if (!hay.includes(query)) return false;
+      }
+      return true;
+    });
+
+    materialsCountTag.textContent = filtered.length === materials.length
+      ? `${materials.length} items`
+      : `${filtered.length} of ${materials.length} items`;
+
+    if (filtered.length === 0) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 7;
+      td.className = 'muted';
+      td.textContent = 'No material line items match the active filter.';
+      tr.appendChild(td);
+      materialsTbody.appendChild(tr);
+      return;
+    }
+
+    for (const item of filtered) {
+      const tr = document.createElement('tr');
+
+      const nameTd = document.createElement('td');
+      const titleDiv = document.createElement('div');
+      titleDiv.className = 'item-title';
+      titleDiv.textContent = item.name || '--';
+      nameTd.appendChild(titleDiv);
+      if (item.specification) {
+        const specDiv = document.createElement('div');
+        specDiv.className = 'item-spec';
+        specDiv.textContent = item.specification;
+        nameTd.appendChild(specDiv);
+      }
+
+      const catTd = document.createElement('td');
+      const catStyle = getCategoryStyle(item.category);
+      const catPill = document.createElement('span');
+      catPill.className = 'cat-pill mono';
+      catPill.style.background = catStyle.soft;
+      catPill.style.color = catStyle.color;
+      catPill.style.borderColor = `${catStyle.color}44`;
+      const catDot = document.createElement('span');
+      catDot.className = 'cat-dot';
+      catDot.style.background = catStyle.color;
+      const catTxt = document.createElement('span');
+      catTxt.textContent = item.category || '--';
+      catPill.append(catDot, catTxt);
+      catTd.appendChild(catPill);
+
+      const qtyTd = document.createElement('td');
+      qtyTd.className = 'num mono';
+      qtyTd.textContent = `${formatNumber(item.quantity, 2)} ${item.unit || ''}`.trim();
+
+      const loc = lastEstimateData?.location || {};
+
+      const baseTd = document.createElement('td');
+      baseTd.className = 'num mono';
+      baseTd.textContent = formatDisplayMoney(item.base_unit_cost_usd, loc);
+
+      const adjTd = document.createElement('td');
+      adjTd.className = 'num mono';
+      adjTd.textContent = formatDisplayMoney(item.adjusted_unit_cost_usd, loc);
+      if (
+        Number(item.low_unit_cost_cents || 0) > 0 &&
+        Number(item.high_unit_cost_cents || 0) > Number(item.low_unit_cost_cents || 0)
+      ) {
+        const rangeDiv = document.createElement('div');
+        rangeDiv.className = 'unit-range-sub mono';
+        rangeDiv.textContent = `${formatDisplayMoney(item.low_unit_cost_usd, loc)}–${formatDisplayMoney(item.high_unit_cost_usd, loc)}`;
+        adjTd.appendChild(rangeDiv);
+      }
+
+      const totalTd = document.createElement('td');
+      totalTd.className = 'num mono total-cell';
+      totalTd.textContent = formatDisplayMoney(item.adjusted_total_usd, loc);
+
+      const srcTd = createPricingSourceCell(item);
+
+      tr.append(nameTd, catTd, qtyTd, baseTd, adjTd, totalTd, srcTd);
+      materialsTbody.appendChild(tr);
+    }
+  }
+
+  function getActiveTierPayload(data) {
+    if (!data) return null;
+    if (data.tiers && data.tiers[activeTierKey]) {
+      return data.tiers[activeTierKey];
+    }
+    return {
+      tier: 'medium',
+      label: 'Medium — Standard / Mid-Range',
+      materials: data.materials || [],
+      labor: data.labor || [],
+      totals: data.totals || {},
+      lean_validation: data.lean_validation,
+    };
+  }
+
+  function exportEstimateCsv() {
+    if (!lastEstimateData) return;
+    const activeTier = getActiveTierPayload(lastEstimateData);
+    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = [
+      ['Tier', 'Section', 'Item / Trade', 'Category / Unit', 'Quantity / Hours', 'Base Unit (USD)', 'Adjusted Unit (USD)', 'Low Unit (USD)', 'High Unit (USD)', 'Adjusted Total (USD)', 'Pricing Source'],
+    ];
+    for (const m of (activeTier.materials || [])) {
+      rows.push([
+        activeTierKey.toUpperCase(),
+        'Material',
+        m.name,
+        `${m.category || ''} (${m.unit || ''})`,
+        m.quantity,
+        m.base_unit_cost_usd,
+        m.adjusted_unit_cost_usd,
+        m.low_unit_cost_usd || '',
+        m.high_unit_cost_usd || '',
+        m.adjusted_total_usd,
+        m.pricing_source,
+      ]);
+    }
+    for (const l of (activeTier.labor || [])) {
+      rows.push([
+        activeTierKey.toUpperCase(),
+        'Labor',
+        l.trade,
+        'hrs',
+        l.hours,
+        l.base_hourly_rate_usd,
+        l.adjusted_hourly_rate_usd,
+        '',
+        '',
+        l.adjusted_total_usd,
+        l.pricing_source,
+      ]);
+    }
+    const t = activeTier.totals || {};
+    rows.push([activeTierKey.toUpperCase(), 'Summary', 'Overhead & Contingency', `${((t.overhead_bps ?? 1000) / 100).toFixed(2)}%`, '', '', '', '', '', t.overhead_usd, 'calculated']);
+    rows.push([activeTierKey.toUpperCase(), 'Summary', 'Grand Total (USD)', t.currency_code || 'USD', '', '', '', '', '', t.grand_total_usd, 'lean4_verified']);
+
+    const csv = rows.map((r) => r.map(esc).join(',')).join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `buildercost-${activeTierKey}-estimate-${Date.now()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function renderTierComparisonBar(data) {
+    if (!tierComparisonBar) return;
+    if (!data.tiers) {
+      tierComparisonBar.hidden = true;
+      return;
+    }
+    const loc = data.location || {};
+    const conditionedSqft = Number(data.building_summary?.conditioned_sqft || 0);
+    for (const key of ['low', 'medium', 'high']) {
+      const tierObj = data.tiers[key];
+      if (!tierObj) continue;
+      const tot = tierObj.totals || {};
+      const grand = Number(tot.grand_total_usd || 0);
+      const totalEl = document.getElementById(`tier-${key}-total`);
+      const sqftEl = document.getElementById(`tier-${key}-sqft`);
+      const matEl = document.getElementById(`tier-${key}-mat`);
+      const leanEl = document.getElementById(`tier-${key}-lean`);
+      if (totalEl) totalEl.textContent = formatDisplayMoney(grand, loc);
+      if (sqftEl) sqftEl.textContent = conditionedSqft > 0 ? `${formatDisplayMoney(grand / conditionedSqft, loc)}/sf` : '';
+      if (matEl) matEl.textContent = `Mat: ${formatDisplayMoney(tot.material_adjusted_total_usd, loc)}`;
+      if (leanEl) leanEl.textContent = tierObj.lean_validation?.valid ? 'Lean 4 PASS' : 'Lean 4 FAIL';
+    }
+    tierButtons.forEach((btn) => {
+      const isAct = btn.dataset.tier === activeTierKey;
+      btn.classList.toggle('tier-active', isAct);
+      btn.setAttribute('aria-pressed', String(isAct));
+    });
+    tierComparisonBar.hidden = false;
+  }
+
+  function renderActiveTierView(data) {
+    const activeTier = getActiveTierPayload(data);
+    if (!activeTier) return;
+
+    // KPI Cards
+    const totals = activeTier.totals || {};
+    const loc = data.location || {};
+    const currencyCode = (totals.currency_code || loc.currency_code || 'USD').toUpperCase();
+    const grandUsd = Number(totals.grand_total_usd || 0);
+    const matUsd = Number(totals.material_adjusted_total_usd || 0);
+    const labUsd = Number(totals.labor_adjusted_total_usd || 0);
+    const conditionedSqft = Number(data.building_summary?.conditioned_sqft || 0);
+
+    if (kpiGrandTotalLabel) {
+      kpiGrandTotalLabel.textContent = `Grand Total (${currencyCode})`;
+    }
+    kpiGrandTotalUsd.textContent = formatDisplayMoney(grandUsd, loc);
+    kpiGrandTotalLocal.textContent = currencyCode === 'USD'
+      ? `USD Base · ${activeTierKey.toUpperCase()} Tier`
+      : `USD Ref: ${formatUsd(grandUsd)} · ${activeTierKey.toUpperCase()}`;
+    if (kpiCostPerSqft) {
+      kpiCostPerSqft.textContent = conditionedSqft > 0 && grandUsd > 0
+        ? `${formatDisplayMoney(grandUsd / conditionedSqft, loc)}/sf`
+        : '';
+    }
+    kpiMaterialsUsd.textContent = formatDisplayMoney(matUsd, loc);
+    if (kpiMaterialsShare) {
+      kpiMaterialsShare.textContent = grandUsd > 0
+        ? `${((matUsd / grandUsd) * 100).toFixed(1)}% of total · Location-adjusted`
+        : 'Location-adjusted';
+    }
+    kpiLaborUsd.textContent = formatDisplayMoney(labUsd, loc);
+    if (kpiLaborShare) {
+      kpiLaborShare.textContent = grandUsd > 0
+        ? `${((labUsd / grandUsd) * 100).toFixed(1)}% of total · Location-adjusted`
+        : 'Location-adjusted';
+    }
+    kpiOverheadUsd.textContent = formatDisplayMoney(totals.overhead_usd, loc);
+    kpiOverheadPct.textContent = `${((totals.overhead_bps ?? 1000) / 100).toFixed(2)}%`;
+
+    // Render Visual Cost Analytics for the active tier
+    renderCostAnalytics({
+      ...data,
+      totals,
+      materials: activeTier.materials,
+      labor: activeTier.labor,
+    });
+
+    // Materials Table
+    renderMaterialsTable(Array.isArray(activeTier.materials) ? activeTier.materials : []);
+
+    // Labor Table
+    laborTbody.textContent = '';
+    const labor = Array.isArray(activeTier.labor) ? activeTier.labor : [];
+    laborCountTag.textContent = `${labor.length} trades`;
+    for (const item of labor) {
+      const tr = document.createElement('tr');
+
+      const tradeTd = document.createElement('td');
+      tradeTd.className = 'item-title';
+      tradeTd.textContent = item.trade || '--';
+
+      const hoursTd = document.createElement('td');
+      hoursTd.className = 'num mono';
+      hoursTd.textContent = `${formatNumber(item.hours, 1)} hrs`;
+
+      const baseRateTd = document.createElement('td');
+      baseRateTd.className = 'num mono';
+      baseRateTd.textContent = `${formatDisplayMoney(item.base_hourly_rate_usd, loc)}/hr`;
+
+      const adjRateTd = document.createElement('td');
+      adjRateTd.className = 'num mono';
+      adjRateTd.textContent = `${formatDisplayMoney(item.adjusted_hourly_rate_usd, loc)}/hr`;
+
+      const totalTd = document.createElement('td');
+      totalTd.className = 'num mono total-cell';
+      totalTd.textContent = formatDisplayMoney(item.adjusted_total_usd, loc);
+
+      const srcTd = createPricingSourceCell(item);
+
+      tr.append(tradeTd, hoursTd, baseRateTd, adjRateTd, totalTd, srcTd);
+      laborTbody.appendChild(tr);
+    }
+
+    renderLeanPanel(activeTier.lean_validation || data.lean_validation);
+  }
+
+  function renderEstimateSuccess(data, opts = {}) {
+    lastEstimateData = data;
+    if (!opts.fromSessionRestore) {
+      activeTierKey = 'medium';
+    }
+    activeMaterialFilter = 'all';
+    if (materialsSearchInput) materialsSearchInput.value = '';
+    materialFilterPills.forEach((p) => p.classList.toggle('active', p.dataset.matFilter === 'all'));
+
+    emptyState.hidden = true;
+    resultsDashboard.hidden = false;
+    summaryPanels.hidden = false;
+    materialsCard.hidden = false;
+    laborCard.hidden = false;
+
+    if (data.diagram && data.diagram.preview_data_url) {
+      showingRoomCodesOverlay = Boolean(data.diagram.annotated_preview_data_url);
+      diagramPreviewImg.src = data.diagram.annotated_preview_data_url || data.diagram.preview_data_url;
+      dropzonePrompt.hidden = true;
+      diagramPreviewWrap.hidden = false;
+      if (data.diagram.format === 'pdf') {
+        const pages = data.diagram.page_count || 1;
+        const sel = data.diagram.selected_page || 1;
+        diagramPdfNotice.textContent = `PDF Page ${sel} of ${pages} rendered`;
+        diagramPdfNotice.hidden = false;
+      }
+      if (data.diagram.image_quality && diagramQualityBadge) {
+        const iq = data.diagram.image_quality;
+        diagramQualityBadge.textContent = iq.was_enhanced
+          ? `Image Auto-Enhanced: ${iq.quality_score_before} → ${iq.quality_score_after}`
+          : `Image Quality: ${iq.quality_score_after}/100`;
+        diagramQualityBadge.hidden = false;
+      }
+      if (data.diagram.detected_address && diagramAddressBanner) {
+        diagramAddressBanner.textContent = data.diagram.address_auto_applied
+          ? `Plan address auto-applied: ${data.diagram.detected_address}`
+          : `Plan address detected: ${data.diagram.detected_address}`;
+        diagramAddressBanner.hidden = false;
+        if (data.diagram.address_auto_applied) {
+          locationInput.value = data.diagram.detected_address;
+        }
+      }
+    }
+
+    renderRoomSchedulePanel(data);
+    renderBenchmarkPanel(data);
+    renderRLPanel(data);
+
+    // Building & AI Provider Summary
+    const b = data.building_summary || {};
+    const ai = data.ai_provider_used || {};
+    providerUsedTag.textContent = `${(ai.provider || 'ollama').toUpperCase()}`;
+    summaryBuildingType.textContent = b.building_type || '--';
+    summaryStories.textContent = String(b.stories ?? '--');
+    summaryFootprint.textContent = `${formatNumber(b.footprint_sqft, 0)} sq ft`;
+    summaryConditioned.textContent = `${formatNumber(b.conditioned_sqft, 0)} sq ft`;
+    summaryDimensions.textContent = b.dimensions_ft || '--';
+    summaryRooms.textContent = Array.isArray(b.rooms) && b.rooms.length ? b.rooms.join(', ') : '--';
+    const modelsList = Array.from(new Set([ai.vision_model, ai.reasoning_model, ai.search_model].filter(Boolean)));
+    summaryModels.textContent = modelsList.join(' + ') || '--';
+    summaryVisionNotes.textContent = b.vision_notes || '--';
+
+    // Location & Pricing Mix Summary
+    const loc = data.location || {};
+    const ps = data.pricing_summary || {};
+    const matMult = loc.material_multiplier ?? ((loc.material_multiplier_bps || 10000) / 10000);
+    const labMult = loc.labor_multiplier ?? ((loc.labor_multiplier_bps || 10000) / 10000);
+    locDisplayName.textContent = loc.display_name || loc.query || '--';
+    locCoords.textContent = `${loc.country_code || '--'} (${Number(loc.latitude || 0).toFixed(4)}, ${Number(loc.longitude || 0).toFixed(4)})`;
+    locGeocodeSource.textContent = loc.geocode_source || '--';
+    locMatMult.textContent = `${Number(matMult).toFixed(2)}x (${loc.material_multiplier_bps || 10000} bps)`;
+    locLabMult.textContent = `${Number(labMult).toFixed(2)}x (${loc.labor_multiplier_bps || 10000} bps)`;
+    locFxRate.textContent = `1 USD = ${Number(loc.fx_rate_from_usd || 1).toFixed(4)} ${loc.currency_code || 'USD'} (${loc.fx_source || 'usd_base'})`;
+    const quoteSuffix = ps.retailer_quotes_count ? ` · ${ps.retailer_quotes_count} Retailer Quotes` : '';
+    const searchSuffix = ps.search_model_used ? ` · Search AI: ${ps.search_model_used}` : '';
+    locPricingCounts.textContent = `Live API: ${ps.live_api_count ?? 0} · Live Web: ${ps.live_web_count ?? 0} · Fallback: ${ps.fallback_count ?? 0}${quoteSuffix}${searchSuffix}`;
+    pricingMixTag.textContent = loc.currency_code || 'USD';
+
+    renderTierComparisonBar(data);
+    renderActiveTierView(data);
+
+    // Performance telemetry badge & Lean 4 report certificate info
+    if (timingBadge) {
+      if (data.timing && Number(data.timing.total_ms) > 0) {
+        const secs = (Number(data.timing.total_ms) / 1000).toFixed(1);
+        const w = data.timing.process_workers || 4;
+        timingBadge.textContent = `Multiprocess (${w}w) · ${secs}s`;
+        timingBadge.hidden = false;
+      } else {
+        timingBadge.hidden = true;
+      }
+    }
+    if (leanCertId) {
+      leanCertId.textContent = data.report_certificate?.certificate_id || '--';
+    }
+    if (leanCertHash) {
+      const h = data.report_certificate?.report_sha256 || '';
+      leanCertHash.textContent = h ? `${h.slice(0, 16)}…` : '--';
+      leanCertHash.title = h;
+    }
+
+    if (!opts.fromSessionRestore) {
+      if (sessionStatusBadge) {
+        sessionStatusBadge.textContent = 'Session Saved';
+        sessionStatusBadge.hidden = false;
+      }
+      pushSessionHistory(data);
+      persistSessionState();
+    }
+    updateBreadcrumbs();
+  }
+
+  function renderRoomSchedulePanel(data) {
+    if (!roomScheduleCard || !roomScheduleTbody || !roomCodedPlanImg) return;
+    const diag = data.diagram || {};
+    const schedule = Array.isArray(diag.room_schedule) ? diag.room_schedule : [];
+    const imgSrc = showingRoomCodesOverlay
+      ? (diag.annotated_preview_data_url || diag.preview_data_url || '')
+      : (diag.preview_data_url || '');
+
+    if (!imgSrc && schedule.length === 0) {
+      roomScheduleCard.hidden = true;
+      return;
+    }
+
+    roomCodedPlanImg.src = imgSrc;
+    if (roomCountTag) roomCountTag.textContent = `${schedule.length} coded rooms`;
+    if (planQualityTag && diag.image_quality) {
+      const iq = diag.image_quality;
+      planQualityTag.textContent = iq.was_enhanced
+        ? `Enhanced ${iq.quality_score_before}→${iq.quality_score_after}`
+        : `Quality ${iq.quality_score_after}/100`;
+      planQualityTag.hidden = false;
+    }
+    if (toggleRoomOverlayBtn) {
+      toggleRoomOverlayBtn.hidden = !diag.annotated_preview_data_url;
+      toggleRoomOverlayBtn.textContent = showingRoomCodesOverlay ? 'Show Clean Enhanced Plan' : 'Show Room Codes Overlay';
+    }
+
+    roomScheduleTbody.textContent = '';
+    for (const r of schedule) {
+      const tr = document.createElement('tr');
+      const codeTd = document.createElement('td');
+      const pill = document.createElement('span');
+      pill.className = `room-code-pill mono floor-${Math.min(3, r.floor_level || 1)}`;
+      pill.textContent = r.code;
+      codeTd.appendChild(pill);
+
+      const nameTd = document.createElement('td');
+      nameTd.className = 'item-title';
+      nameTd.textContent = r.name;
+
+      const floorTd = document.createElement('td');
+      floorTd.className = 'mono';
+      floorTd.textContent = `Floor ${r.floor_level || 1}`;
+
+      const zoneTd = document.createElement('td');
+      zoneTd.textContent = formatCategoryLabel(r.zone_type || 'living');
+
+      const areaTd = document.createElement('td');
+      areaTd.className = 'num mono';
+      areaTd.textContent = `${formatNumber(r.approx_sqft, 0)} sf`;
+
+      tr.append(codeTd, nameTd, floorTd, zoneTd, areaTd);
+      roomScheduleTbody.appendChild(tr);
+    }
+    roomScheduleCard.hidden = false;
+  }
+
+  function renderBenchmarkPanel(data) {
+    if (!benchmarkCard || !benchmarkPhaseTbody) return;
+    const bc = data.benchmark_comparison;
+    if (!bc) {
+      benchmarkCard.hidden = true;
+      return;
+    }
+    const loc = data.location || {};
+    if (benchmarkCardTitle) {
+      benchmarkCardTitle.textContent = `${bc.benchmark_year || new Date().getFullYear()} Regional Benchmark — ${bc.region_label}`;
+    }
+    if (benchmarkYearTag) {
+      const esc = Number(bc.year_escalation_factor || 1).toFixed(3);
+      benchmarkYearTag.textContent = `${bc.benchmark_year || new Date().getFullYear()} (${esc}x)`;
+    }
+    if (benchmarkAlignmentTag) {
+      benchmarkAlignmentTag.textContent = bc.in_benchmark_range
+        ? `Aligned (${bc.variance_vs_mid_pct >= 0 ? '+' : ''}${bc.variance_vs_mid_pct}%)`
+        : `Variance ${bc.variance_vs_mid_pct >= 0 ? '+' : ''}${bc.variance_vs_mid_pct}%`;
+      benchmarkAlignmentTag.className = `tag mono ${bc.in_benchmark_range ? 'tag-emerald' : 'tag-amber'}`;
+    }
+    if (benchmarkRangeSummary) {
+      benchmarkRangeSummary.textContent = `Hard Benchmark: ${formatDisplayMoney(bc.hard_cost_low_psf, loc)}–${formatDisplayMoney(bc.hard_cost_high_psf, loc)}/sf · All-In Band: ${formatDisplayMoney(bc.benchmark_total_low_usd, loc)} – ${formatDisplayMoney(bc.benchmark_total_high_usd, loc)}`;
+    }
+
+    if (benchmarkDriversWrap) {
+      benchmarkDriversWrap.textContent = '';
+      const permDrivers = Array.isArray(bc.detected_permit_drivers) ? bc.detected_permit_drivers : [];
+      const localDrivers = Array.isArray(bc.local_cost_drivers) ? bc.local_cost_drivers : [];
+      for (const d of permDrivers) {
+        const sp = document.createElement('span');
+        sp.className = 'driver-chip driver-permit';
+        sp.textContent = `Plan Driver: ${d}`;
+        benchmarkDriversWrap.appendChild(sp);
+      }
+      for (const d of localDrivers.slice(0, 3)) {
+        const sp = document.createElement('span');
+        sp.className = 'driver-chip';
+        sp.textContent = d;
+        benchmarkDriversWrap.appendChild(sp);
+      }
+      benchmarkDriversWrap.hidden = benchmarkDriversWrap.childElementCount === 0;
+    }
+
+    benchmarkPhaseTbody.textContent = '';
+    for (const ph of (bc.five_phase_breakdown || [])) {
+      const tr = document.createElement('tr');
+      const nameTd = document.createElement('td');
+      nameTd.className = 'item-title';
+      nameTd.textContent = ph.phase;
+
+      const loTd = document.createElement('td');
+      loTd.className = 'num mono';
+      loTd.textContent = formatDisplayMoney(ph.low_usd, loc);
+
+      const mdTd = document.createElement('td');
+      mdTd.className = 'num mono total-cell';
+      mdTd.textContent = formatDisplayMoney(ph.medium_usd, loc);
+
+      const hiTd = document.createElement('td');
+      hiTd.className = 'num mono';
+      hiTd.textContent = formatDisplayMoney(ph.high_usd, loc);
+
+      const shTd = document.createElement('td');
+      shTd.className = 'num mono';
+      shTd.textContent = `${Number(ph.share_of_total_pct || 0).toFixed(1)}%`;
+
+      tr.append(nameTd, loTd, mdTd, hiTd, shTd);
+      benchmarkPhaseTbody.appendChild(tr);
+    }
+    benchmarkCard.hidden = false;
+  }
+
+  function renderRLStatusTelemetry(rlStatus) {
+    if (!rlStatus) return;
+    if (rlEpisodesTag) rlEpisodesTag.textContent = `${rlStatus.total_episodes || 0} episodes`;
+    if (rlRewardTag) rlRewardTag.textContent = `Avg Reward: ${Number(rlStatus.avg_total_reward || 0).toFixed(2)}`;
+    if (rlPricingCount) rlPricingCount.textContent = String(rlStatus.learned_pricing_entries || 0);
+    if (rlLessonsCount) rlLessonsCount.textContent = String(rlStatus.learned_extraction_lessons || 0);
+    if (rlActiveArm && Array.isArray(rlStatus.extraction_arms) && rlStatus.extraction_arms.length && rlActiveArm.textContent === '--') {
+      rlActiveArm.textContent = rlStatus.extraction_arms[0].label;
+    }
+  }
+
+  function renderRLPanel(data) {
+    const step = data.rl_step;
+    if (step) {
+      if (rlEpisodesTag) rlEpisodesTag.textContent = `${step.total_episodes} episodes`;
+      if (rlActiveArm) rlActiveArm.textContent = step.policy_arm_label || step.policy_arm;
+      if (rlLastReward) {
+        rlLastReward.textContent = `${Number(step.total_reward).toFixed(2)} (Ext ${Number(step.extraction_reward).toFixed(2)} · Price ${Number(step.pricing_reward).toFixed(2)} · Lean ${Number(step.lean_reward).toFixed(2)})`;
+      }
+    }
+    if (rlMaterialSelect) {
+      rlMaterialSelect.textContent = '';
+      const defOpt = document.createElement('option');
+      defOpt.value = '';
+      defOpt.textContent = 'Optional: select material line to calibrate actual unit price...';
+      rlMaterialSelect.appendChild(defOpt);
+      for (const m of (data.materials || [])) {
+        const opt = document.createElement('option');
+        opt.value = JSON.stringify({
+          name: m.name,
+          category: m.category,
+          unit: m.unit,
+          static_baseline_usd: m.base_unit_cost_usd,
+          country_code: data.location?.country_code || 'US',
+        });
+        opt.textContent = `${m.name.slice(0, 48)} (${formatUsd(m.base_unit_cost_usd)}/${m.unit})`;
+        rlMaterialSelect.appendChild(opt);
+      }
+    }
+    refreshRLStatus();
+  }
+
+  async function refreshRLStatus() {
+    try {
+      const res = await fetch('/api/rl/status');
+      if (res.ok) {
+        renderRLStatusTelemetry(await res.json());
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async function submitRLFeedback(explicitRating = null) {
+    if (!lastEstimateData?.estimate_id) return;
+    const priceCorrections = [];
+    if (rlMaterialSelect?.value && rlActualPriceInput?.value) {
+      const actualVal = Number.parseFloat(rlActualPriceInput.value);
+      if (Number.isFinite(actualVal) && actualVal > 0) {
+        try {
+          const meta = JSON.parse(rlMaterialSelect.value);
+          priceCorrections.push({ ...meta, actual_unit_usd: actualVal });
+        } catch {
+          // ignore
+        }
+      }
+    }
+    const note = (rlExtractionNoteInput?.value || '').trim();
+    if (explicitRating === null && priceCorrections.length === 0 && !note) {
+      if (rlFeedbackMsg) {
+        rlFeedbackMsg.textContent = 'Click Accurate / Needs Tuning, enter an actual unit price, or add an extraction lesson first.';
+        rlFeedbackMsg.hidden = false;
+      }
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/rl/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          estimate_id: lastEstimateData.estimate_id,
+          rating: explicitRating,
+          extraction_note: note,
+          price_corrections: priceCorrections,
+        }),
+      });
+      const out = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (out.rl_status) renderRLStatusTelemetry(out.rl_status);
+        if (rlActualPriceInput) rlActualPriceInput.value = '';
+        if (rlExtractionNoteInput) rlExtractionNoteInput.value = '';
+        if (rlFeedbackMsg) {
+          rlFeedbackMsg.textContent = `Continuous RL updated! Feedback ${out.feedback_id} · Reward Δ ${out.reward_delta >= 0 ? '+' : ''}${out.reward_delta} · TD(0) price updates: ${out.pricing_updates_applied}${out.extraction_lesson_stored ? ' · Extraction lesson learned' : ''}.`;
+          rlFeedbackMsg.hidden = false;
+        }
+      }
+    } catch (err) {
+      if (rlFeedbackMsg) {
+        rlFeedbackMsg.textContent = `RL feedback error: ${err.message}`;
+        rlFeedbackMsg.hidden = false;
+      }
+    }
+  }
+
+  function escapeHtml(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function buildPrintableReportHtml(data, cert) {
+    const loc = data.location || {};
+    const b = data.building_summary || {};
+    const diag = data.diagram || {};
+    const activeTier = getActiveTierPayload(data);
+    const sqft = Number(b.conditioned_sqft || 0);
+    const ccy = (loc.currency_code || 'USD').toUpperCase();
+    const isVerified = Boolean(cert?.verified);
+
+    const tierRowsHtml = ['low', 'medium', 'high'].map((k) => {
+      const tObj = data.tiers?.[k];
+      if (!tObj) return '';
+      const tot = tObj.totals || {};
+      const gt = Number(tot.grand_total_usd || 0);
+      const isCur = k === activeTierKey;
+      return `
+        <tr style="${isCur ? 'background:#eff6ff;font-weight:700;' : ''}">
+          <td>${escapeHtml(tObj.label || k.toUpperCase())}${isCur ? ' (Selected)' : ''}</td>
+          <td class="num mono">${escapeHtml(formatDisplayMoney(tot.material_adjusted_total_usd, loc))}</td>
+          <td class="num mono">${escapeHtml(formatDisplayMoney(tot.labor_adjusted_total_usd, loc))}</td>
+          <td class="num mono">${escapeHtml(formatDisplayMoney(tot.overhead_usd, loc))}</td>
+          <td class="num mono">${escapeHtml(formatDisplayMoney(gt, loc))}</td>
+          <td class="num mono">${sqft > 0 ? escapeHtml(formatDisplayMoney(gt / sqft, loc)) : '--'}</td>
+          <td class="mono">${tObj.lean_validation?.valid ? 'PASS (exit 0)' : 'FAIL'}</td>
+        </tr>
+      `;
+    }).join('');
+
+    const matRowsHtml = (activeTier?.materials || []).map((m) => `
+      <tr>
+        <td><strong>${escapeHtml(m.name)}</strong><div style="font-size:10.5px;color:#475569;">${escapeHtml(m.specification || '')}</div></td>
+        <td class="mono">${escapeHtml(m.category)}</td>
+        <td class="num mono">${escapeHtml(formatNumber(m.quantity, 2))} ${escapeHtml(m.unit)}</td>
+        <td class="num mono">${escapeHtml(formatDisplayMoney(m.adjusted_unit_cost_usd, loc))}</td>
+        <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(m.adjusted_total_usd, loc))}</strong></td>
+        <td>${escapeHtml(m.source_name || m.pricing_source)}</td>
+      </tr>
+    `).join('');
+
+    const labRowsHtml = (activeTier?.labor || []).map((l) => `
+      <tr>
+        <td><strong>${escapeHtml(l.trade)}</strong></td>
+        <td class="num mono">${escapeHtml(formatNumber(l.hours, 1))} hrs</td>
+        <td class="num mono">${escapeHtml(formatDisplayMoney(l.adjusted_hourly_rate_usd, loc))}/hr</td>
+        <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(l.adjusted_total_usd, loc))}</strong></td>
+        <td>${escapeHtml(l.source_name || l.pricing_source)}</td>
+      </tr>
+    `).join('');
+
+    const planImgSrc = diag.annotated_preview_data_url || diag.preview_data_url || '';
+    const thumbHtml = planImgSrc
+      ? `<img class="rpt-plan-full" src="${escapeHtml(planImgSrc)}" alt="Room-coded architectural plan" />`
+      : '';
+
+    const roomRowsHtml = (diag.room_schedule || []).map((r) => `
+      <tr>
+        <td class="mono"><strong>${escapeHtml(r.code)}</strong></td>
+        <td>${escapeHtml(r.name)}</td>
+        <td class="mono">Floor ${escapeHtml(r.floor_level || 1)}</td>
+        <td>${escapeHtml(formatCategoryLabel(r.zone_type || 'living'))}</td>
+        <td class="num mono">${escapeHtml(formatNumber(r.approx_sqft, 0))} sq ft</td>
+      </tr>
+    `).join('');
+
+    const bc = data.benchmark_comparison;
+    const phaseRowsHtml = (bc?.five_phase_breakdown || []).map((ph) => `
+      <tr>
+        <td><strong>${escapeHtml(ph.phase)}</strong></td>
+        <td class="num mono">${escapeHtml(formatDisplayMoney(ph.low_usd, loc))}</td>
+        <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(ph.medium_usd, loc))}</strong></td>
+        <td class="num mono">${escapeHtml(formatDisplayMoney(ph.high_usd, loc))}</td>
+        <td class="num mono">${escapeHtml(Number(ph.share_of_total_pct || 0).toFixed(1))}%</td>
+      </tr>
+    `).join('');
+
+    const benchmarkSectionHtml = bc ? `
+      <h3 class="rpt-section-h">${escapeHtml(bc.benchmark_year || new Date().getFullYear())} Regional Benchmark &amp; 5-Phase Rollup (${escapeHtml(bc.region_label)})</h3>
+      <p style="font-size:11.5px;color:#334155;margin:0 0 8px;">
+        <strong>Source:</strong> ${escapeHtml(bc.benchmark_source)} ·
+        <strong>Hard-Cost Range:</strong> ${escapeHtml(formatDisplayMoney(bc.hard_cost_low_psf, loc))}–${escapeHtml(formatDisplayMoney(bc.hard_cost_high_psf, loc))}/sq ft ·
+        <strong>All-In Benchmark Band:</strong> ${escapeHtml(formatDisplayMoney(bc.benchmark_total_low_usd, loc))} – ${escapeHtml(formatDisplayMoney(bc.benchmark_total_high_usd, loc))}
+      </p>
+      <table class="rpt-table">
+        <thead>
+          <tr>
+            <th>Construction Phase (Fully Itemized Below)</th>
+            <th class="num">Low Tier</th>
+            <th class="num">Medium Tier</th>
+            <th class="num">High Tier</th>
+            <th class="num">Share</th>
+          </tr>
+        </thead>
+        <tbody>${phaseRowsHtml}</tbody>
+      </table>
+    ` : '';
+
+    const roomSectionHtml = roomRowsHtml ? `
+      <h3 class="rpt-section-h">Room-Coded Floor Plan &amp; Architectural Room Schedule</h3>
+      ${thumbHtml}
+      <table class="rpt-table">
+        <thead>
+          <tr>
+            <th>Room Code</th>
+            <th>Room / Space</th>
+            <th>Floor</th>
+            <th>Zone</th>
+            <th class="num">Est. Area</th>
+          </tr>
+        </thead>
+        <tbody>${roomRowsHtml}</tbody>
+      </table>
+    ` : thumbHtml;
+
+    return `
+      <div class="rpt-header">
+        <div>
+          <h2 class="rpt-title">BuilderCost Studio — Certified Construction Cost Report</h2>
+          <p class="rpt-sub">
+            Property: <strong>${escapeHtml(loc.display_name || loc.query)}</strong> ·
+            Plan: <strong>${escapeHtml(diag.filename || 'diagram')}</strong> (Sheet ${escapeHtml(diag.selected_page || 1)} of ${escapeHtml(diag.page_count || 1)})
+          </p>
+        </div>
+        <div style="text-align:right;" class="mono">
+          <div style="font-size:12px;font-weight:800;">Currency: ${escapeHtml(ccy)}</div>
+          <div style="font-size:11px;color:#475569;">1 USD = ${escapeHtml(Number(loc.fx_rate_from_usd || 1).toFixed(4))} ${escapeHtml(ccy)}</div>
+          <div style="font-size:11px;color:#475569;">Estimate ID: ${escapeHtml((data.estimate_id || '').slice(0, 8))}</div>
+        </div>
+      </div>
+
+      <div class="rpt-cert-box ${isVerified ? '' : 'rpt-cert-fail'}">
+        <div class="rpt-cert-title">
+          ${isVerified ? '✓ LEAN 4 FORMAL ACCURACY CERTIFICATE — VERIFIED ACCURATE' : '✕ LEAN 4 FORMAL VERIFICATION FAILED'}
+        </div>
+        <div class="rpt-cert-grid mono">
+          <div><strong>Certificate:</strong> ${escapeHtml(cert?.certificate_id || 'N/A')}</div>
+          <div><strong>Lean Version:</strong> ${escapeHtml(cert?.lean_version || '4.36.0')}</div>
+          <div><strong>Theorem:</strong> ${escapeHtml(cert?.theorem_ref || 'BuilderCost.validateEstimate_sound')}</div>
+          <div><strong>All 3 Tiers Proved:</strong> ${cert?.all_tiers_verified ? 'YES (Low/Med/High)' : 'NO'}</div>
+          <div><strong>Tier Order Proved:</strong> ${cert?.tier_ordering_verified ? 'Low ≤ Med ≤ High' : 'FAILED'}</div>
+          <div><strong>Verified UTC:</strong> ${escapeHtml(cert?.verified_at_utc || '')}</div>
+          <div style="grid-column:1/-1;"><strong>Report SHA-256 Digest:</strong> ${escapeHtml(cert?.report_sha256 || '')}</div>
+        </div>
+      </div>
+
+      <h3 class="rpt-section-h">Building &amp; Regional Parameters</h3>
+      <table class="rpt-table">
+        <tbody>
+          <tr><td><strong>Building Type</strong></td><td>${escapeHtml(b.building_type)} (${escapeHtml(b.stories)} stories)</td></tr>
+          <tr><td><strong>Footprint / Conditioned Area</strong></td><td class="mono">${escapeHtml(formatNumber(b.footprint_sqft, 0))} sq ft footprint · ${escapeHtml(formatNumber(b.conditioned_sqft, 0))} sq ft total</td></tr>
+          <tr><td><strong>Regional Multipliers</strong></td><td class="mono">Material ${escapeHtml(Number(loc.material_multiplier || 1).toFixed(2))}x · Labor ${escapeHtml(Number(loc.labor_multiplier || 1).toFixed(2))}x</td></tr>
+          ${diag.image_quality ? `<tr><td><strong>Blueprint Image Quality</strong></td><td class="mono">${diag.image_quality.was_enhanced ? `Auto-Enhanced (${diag.image_quality.quality_score_before} → ${diag.image_quality.quality_score_after})` : `Verified (${diag.image_quality.quality_score_after}/100)`} · ${escapeHtml(diag.image_quality.resolution_px)}</td></tr>` : ''}
+        </tbody>
+      </table>
+
+      ${roomSectionHtml}
+      ${benchmarkSectionHtml}
+
+      <h3 class="rpt-section-h">Executive Multi-Tier Cost Comparison (Low / Medium / High)</h3>
+      <table class="rpt-table">
+        <thead>
+          <tr>
+            <th>Material Quality Tier</th>
+            <th class="num">Materials</th>
+            <th class="num">Labor</th>
+            <th class="num">Overhead</th>
+            <th class="num">Grand Total</th>
+            <th class="num">Per Sq Ft</th>
+            <th>Lean 4 Proof</th>
+          </tr>
+        </thead>
+        <tbody>${tierRowsHtml}</tbody>
+      </table>
+
+      <h3 class="rpt-section-h">Fully Itemized Materials, Systems, Permits &amp; Debris (${escapeHtml(activeTierKey.toUpperCase())} Tier)</h3>
+      <table class="rpt-table">
+        <thead>
+          <tr>
+            <th>Component &amp; Spec</th>
+            <th>Category</th>
+            <th class="num">Qty / Unit</th>
+            <th class="num">Adj. Unit</th>
+            <th class="num">Line Total</th>
+            <th>Source</th>
+          </tr>
+        </thead>
+        <tbody>${matRowsHtml}</tbody>
+      </table>
+
+      <h3 class="rpt-section-h">Fully Itemized Trade Labor Breakdown (${escapeHtml(activeTierKey.toUpperCase())} Tier)</h3>
+      <table class="rpt-table">
+        <thead>
+          <tr>
+            <th>Construction Trade</th>
+            <th class="num">Hours</th>
+            <th class="num">Adj. Rate</th>
+            <th class="num">Line Total</th>
+            <th>Source</th>
+          </tr>
+        </thead>
+        <tbody>${labRowsHtml}</tbody>
+      </table>
+
+      <div class="rpt-footer mono">
+        <span>BuilderCost Studio · Lean 4 Kernel-Checked Report (${escapeHtml(cert?.certificate_id || '')})</span>
+        <span>SHA-256: ${escapeHtml((cert?.report_sha256 || '').slice(0, 24))}…</span>
+      </div>
+    `;
+  }
+
+  async function openCertifiedReport(autoPrint) {
+    if (!lastEstimateData || !certifiedReportModal || !certifiedReportSheet) return;
+    if (previewReportBtn) previewReportBtn.disabled = true;
+    if (printReportBtn) printReportBtn.disabled = true;
+    let cert = lastEstimateData.report_certificate || null;
+
+    try {
+      if (lastEstimateData.tiers) {
+        const res = await fetch('/api/report/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            estimate_id: lastEstimateData.estimate_id,
+            building_summary: lastEstimateData.building_summary,
+            location: lastEstimateData.location,
+            tiers: lastEstimateData.tiers,
+          }),
+        });
+        const verifiedCert = await res.json().catch(() => null);
+        if (verifiedCert && typeof verifiedCert === 'object') {
+          cert = verifiedCert;
+          lastEstimateData.report_certificate = cert;
+          if (leanCertId) leanCertId.textContent = cert.certificate_id || '--';
+          if (leanCertHash && cert.report_sha256) {
+            leanCertHash.textContent = `${cert.report_sha256.slice(0, 16)}…`;
+          }
+        }
+      }
+    } catch {
+      // Fall back to the estimate's embedded Lean 4 certificate if network hiccups
+    } finally {
+      if (previewReportBtn) previewReportBtn.disabled = false;
+      if (printReportBtn) printReportBtn.disabled = false;
+    }
+
+    if (reportVerifyPill) {
+      const ok = Boolean(cert?.verified);
+      reportVerifyPill.textContent = ok
+        ? `Lean 4 Verified (${cert.certificate_id})`
+        : 'Lean 4 Verification Failed';
+      reportVerifyPill.className = `status-pill ${ok ? 'status-ok' : 'status-err'}`;
+    }
+
+    certifiedReportSheet.innerHTML = buildPrintableReportHtml(lastEstimateData, cert);
+    certifiedReportModal.hidden = false;
+
+    if (autoPrint && cert?.verified) {
+      setTimeout(() => window.print(), 120);
+    }
+  }
+
+  function closeCertifiedReport() {
+    if (certifiedReportModal) certifiedReportModal.hidden = true;
+  }
+
+  function startLoading(provider) {
+    const startMs = Date.now();
+    estimateSubmitBtn.disabled = true;
+    loadingIndicator.hidden = false;
+    loadingStage.textContent = provider === 'ollama'
+      ? 'Running diagram vision + reasoning, online pricing, and Lean 4 proof check...'
+      : `Querying ${provider} vision extraction, online pricing, and Lean 4 verification...`;
+    loadingElapsed.textContent = 'Elapsed: 0s';
+
+    if (elapsedTimer) clearInterval(elapsedTimer);
+    elapsedTimer = setInterval(() => {
+      const secs = Math.floor((Date.now() - startMs) / 1000);
+      loadingElapsed.textContent = `Elapsed: ${secs}s`;
+    }, 1000);
+  }
+
+  function stopLoading() {
+    if (elapsedTimer) {
+      clearInterval(elapsedTimer);
+      elapsedTimer = null;
+    }
+    loadingIndicator.hidden = true;
+    estimateSubmitBtn.disabled = false;
+  }
+
+  async function submitEstimate(evt) {
+    evt.preventDefault();
+    clearFormError();
+
+    const file = selectedFile || diagramInput.files?.[0] || null;
+    if (!file) {
+      showFormError('Please select or drop a building diagram (PNG, JPG, WEBP, or PDF).');
+      return;
+    }
+
+    const location = locationInput.value.trim();
+    if (!location) {
+      showFormError('Please enter a property location (US or international).');
+      locationInput.focus();
+      return;
+    }
+
+    const provider = providerSelect.value || 'ollama';
+    const formData = new FormData();
+    formData.append('diagram', file);
+    formData.append('location', location);
+    formData.append('ai_provider', provider);
+
+    if (provider !== 'ollama') {
+      const apiKey = paidApiKeyInput.value.trim();
+      const modelOverride = paidModelInput.value.trim();
+      const baseUrl = paidBaseUrlInput.value.trim();
+
+      if (!apiKey) {
+        showFormError(`An API key is required when "${provider}" is selected. Enter your API key or switch to Local Ollama.`);
+        paidApiKeyInput.focus();
+        return;
+      }
+
+      if (baseUrl && !/^https:\/\//i.test(baseUrl) && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(baseUrl)) {
+        showFormError('Custom Base URL must use https:// (or loopback http://127.0.0.1 / http://localhost).');
+        paidBaseUrlInput.focus();
+        return;
+      }
+
+      formData.append('ai_api_key', apiKey);
+      formData.append('ai_model', modelOverride);
+      formData.append('ai_base_url', baseUrl);
+    }
+
+    const overheadPct = Number.parseFloat(overheadPctInput.value || '15');
+    const clampedPct = Number.isFinite(overheadPct) ? Math.max(0, Math.min(50, overheadPct)) : 15;
+    const overheadBps = Math.round(clampedPct * 100);
+
+    formData.append('auto_pull_ollama', autoPullOllamaInput.checked ? 'true' : 'false');
+    formData.append('overhead_bps', String(overheadBps));
+    formData.append('allow_live_pricing', allowLivePricingInput.checked ? 'true' : 'false');
+    formData.append('use_diagram_address', useDiagramAddressInput?.checked ? 'true' : 'false');
+    formData.append('display_currency', currencySelect?.value || 'AUTO');
+    formData.append('structure_type', structureTypeSelect?.value || 'auto');
+    formData.append('rebar_spec', rebarSpecSelect?.value || 'auto');
+    formData.append('ceiling_type', ceilingTypeSelect?.value || 'auto');
+    formData.append('roofing_type', roofingTypeSelect?.value || 'auto');
+    formData.append('doors_type', doorsTypeSelect?.value || 'auto');
+    formData.append('windows_type', windowsTypeSelect?.value || 'auto');
+    formData.append('plumbing_type', plumbingTypeSelect?.value || 'auto');
+    formData.append('electrical_type', electricalTypeSelect?.value || 'auto');
+    formData.append('permit_scope', permitScopeSelect?.value || 'full_permits');
+    formData.append('debris_scope', debrisScopeSelect?.value || 'full_debris_haul');
+    if (overrideAreaInput?.value?.trim()) {
+      formData.append('override_area', overrideAreaInput.value.trim());
+      formData.append('override_area_unit', overrideAreaUnitSelect?.value || 'sq_ft');
+    }
+    if (overrideStoriesInput?.value?.trim()) {
+      formData.append('override_stories', overrideStoriesInput.value.trim());
+    }
+
+    startLoading(provider);
+    try {
+      const res = await fetch('/api/estimate', {
+        method: 'POST',
+        body: formData,
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const leanFailure = extractLeanValidation(data);
+        if (leanFailure) {
+          emptyState.hidden = true;
+          resultsDashboard.hidden = false;
+          if (tierComparisonBar) tierComparisonBar.hidden = true;
+          if (costAnalyticsCard) costAnalyticsCard.hidden = true;
+          summaryPanels.hidden = true;
+          materialsCard.hidden = true;
+          laborCard.hidden = true;
+          renderLeanPanel(leanFailure);
+        }
+        showFormError(extractErrorMessage(data, `Estimation failed (HTTP ${res.status}).`));
+        return;
+      }
+
+      renderEstimateSuccess(data);
+    } catch (err) {
+      showFormError(`Network or server error during estimation: ${err.message}`);
+    } finally {
+      stopLoading();
+    }
+  }
+
+  // Event Wiring
+  diagramDropzone.addEventListener('click', (evt) => {
+    if (evt.target !== diagramInput) {
+      diagramInput.click();
+    }
+  });
+
+  diagramDropzone.addEventListener('keydown', (evt) => {
+    if (evt.key === 'Enter' || evt.key === ' ') {
+      evt.preventDefault();
+      diagramInput.click();
+    }
+  });
+
+  diagramDropzone.addEventListener('dragover', (evt) => {
+    evt.preventDefault();
+    diagramDropzone.classList.add('drag-over');
+  });
+
+  diagramDropzone.addEventListener('dragleave', () => {
+    diagramDropzone.classList.remove('drag-over');
+  });
+
+  diagramDropzone.addEventListener('drop', (evt) => {
+    evt.preventDefault();
+    diagramDropzone.classList.remove('drag-over');
+    const file = evt.dataTransfer?.files?.[0];
+    if (file) {
+      handleSelectedFile(file);
+    }
+  });
+
+  diagramInput.addEventListener('change', () => {
+    const file = diagramInput.files?.[0];
+    if (file) {
+      handleSelectedFile(file);
+    }
+  });
+
+  locationChips.forEach((chip) => {
+    chip.addEventListener('click', () => {
+      locationChips.forEach((c) => c.classList.remove('chip-active'));
+      chip.classList.add('chip-active');
+      locationInput.value = chip.dataset.location || '';
+      previewGeocode();
+    });
+  });
+
+  locationInput.addEventListener('input', () => {
+    const val = locationInput.value.trim().toLowerCase();
+    locationChips.forEach((c) => {
+      c.classList.toggle('chip-active', (c.dataset.location || '').toLowerCase() === val);
+    });
+  });
+
+  if (simpleModeBtn) {
+    simpleModeBtn.addEventListener('click', () => {
+      const nextSimple = document.documentElement.dataset.view !== 'simple';
+      document.documentElement.dataset.view = nextSimple ? 'simple' : 'full';
+      simpleModeBtn.setAttribute('aria-pressed', String(nextSimple));
+      if (simpleModeLabel) {
+        simpleModeLabel.textContent = nextSimple ? 'Full Controls' : 'Simple View';
+      }
+      persistSessionState();
+    });
+  }
+
+  if (themeToggleBtn) {
+    themeToggleBtn.addEventListener('click', () => {
+      const cur = document.documentElement.dataset.theme || 'light';
+      const nextTheme = (cur === 'dark' || cur === 'obsidian') ? 'light' : 'dark';
+      applyAppearanceSettings({
+        theme: nextTheme,
+        accent: document.documentElement.dataset.accent || 'sapphire',
+        density: document.documentElement.dataset.density || 'comfortable',
+        fontScale: document.documentElement.dataset.font || 'normal',
+        showGrid: document.documentElement.dataset.grid !== 'off',
+      });
+      persistSessionState();
+    });
+  }
+
+  if (themeSettingsBtn && themeSettingsPanel) {
+    themeSettingsBtn.addEventListener('click', () => {
+      const willOpen = themeSettingsPanel.hidden;
+      themeSettingsPanel.hidden = !willOpen;
+      themeSettingsBtn.setAttribute('aria-expanded', String(willOpen));
+    });
+  }
+  if (themeCloseBtn && themeSettingsPanel) {
+    themeCloseBtn.addEventListener('click', () => {
+      themeSettingsPanel.hidden = true;
+      if (themeSettingsBtn) themeSettingsBtn.setAttribute('aria-expanded', 'false');
+    });
+  }
+  if (themeResetBtn) {
+    themeResetBtn.addEventListener('click', () => {
+      applyAppearanceSettings({ theme: 'light', accent: 'sapphire', density: 'comfortable', fontScale: 'normal', showGrid: true });
+      persistSessionState();
+    });
+  }
+  themeOptionBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      applyAppearanceSettings({
+        theme: btn.dataset.themeChoice || 'light',
+        accent: document.documentElement.dataset.accent || 'sapphire',
+        density: document.documentElement.dataset.density || 'comfortable',
+        fontScale: document.documentElement.dataset.font || 'normal',
+        showGrid: document.documentElement.dataset.grid !== 'off',
+      });
+      persistSessionState();
+    });
+  });
+  accentDotBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      applyAppearanceSettings({
+        theme: document.documentElement.dataset.theme || 'light',
+        accent: btn.dataset.accentChoice || 'sapphire',
+        density: document.documentElement.dataset.density || 'comfortable',
+        fontScale: document.documentElement.dataset.font || 'normal',
+        showGrid: document.documentElement.dataset.grid !== 'off',
+      });
+      persistSessionState();
+    });
+  });
+  [themeDensitySelect, themeFontSelect, themeGridToggle].forEach((el) => {
+    if (!el) return;
+    el.addEventListener('change', () => {
+      applyAppearanceSettings({
+        theme: document.documentElement.dataset.theme || 'light',
+        accent: document.documentElement.dataset.accent || 'sapphire',
+        density: themeDensitySelect?.value || 'comfortable',
+        fontScale: themeFontSelect?.value || 'normal',
+        showGrid: Boolean(themeGridToggle?.checked ?? true),
+      });
+      persistSessionState();
+    });
+  });
+
+  if (materialsSearchInput) {
+    materialsSearchInput.addEventListener('input', () => {
+      if (lastEstimateData) {
+        const activeTier = getActiveTierPayload(lastEstimateData);
+        renderMaterialsTable(Array.isArray(activeTier?.materials) ? activeTier.materials : []);
+      }
+    });
+  }
+
+  materialFilterPills.forEach((pill) => {
+    pill.addEventListener('click', () => {
+      activeMaterialFilter = pill.dataset.matFilter || 'all';
+      materialFilterPills.forEach((p) => p.classList.toggle('active', p === pill));
+      if (lastEstimateData) {
+        const activeTier = getActiveTierPayload(lastEstimateData);
+        renderMaterialsTable(Array.isArray(activeTier?.materials) ? activeTier.materials : []);
+      }
+    });
+  });
+
+  tierButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextTier = btn.dataset.tier;
+      if (!nextTier || !lastEstimateData) return;
+      activeTierKey = nextTier;
+      tierButtons.forEach((b) => {
+        const isAct = b.dataset.tier === activeTierKey;
+        b.classList.toggle('tier-active', isAct);
+        b.setAttribute('aria-pressed', String(isAct));
+      });
+      renderActiveTierView(lastEstimateData);
+      persistSessionState();
+    });
+  });
+
+  if (exportCsvBtn) {
+    exportCsvBtn.addEventListener('click', exportEstimateCsv);
+  }
+
+  if (previewReportBtn) {
+    previewReportBtn.addEventListener('click', () => openCertifiedReport(false));
+  }
+
+  if (printReportBtn) {
+    printReportBtn.addEventListener('click', () => openCertifiedReport(true));
+  }
+
+  if (reportModalPrintBtn) {
+    reportModalPrintBtn.addEventListener('click', () => window.print());
+  }
+
+  if (reportModalCloseBtn) {
+    reportModalCloseBtn.addEventListener('click', closeCertifiedReport);
+  }
+
+  if (reportModalBackdrop) {
+    reportModalBackdrop.addEventListener('click', closeCertifiedReport);
+  }
+
+  geocodePreviewBtn.addEventListener('click', previewGeocode);
+
+  providerSelect.addEventListener('change', () => {
+    setProviderMode(providerSelect.value);
+  });
+
+  provisionOllamaBtn.addEventListener('click', () => {
+    provisionOllama({
+      required_vision_model: null,
+      required_reasoning_model: null,
+      auto_pull: true,
+    }, provisionOllamaBtn);
+  });
+
+  ollamaPullBtn.addEventListener('click', () => {
+    const modelTag = ollamaPullInput.value.trim();
+    if (!modelTag) {
+      ollamaProvisionStatus.hidden = false;
+      ollamaProvisionStatus.textContent = 'Enter a model tag (for example, qwen2.5:7b) before clicking Pull Model.';
+      ollamaPullInput.focus();
+      return;
+    }
+    const role = ollamaPullRole.value;
+    provisionOllama({
+      required_vision_model: role === 'vision' ? modelTag : null,
+      required_reasoning_model: role === 'reasoning' ? modelTag : null,
+      required_search_model: role === 'search' ? modelTag : null,
+      auto_pull: true,
+    }, ollamaPullBtn);
+  });
+
+  if (toggleRoomOverlayBtn) {
+    toggleRoomOverlayBtn.addEventListener('click', () => {
+      showingRoomCodesOverlay = !showingRoomCodesOverlay;
+      if (lastEstimateData) {
+        renderRoomSchedulePanel(lastEstimateData);
+        if (diagramPreviewImg && lastEstimateData.diagram) {
+          diagramPreviewImg.src = showingRoomCodesOverlay
+            ? (lastEstimateData.diagram.annotated_preview_data_url || lastEstimateData.diagram.preview_data_url)
+            : lastEstimateData.diagram.preview_data_url;
+        }
+      }
+    });
+  }
+
+  if (rlThumbsUpBtn) {
+    rlThumbsUpBtn.addEventListener('click', () => submitRLFeedback(5));
+  }
+  if (rlThumbsDownBtn) {
+    rlThumbsDownBtn.addEventListener('click', () => submitRLFeedback(1));
+  }
+  if (rlTrainBtn) {
+    rlTrainBtn.addEventListener('click', () => submitRLFeedback(null));
+  }
+
+  if (clearSessionBtn) {
+    clearSessionBtn.addEventListener('click', clearSessionAndRestart);
+  }
+  if (clearSessionBarBtn) {
+    clearSessionBarBtn.addEventListener('click', clearSessionAndRestart);
+  }
+  if (exportJsonBtn) {
+    exportJsonBtn.addEventListener('click', exportEstimateJson);
+  }
+  if (copySummaryBtn) {
+    copySummaryBtn.addEventListener('click', copyExecutiveSummary);
+  }
+  if (recentSessionsSelect) {
+    recentSessionsSelect.addEventListener('change', () => {
+      const id = recentSessionsSelect.value;
+      if (!id) return;
+      const match = sessionHistory.find((h) => h.estimate_id === id);
+      if (match) {
+        renderEstimateSuccess(match, { fromSessionRestore: true });
+        persistSessionState();
+        if (sessionStatusBadge) {
+          sessionStatusBadge.textContent = 'Loaded from History';
+          sessionStatusBadge.hidden = false;
+        }
+      }
+      recentSessionsSelect.value = '';
+    });
+  }
+
+  crumbButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tgt = btn.dataset.target;
+      if (tgt === 'report-modal') {
+        if (lastEstimateData) openCertifiedReport(false);
+        return;
+      }
+      const el = tgt ? document.getElementById(tgt) : null;
+      if (el && !el.hidden) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  });
+
+  quickJumpButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const el = document.getElementById(btn.dataset.jump || '');
+      if (el && !el.hidden) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  });
+
+  if (backToTopBtn) {
+    window.addEventListener('scroll', () => {
+      backToTopBtn.hidden = window.scrollY < 420;
+    }, { passive: true });
+    backToTopBtn.addEventListener('click', () => {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  }
+
+  // Persist non-secret form state changes automatically across page reloads
+  [
+    locationInput, currencySelect, overheadPctInput, allowLivePricingInput, useDiagramAddressInput,
+    structureTypeSelect, rebarSpecSelect, ceilingTypeSelect, roofingTypeSelect, doorsTypeSelect,
+    windowsTypeSelect, plumbingTypeSelect, electricalTypeSelect, permitScopeSelect, debrisScopeSelect,
+    overrideAreaInput, overrideAreaUnitSelect, overrideStoriesInput,
+  ].forEach((el) => {
+    if (!el) return;
+    el.addEventListener('change', () => {
+      persistSessionState();
+      updateBreadcrumbs();
+    });
+  });
+
+  refreshStatusBtn.addEventListener('click', refreshSystemStatus);
+  provisionAllToolsBtn.addEventListener('click', provisionAllTools);
+  estimateForm.addEventListener('submit', submitEstimate);
+
+  // Strict Initial Defaults: Ollama selected, all paid fields blank & disabled
+  providerSelect.value = 'ollama';
+  setProviderMode('ollama');
+  restoreSessionState();
+  refreshSystemStatus();
+  refreshRLStatus();
+})();
