@@ -50,12 +50,21 @@ BuilderCost Studio is configured specifically for a **single solo owner (`@oyesa
   - Enforces **linear commit history**.
   - Requires **passing RAPTOR Security Scan, CodeQL (Python & JS/TS), and Lean 4 Formal Verification status checks**.
   - Sets `required_approving_review_count: 0` with **Repository Admin (`@oyesanyf`) bypass** so the solo owner is **never deadlocked waiting for an external second reviewer**, while third parties cannot push or merge unverified code.
-- **One-Command Activation (`scripts/setup-solo-branch-protection.ps1`)**:
+- **One-Command Python Governance Setup (`scripts/setup_solo_branch_protection.py`, no `gh` CLI needed)**:
   ```powershell
-  # Requires GitHub CLI (gh) authenticated as @oyesanyf
-  .\scripts\setup-solo-branch-protection.ps1
+  # Uses Git Credential Manager (or GH_TOKEN) + GitHub REST API directly
+  python scripts/setup_solo_branch_protection.py
   ```
-  Or import `.github/rulesets/main-solo-dev.json` directly in GitHub:  
-  **Repository Settings → Rules → Rulesets → New ruleset → Import a ruleset**.
+  Automatically verifies sole-owner `@oyesanyf` collaborator access, enables GitHub Actions PR approval permissions, enables Dependabot vulnerability alerts & automated security fixes, applies the `.github/rulesets/main-solo-dev.json` Repository Ruleset, and enables classic `main` branch protection.
+- **Automated Solo-Developer PR Shipping (`scripts/solo_pr_ship.py` & `.github/workflows/auto-review-bot.yml`)**:
+  ```powershell
+  python scripts/solo_pr_ship.py --title "feat: ..."
+  ```
+  Creates a `pr/solo-*` branch, opens a PR against protected `main`, verifies security invariants via `auto-review-bot.yml` (blocking binaries, `.env`, `.db`, private keys, Lean 4 `sorry`, and unsafe workflow permissions), waits for RAPTOR & Lean 4 checks, and squash-merges cleanly.
+- **GitHub Release MSI Publishing (`scripts/upload_msi_release.py`)**:
+  ```powershell
+  python scripts/upload_msi_release.py --version 1.0.0
+  ```
+  Publishes `BuilderCostStudio-1.0.0-x64.msi` and its `.sha256` checksum directly to GitHub Releases.
 - **Access Control Verification**:
   - Confirm under **Settings → Collaborators** that zero external collaborators have write/admin access, ensuring only `@oyesanyf` can commit, merge, or administer `BuilderCost`.
