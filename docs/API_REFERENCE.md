@@ -105,6 +105,11 @@ Executes the full AI + multi-retailer pricing + regional benchmark + room coding
 
 ---
 
+### `POST /api/estimate/recalculate`
+Accepts developer-edited material quantities / unit prices (`material_edits`) and trade labor hours / hourly rates (`labor_edits`), recomputes exact integer-cent totals across Low / Medium / High tiers preserving `Low ≤ Medium ≤ High` ordering, re-proves all 3 tiers in **Lean 4**, mints a fresh **SHA-256 Report Certificate**, refreshes the 5-phase regional benchmark rollup, and optionally teaches the **Continuous RL** TD(0) pricing engine (`teach_rl: true`).
+
+---
+
 ## 4. Certified Printable Report (`POST /api/report/verify`) & Multi-Sheet Excel Export (`POST /api/report/excel`)
 
 ### `POST /api/report/verify`

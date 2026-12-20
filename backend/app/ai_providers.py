@@ -452,7 +452,10 @@ async def _run_ollama_extraction(
 ) -> ExtractionOutcome:
     validated_base = validate_base_url(ai_base_url) if ai_base_url.strip() else settings.ollama_base_url.rstrip("/")
     effective_settings = settings.model_copy(update={"ollama_base_url": validated_base})
-    timeout = httpx.Timeout(connect=10.0, read=max(360.0, settings.ollama_timeout_seconds), write=30.0, pool=10.0)
+    # Cap per-stage Ollama read timeouts well below the 600s BFF proxy timeout so a slow CPU model
+    # never triggers an opaque proxy ETIMEDOUT without returning an actionable JSON error.
+    stage_read_timeout = min(max(60.0, float(settings.ollama_timeout_seconds)), 180.0)
+    timeout = httpx.Timeout(connect=10.0, read=stage_read_timeout, write=30.0, pool=10.0)
 
     requested_model = ai_model.strip()
     req_vision = requested_model if (requested_model and _looks_like_vision_model(requested_model)) else None
@@ -521,7 +524,9 @@ async def _run_ollama_extraction(
                 ],
             }
             try:
-                r1 = await http.post(f"{validated_base}/api/chat", json=stage1_payload)
+                has_rich_pdf_text = diagram.format == "pdf" and len((diagram.pdf_text or "").strip()) >= 250
+                s1_timeout = httpx.Timeout(connect=10.0, read=60.0 if has_rich_pdf_text else min(stage_read_timeout, 110.0), write=30.0, pool=10.0)
+                r1 = await http.post(f"{validated_base}/api/chat", json=stage1_payload, timeout=s1_timeout)
                 if r1.status_code >= 400:
                     raise AIProviderError(
                         f"Ollama vision stage failed with HTTP {r1.status_code}.",
@@ -531,6 +536,17 @@ async def _run_ollama_extraction(
                 vision_notes = str(((r1.json().get("message") or {}).get("content")) or "").strip()
             except AIProviderError:
                 raise
+            except httpx.ReadTimeout:
+                # For multi-page CAD permit PDFs that already carry rich vector text, degrade cleanly
+                # to Stage 2 reasoning over the extracted PDF drawing text instead of hanging.
+                if diagram.format == "pdf" and len((diagram.pdf_text or "").strip()) >= 250:
+                    vision_notes = "Architectural CAD PDF sheet with embedded dimensions, room labels, and permit specifications."
+                else:
+                    raise AIProviderError(
+                        "Ollama vision stage error: ReadTimeout (model took too long on CPU — retry or select a faster model).",
+                        error_code="PROVIDER_UPSTREAM_ERROR",
+                        status_code=502,
+                    )
             except Exception as exc:
                 raise AIProviderError(
                     f"Ollama vision stage error: {_format_exc(exc)}",

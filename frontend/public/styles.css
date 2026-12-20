@@ -2689,6 +2689,146 @@ html[data-theme="dark"] .session-badge {
   font-size: 12px !important;
 }
 
+/* Developer Price Review, Agree Checkboxes & Inline Editing */
+.price-review-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: var(--surface-alt, #f8fafc);
+  border: 1.5px solid var(--border, #cbd5e1);
+}
+
+.price-review-left,
+.price-review-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.price-review-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--ink);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.review-rl-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink-muted, #475569);
+  cursor: pointer;
+  user-select: none;
+}
+
+.recalc-status-banner {
+  padding: 9px 13px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: #ecfdf5;
+  border: 1px solid #10b981;
+  color: #047857;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.agree-col {
+  width: 66px;
+  text-align: center !important;
+  white-space: nowrap;
+}
+
+.agree-hdr-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 11px;
+}
+
+.agree-checkbox {
+  width: 16px;
+  height: 16px;
+  accent-color: #059669;
+  cursor: pointer;
+}
+
+.inline-edit-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.inline-edit-input {
+  width: 88px;
+  padding: 4px 6px;
+  border: 1.5px solid var(--border, #cbd5e1);
+  border-radius: 6px;
+  background: var(--surface, #ffffff);
+  color: var(--ink, #0f172a);
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  text-align: right;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.inline-edit-input.inline-qty-input {
+  width: 72px;
+}
+
+.inline-edit-input:focus {
+  outline: none;
+  border-color: var(--accent, #2563eb);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.18);
+}
+
+.inline-edit-unit {
+  font-size: 11px;
+  color: var(--ink-muted, #64748b);
+  white-space: nowrap;
+}
+
+tr.row-agreed {
+  background: rgba(16, 185, 129, 0.06);
+}
+
+tr.row-agreed .inline-edit-input {
+  border-color: rgba(16, 185, 129, 0.4);
+}
+
+tr.row-edited {
+  background: rgba(245, 158, 11, 0.1) !important;
+}
+
+tr.row-edited .inline-edit-input {
+  border-color: #d97706 !important;
+  font-weight: 700;
+}
+
+.preview-edited-tag {
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  color: #b45309;
+  margin-top: 2px;
+}
+
+.source-badge.source-override {
+  background: #ede9fe;
+  color: #6d28d9;
+  border: 1px solid #c4b5fd;
+}
+
 @media print {
   * {
     -webkit-print-color-adjust: exact !important;
