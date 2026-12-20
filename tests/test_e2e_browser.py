@@ -338,6 +338,11 @@ def test_e2e_browser_full_workflow(live_stack: Tuple[str, str, MockAIHTTPServer]
             assert "LEAN 4 FORMAL ACCURACY CERTIFICATE" in sheet_text.upper()
             assert "VALIDATEESTIMATE_SOUND" in sheet_text.upper()
             assert "SHA-256" in sheet_text.upper()
+            assert "CERTIFIED GRAND TOTAL" in sheet_text.upper()
+            assert "TOTAL ITEMIZED MATERIALS" in sheet_text.upper()
+            assert "TOTAL ITEMIZED TRADE LABOR" in sheet_text.upper()
+            assert "FINAL CERTIFIED COST SUMMARY" in sheet_text.upper()
+            assert "TOTAL ALL-IN PROJECT ESTIMATE" in sheet_text.upper()
             page.get_by_test_id("report-modal-close-btn").click()
             report_modal.wait_for(state="hidden", timeout=5_000)
 

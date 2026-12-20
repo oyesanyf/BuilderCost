@@ -150,7 +150,7 @@ function Wait-EndpointReady {
 Write-Host '[BuilderCost] Step 1/5: Checking Python virtual environment...' -ForegroundColor Cyan
 $pythonReady = $false
 if (Test-Path $PythonExe) {
-    & $PythonExe -c "import fastapi, uvicorn, httpx, PIL, pypdfium2, pydantic, pydantic_settings, ddgs, playwright" 2>$null
+    & $PythonExe -c "import fastapi, uvicorn, httpx, PIL, pypdfium2, pydantic, pydantic_settings, ddgs, openpyxl, playwright" 2>$null
     if ($LASTEXITCODE -eq 0) {
         $pythonReady = $true
     }

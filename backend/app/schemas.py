@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -506,6 +506,17 @@ class ReportVerifyRequest(BaseModel):
     building_summary: BuildingSummary
     location: LocationResponse
     tiers: EstimateTiers
+
+
+class ExcelReportRequest(BaseModel):
+    estimate_id: str
+    active_tier: str = "medium"
+    building_summary: BuildingSummary
+    location: LocationResponse
+    tiers: EstimateTiers
+    diagram: Optional[dict[str, Any]] = None
+    benchmark_comparison: Optional[dict[str, Any]] = None
+    rl_learning: Optional[dict[str, Any]] = None
 
 
 class RLPolicyArmStatus(BaseModel):

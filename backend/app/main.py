@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, File, Form, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 from app.ai_providers import AIProviderError, extract_diagram_components
 from app.benchmarks import (
@@ -24,6 +24,7 @@ from app.diagram_loader import (
     load_diagram_bytes,
 )
 from app.estimator import TIER_METADATA, build_tiered_estimates
+from app.excel_report import build_certified_excel_workbook
 from app.geocoder import geocode_location, list_supported_currencies
 from app.lean_bridge import is_lean_validator_ready, validate_with_lean
 from app.ollama_provisioner import check_ollama_reachable, detect_host_hardware, inspect_ollama, provision_ollama
@@ -44,6 +45,7 @@ from app.schemas import (
     DiagramInspectResponse,
     EstimateResponse,
     EstimateTiers,
+    ExcelReportRequest,
     GeocodeRequest,
     HealthResponse,
     LeanEstimateInput,
@@ -273,6 +275,56 @@ async def verify_report_endpoint(
     )
     status_code = 200 if cert.verified else 422
     return JSONResponse(status_code=status_code, content=cert.model_dump())
+
+
+@app.post("/api/report/excel")
+async def export_excel_report_endpoint(
+    body: ExcelReportRequest,
+    cfg: Settings = Depends(get_settings),
+):
+    cert = await verify_report_with_lean(
+        estimate_id=body.estimate_id,
+        building_summary=body.building_summary,
+        location=body.location,
+        tiers=body.tiers,
+        settings=cfg,
+    )
+    if not cert.verified:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": "LEAN4_REPORT_VERIFICATION_FAILED",
+                "message": "Refusing to issue a certified Excel report because Lean 4 verification failed.",
+                "certificate": cert.model_dump(),
+            },
+        )
+    tier_key = (body.active_tier or "medium").lower()
+    if tier_key not in ("low", "medium", "high"):
+        tier_key = "medium"
+    xlsx_bytes = await run_in_io_pool(
+        build_certified_excel_workbook,
+        estimate_id=body.estimate_id,
+        active_tier=tier_key,
+        building_summary=body.building_summary.model_dump(),
+        location=body.location.model_dump(),
+        tiers=body.tiers.model_dump(),
+        cert=cert,
+        diagram=body.diagram,
+        benchmark_comparison=body.benchmark_comparison,
+        rl_learning=body.rl_learning,
+    )
+    safe_id = "".join(ch for ch in (body.estimate_id or "estimate")[:12] if ch.isalnum() or ch in ("-", "_")) or "estimate"
+    filename = f"BuilderCost_Certified_{tier_key}_{safe_id}.xlsx"
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Lean4-Verified": "true",
+            "X-Lean4-Certificate-Id": cert.certificate_id,
+            "X-Report-SHA256": cert.report_sha256,
+        },
+    )
 
 
 @app.post("/api/estimate", response_model=EstimateResponse)

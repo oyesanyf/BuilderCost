@@ -105,12 +105,22 @@ Executes the full AI + multi-retailer pricing + regional benchmark + room coding
 
 ---
 
-## 4. Certified Printable Report (`POST /api/report/verify`)
+## 4. Certified Printable Report (`POST /api/report/verify`) & Multi-Sheet Excel Export (`POST /api/report/excel`)
 
+### `POST /api/report/verify`
 Re-validates a complete estimate report payload through the compiled Lean 4 validator and issues a tamper-evident **SHA-256 certificate**:
 
 - Returns `verified: true`, `certificate_sha256`, `verified_at_utc`, `lean_version`, `theorem_name`, and per-invariant check details if the payload is mathematically sound.
-- Returns `verified: false` with exact Lean 4 mismatch diagnostics if any line item, subtotal, or grand total has been altered.
+- Returns `verified: false` (HTTP `422`) with exact Lean 4 mismatch diagnostics if any line item, subtotal, or grand total has been altered.
+
+### `POST /api/report/excel`
+Re-verifies the estimate payload through Lean 4 (failing closed with HTTP `422` if tampered) and returns a **6-sheet Microsoft Excel workbook (`.xlsx`)** (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`) with live Excel formulas (`=SUM(...)` and cross-sheet totals), currency number formats, landscape print setup, embedded room-coded floor plan image, and CWE-1236 formula-injection sanitization:
+1. `Executive Summary` — Lean 4 certificate, Low/Medium/High comparison, and live cross-sheet Grand Total reconciliation
+2. `5-Phase & Benchmark` — Current-year regional benchmark and 5-phase cost rollup with `=SUM` totals
+3. `Materials & Permits` — Fully itemized materials, systems, permits, and debris with `=SUM` subtotal
+4. `Trade Labor` — Fully itemized burdened trade labor with `=SUM` hours, average rate, and labor subtotal
+5. `Room Code Schedule` — Architectural `RM-101`..`RM-2xx` room table with `=SUM` area + embedded floor plan image
+6. `Lean 4 & Audit Trail` — Exact integer-cent proofs, SHA-256 digest, and Continuous RL telemetry
 
 ---
 
