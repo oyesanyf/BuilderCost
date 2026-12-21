@@ -59,7 +59,7 @@ SERVICE_COMPONENT_GUID = "F2E4D6C8-1A3B-4C5D-8E7F-9A0B1C2D3E4F"
 SERVICE_FILE_ID = "Fil_BuilderCostServiceExe"
 LEAN_BIN = REPO_ROOT / "lean_validator" / ".lake" / "build" / "bin" / "buildercost_validator.exe"
 
-DEFAULT_VERSION = "1.2.1"
+DEFAULT_VERSION = "1.2.2"
 WIX_UI_EXTENSION = "WixToolset.UI.wixext/5.0.2"
 DEFAULT_SIGN_SUBJECT = "CN=BuilderCost Studio (oyesanyf), O=BuilderCost Studio, C=US"
 DEFAULT_SIGN_FRIENDLY_NAME = "BuilderCost Studio Code Signing"

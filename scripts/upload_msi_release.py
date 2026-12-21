@@ -98,7 +98,7 @@ def sha256_file(path: Path) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Upload BuilderCost Studio MSI installer to GitHub Releases.")
-    parser.add_argument("--version", default="1.2.1", help="Package version (default: 1.2.1)")
+    parser.add_argument("--version", default="1.2.2", help="Package version (default: 1.2.2)")
     parser.add_argument("--tag", default="", help="GitHub release tag (default: v<version>)")
     parser.add_argument("--msi-dir", default="dist/msi", help="Directory containing built MSI & .sha256")
     args = parser.parse_args()
@@ -130,7 +130,8 @@ def main() -> int:
         "(`BuilderCostStudio` / display name `BuilderCost Studio`, Automatic startup) that automatically launches the Web UI "
         "in your default browser on interactive installation and connects instantly from the Desktop / Start Menu shortcuts.\n\n"
         "Includes SQLite WAL persistence (`C:\\ProgramData\\BuilderCostStudio\\data`), 13 free & paid pricing/search APIs "
-        "(strictly blank by default), Developer Price Review, 6-sheet Excel report with live formulas, global current-year "
+        "(strictly blank by default), Developer Price Review, 9-sheet Excel report with dedicated itemized `LOW Estimate`, "
+        "`MEDIUM Estimate`, and `HIGH Estimate` tabs (live penny-for-penny formulas & all calculation inputs), global current-year "
         "benchmarks, architectural room coding (`RM-101`..), poor-image auto-enhancement, Continuous RL, dynamic port "
         "assignment, and Page Theme Settings.\n\n"
         "## Windows Service Details\n"
