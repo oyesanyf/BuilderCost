@@ -855,6 +855,7 @@ namespace BuilderCostStudio.ServiceHost
             psi.EnvironmentVariables["PATH"] = mergedPath;
             psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
             psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+            psi.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"] = "1";
             psi.EnvironmentVariables["BUILDERCOST_DATA_DIR"] = _dataDir;
             psi.EnvironmentVariables["BUILDERCOST_VENV_DIR"] = _venvDir;
             psi.EnvironmentVariables["BUILDERCOST_LOG_DIR"] = _logDir;

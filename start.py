@@ -784,6 +784,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     child_env["BACKEND_URL"] = backend_url
     child_env["CORS_ORIGINS"] = cors_origins
     child_env["OLLAMA_BASE_URL"] = args.ollama_url
+    if args.service:
+        child_env["PYTHONDONTWRITEBYTECODE"] = "1"
     if args.strict_ports:
         child_env["STRICT_PORT"] = "1"
 
