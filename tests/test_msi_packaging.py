@@ -74,7 +74,7 @@ def test_product_wxs_registers_windows_service_browser_launch_and_remember_prope
     assert svc_ctrl.attrib["Remove"] == "uninstall"
     assert svc_ctrl.attrib["Wait"] == "yes"
 
-    # Interactive post-install browser launch CustomAction (runs after InstallFinalize, skipped in /qn)
+    # Interactive post-install browser launch CustomAction (UISequence for Full UI, ExecuteSequence for Basic UI, skipped in /qn)
     ca = root.find(f".//{WIX_NS}CustomAction[@Id='LaunchBrowserAfterInstall']")
     assert ca is not None
     assert ca.attrib["FileRef"] == "Fil_BuilderCostServiceExe"
@@ -82,10 +82,28 @@ def test_product_wxs_registers_windows_service_browser_launch_and_remember_prope
     assert ca.attrib["Execute"] == "immediate"
     assert ca.attrib["Return"] == "asyncNoWait"
 
-    custom_seq = root.find(f".//{WIX_NS}InstallExecuteSequence/{WIX_NS}Custom[@Action='LaunchBrowserAfterInstall']")
-    assert custom_seq is not None
-    assert custom_seq.attrib["After"] == "InstallFinalize"
-    assert "UILevel >= 3" in (custom_seq.attrib.get("Condition") or "")
+    ui_seq = root.find(f".//{WIX_NS}InstallUISequence/{WIX_NS}Custom[@Action='LaunchBrowserAfterInstall']")
+    assert ui_seq is not None
+    assert ui_seq.attrib["After"] == "ExecuteAction"
+    assert "UILevel >= 4" in (ui_seq.attrib.get("Condition") or "")
+
+    legacy_seq = root.find(f".//{WIX_NS}InstallUISequence/{WIX_NS}Custom[@Action='UninstallLegacyPerUserMsi']")
+    assert legacy_seq is not None
+    assert legacy_seq.attrib["Before"] == "ExecuteAction"
+    assert legacy_seq.attrib.get("Condition") == "NOT Installed"
+
+    exec_seq = root.find(f".//{WIX_NS}InstallExecuteSequence/{WIX_NS}Custom[@Action='LaunchBrowserAfterInstall']")
+    assert exec_seq is not None
+    assert exec_seq.attrib["After"] == "InstallFinalize"
+    assert "UILevel = 3" in (exec_seq.attrib.get("Condition") or "")
+
+    # Automatic UAC elevation wizard (WixUI_Minimal + MSIUSEREALADMINDETECTION=1, no Privileged LaunchCondition blocking UAC)
+    props = {el.attrib["Id"]: el.attrib.get("Value", "") for el in root.findall(f".//{WIX_NS}Property")}
+    assert props.get("MSIUSEREALADMINDETECTION") == "1"
+    wix_ui = root.find(".//{http://wixtoolset.org/schemas/v4/wxs/ui}WixUI")
+    assert wix_ui is not None
+    assert wix_ui.attrib.get("Id") in ("WixUI_Minimal", "WixUI_InstallDir")
+    assert root.findall(f".//{WIX_NS}Launch") == []
 
     # ARPINSTALLLOCATION + WiX Remember Property Pattern (HKLM) for custom INSTALLFOLDER repair/uninstall/upgrade
     set_props = {el.attrib["Id"]: el for el in root.findall(f".//{WIX_NS}SetProperty")}
@@ -489,6 +507,8 @@ def test_service_host_source_and_programdata_config_resolution(monkeypatch: pyte
     assert "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE" in src
     assert "OpenBrowserWhenReady" in src
     assert "IsSafeLoopbackHttpUrl" in src
+    assert "UninstallLegacyPerUserInstallations" in src
+    assert "--uninstall-legacy-per-user" in src
 
     # Verify BUILDERCOST_DATA_DIR override routes both SQLite DBs cleanly to ProgramData
     from app.config import Settings

@@ -1,4 +1,5 @@
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package
     Name="BuilderCost Studio"
     Manufacturer="BuilderCost Studio (oyesanyf)"
@@ -25,7 +26,11 @@
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/oyesanyf/BuilderCost" />
     <Property Id="ARPHELPLINK" Value="https://github.com/oyesanyf/BuilderCost/blob/main/README.md" />
     <Property Id="ARPCOMMENTS" Value="AI &amp; Lean 4 formally verified building construction cost estimator with BuilderCostStudio Windows Service, SQLite persistence, 13 free &amp; paid APIs, Developer Price Review, 6-sheet Excel report, room coding, and Continuous RL." />
+    <Property Id="MSIUSEREALADMINDETECTION" Value="1" />
     <Property Id="LAUNCH_BROWSER_ON_INSTALL" Value="1" Secure="yes" />
+    <WixVariable Id="WixUILicenseRtf" Value="installer\BuilderCostLicense.rtf" />
+
+    <ui:WixUI Id="WixUI_Minimal" />
 
     <Property Id="REMEMBERED_INSTALLFOLDER" Secure="yes">
       <RegistrySearch
@@ -64,6 +69,16 @@
       <ComponentGroupRef Id="ApplicationShortcuts" />
     </Feature>
 
+    <Binary Id="LegacyCleanupExe" SourceFile="!(bindpath.StageDir)\BuilderCostService.exe" />
+
+    <CustomAction
+      Id="UninstallLegacyPerUserMsi"
+      BinaryRef="LegacyCleanupExe"
+      ExeCommand="--uninstall-legacy-per-user"
+      Execute="immediate"
+      Impersonate="yes"
+      Return="ignore" />
+
     <CustomAction
       Id="LaunchBrowserAfterInstall"
       FileRef="Fil_BuilderCostServiceExe"
@@ -72,11 +87,22 @@
       Impersonate="yes"
       Return="asyncNoWait" />
 
+    <InstallUISequence>
+      <Custom
+        Action="UninstallLegacyPerUserMsi"
+        Before="ExecuteAction"
+        Condition="NOT Installed" />
+      <Custom
+        Action="LaunchBrowserAfterInstall"
+        After="ExecuteAction"
+        Condition="NOT Installed AND LAUNCH_BROWSER_ON_INSTALL = &quot;1&quot; AND UILevel &gt;= 4" />
+    </InstallUISequence>
+
     <InstallExecuteSequence>
       <Custom
         Action="LaunchBrowserAfterInstall"
         After="InstallFinalize"
-        Condition="NOT Installed AND LAUNCH_BROWSER_ON_INSTALL = &quot;1&quot; AND UILevel &gt;= 3" />
+        Condition="NOT Installed AND LAUNCH_BROWSER_ON_INSTALL = &quot;1&quot; AND UILevel = 3" />
     </InstallExecuteSequence>
   </Package>
 

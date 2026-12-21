@@ -59,7 +59,8 @@ SERVICE_COMPONENT_GUID = "F2E4D6C8-1A3B-4C5D-8E7F-9A0B1C2D3E4F"
 SERVICE_FILE_ID = "Fil_BuilderCostServiceExe"
 LEAN_BIN = REPO_ROOT / "lean_validator" / ".lake" / "build" / "bin" / "buildercost_validator.exe"
 
-DEFAULT_VERSION = "1.2.0"
+DEFAULT_VERSION = "1.2.1"
+WIX_UI_EXTENSION = "WixToolset.UI.wixext/5.0.2"
 DEFAULT_SIGN_SUBJECT = "CN=BuilderCost Studio (oyesanyf), O=BuilderCost Studio, C=US"
 DEFAULT_SIGN_FRIENDLY_NAME = "BuilderCost Studio Code Signing"
 DEFAULT_DESCRIPTION = "BuilderCost Studio - AI & Lean 4 Construction Cost Estimator"
@@ -225,6 +226,18 @@ def resolve_wix_exe() -> Path:
     raise RuntimeError(
         "WiX Toolset v5 ('wix.exe') not found. Install via: dotnet tool install --global wix --version 5.0.2"
     )
+
+
+def ensure_wix_ui_extension(wix_exe: Path) -> None:
+    """Ensure WixToolset.UI.wixext/5.0.2 is installed so WixUI_Minimal renders the UAC shield wizard."""
+    res = subprocess.run([str(wix_exe), "extension", "list", "-g"], capture_output=True, text=True, timeout=60)
+    if res.returncode == 0 and "WixToolset.UI.wixext" in (res.stdout or ""):
+        return
+    print(f"[MSI] Installing WiX UI extension ({WIX_UI_EXTENSION})...", flush=True)
+    add = subprocess.run([str(wix_exe), "extension", "add", "-g", WIX_UI_EXTENSION], capture_output=True, text=True, timeout=120)
+    if add.returncode != 0:
+        detail = (add.stderr or add.stdout or "").strip()
+        raise RuntimeError(f"Failed installing {WIX_UI_EXTENSION} (exit {add.returncode}): {detail}")
 
 
 def resolve_csc_exe() -> Path:
@@ -1188,7 +1201,7 @@ Write-Output $count
 
 
 def verify_msi_service_tables(msi_path: Path) -> dict[str, object]:
-    """Verify ServiceInstall, ServiceControl, and post-install browser launch rows in the MSI DB."""
+    """Verify ServiceInstall, ServiceControl, automatic UAC elevation flags/shield, and browser launch rows."""
     ps_script = r"""
 $ErrorActionPreference = 'Stop'
 $wi = New-Object -ComObject WindowsInstaller.Installer
@@ -1199,6 +1212,36 @@ function Get-MsiString($rec, [int]$idx) {
     if ($null -eq $v) { return '' }
     return [string]$v
 }
+
+$si = $db.GetType().InvokeMember('SummaryInformation', 'GetProperty', $null, $db, @(0))
+$wordCount = [int]$si.GetType().InvokeMember('Property', 'GetProperty', $null, $si, @(15))
+
+$props = @{}
+$vp = $db.OpenView("SELECT Property, Value FROM Property WHERE Property='ALLUSERS' OR Property='MSIUSEREALADMINDETECTION' OR Property='LAUNCH_BROWSER_ON_INSTALL'")
+$vp.Execute()
+while ($null -ne ($r = $vp.Fetch())) {
+    $props[(Get-MsiString $r 1)] = (Get-MsiString $r 2)
+}
+$vp.Close()
+
+$launchConds = @()
+$vlc = $db.OpenView("SELECT Condition FROM LaunchCondition")
+$vlc.Execute()
+while ($null -ne ($r = $vlc.Fetch())) {
+    $launchConds += (Get-MsiString $r 1)
+}
+$vlc.Close()
+
+$shieldControls = @()
+$vctrl = $db.OpenView("SELECT Dialog_, Control, Attributes FROM Control WHERE Control='Install'")
+$vctrl.Execute()
+while ($null -ne ($r = $vctrl.Fetch())) {
+    $attrs = [int](Get-MsiString $r 3)
+    if (($attrs -band 8388608) -ne 0) {
+        $shieldControls += ((Get-MsiString $r 1) + '.' + (Get-MsiString $r 2))
+    }
+}
+$vctrl.Close()
 
 $svcInstall = @()
 $v1 = $db.OpenView("SELECT Name, DisplayName, ServiceType, StartType, Component_ FROM ServiceInstall")
@@ -1226,11 +1269,11 @@ while ($null -ne ($r = $v2.Fetch())) {
 }
 $v2.Close()
 
-$browserAction = @()
+$browserExec = @()
 $v3 = $db.OpenView("SELECT Action, Condition, Sequence FROM InstallExecuteSequence WHERE Action='LaunchBrowserAfterInstall'")
 $v3.Execute()
 while ($null -ne ($r = $v3.Fetch())) {
-    $browserAction += [PSCustomObject]@{
+    $browserExec += [PSCustomObject]@{
         action = (Get-MsiString $r 1)
         condition = (Get-MsiString $r 2)
         sequence = (Get-MsiString $r 3)
@@ -1238,21 +1281,36 @@ while ($null -ne ($r = $v3.Fetch())) {
 }
 $v3.Close()
 
-[System.Runtime.InteropServices.Marshal]::ReleaseComObject($v1) | Out-Null
-[System.Runtime.InteropServices.Marshal]::ReleaseComObject($v2) | Out-Null
-[System.Runtime.InteropServices.Marshal]::ReleaseComObject($v3) | Out-Null
-[System.Runtime.InteropServices.Marshal]::ReleaseComObject($db) | Out-Null
-[System.Runtime.InteropServices.Marshal]::ReleaseComObject($wi) | Out-Null
+$browserUi = @()
+$v4 = $db.OpenView("SELECT Action, Condition, Sequence FROM InstallUISequence WHERE Action='LaunchBrowserAfterInstall'")
+$v4.Execute()
+while ($null -ne ($r = $v4.Fetch())) {
+    $browserUi += [PSCustomObject]@{
+        action = (Get-MsiString $r 1)
+        condition = (Get-MsiString $r 2)
+        sequence = (Get-MsiString $r 3)
+    }
+}
+$v4.Close()
+
+foreach ($obj in @($vp, $vlc, $vctrl, $v1, $v2, $v3, $v4, $si, $db, $wi)) {
+    [System.Runtime.InteropServices.Marshal]::ReleaseComObject($obj) | Out-Null
+}
 
 @{
+    word_count = $wordCount
+    properties = $props
+    launch_conditions = $launchConds
+    uac_shield_controls = $shieldControls
     service_install = $svcInstall
     service_control = $svcControl
-    browser_action = $browserAction
+    browser_exec_action = $browserExec
+    browser_ui_action = $browserUi
 } | ConvertTo-Json -Depth 4 -Compress
 """
     res = _run_powershell(ps_script, extra_env={"BUILDERCOST_MSI_PATH": str(msi_path)})
     if res.returncode != 0:
-        raise RuntimeError(f"Failed inspecting MSI service tables: {res.stderr.strip() or res.stdout.strip()}")
+        raise RuntimeError(f"Failed inspecting MSI service/UAC tables: {res.stderr.strip() or res.stdout.strip()}")
     data = json.loads(res.stdout.strip().splitlines()[-1])
 
     def _norm_objs(val: object) -> list[dict[str, object]]:
@@ -1264,9 +1322,42 @@ $v3.Close()
             return [item for item in val if isinstance(item, dict)]
         return []
 
+    def _norm_strs(val: object) -> list[str]:
+        if not val:
+            return []
+        if isinstance(val, str):
+            return [val]
+        if isinstance(val, list):
+            return [str(x) for x in val]
+        return []
+
+    word_count = int(data.get("word_count", 0))
+    if (word_count & 8) != 0:
+        raise RuntimeError(
+            f"MSI SummaryInformation WordCount={word_count} has bit 0x08 (NoElevatedPrivileges) set; UAC auto-elevation disabled!"
+        )
+
+    props = data.get("properties") or {}
+    if str(props.get("ALLUSERS")) != "1":
+        raise RuntimeError(f"MSI missing ALLUSERS=1 property for per-machine UAC elevation: {props}")
+    if str(props.get("MSIUSEREALADMINDETECTION")) != "1":
+        raise RuntimeError(f"MSI missing MSIUSEREALADMINDETECTION=1 property: {props}")
+
+    launch_conds = _norm_strs(data.get("launch_conditions"))
+    for cond in launch_conds:
+        if re.search(r"\b(Privileged|AdminUser)\b", cond, re.IGNORECASE):
+            raise RuntimeError(
+                f"MSI LaunchCondition '{cond}' blocks standard users BEFORE Windows UAC elevation prompt can appear!"
+            )
+
+    shield_controls = _norm_strs(data.get("uac_shield_controls"))
+    if not shield_controls:
+        raise RuntimeError("MSI WixUI is missing an Install button with UAC ElevationShield (0x00800000) enabled.")
+
     install_rows = _norm_objs(data.get("service_install"))
     control_rows = _norm_objs(data.get("service_control"))
-    browser_rows = _norm_objs(data.get("browser_action"))
+    browser_exec_rows = _norm_objs(data.get("browser_exec_action"))
+    browser_ui_rows = _norm_objs(data.get("browser_ui_action"))
 
     matching_install = [
         r
@@ -1284,8 +1375,10 @@ $v3.Close()
     if not matching_control:
         raise RuntimeError(f"MSI ServiceControl table missing '{WINDOWS_SERVICE_NAME}': {control_rows}")
 
-    if not browser_rows or browser_rows[0].get("action") != "LaunchBrowserAfterInstall":
-        raise RuntimeError(f"MSI InstallExecuteSequence missing LaunchBrowserAfterInstall action: {browser_rows}")
+    if not browser_ui_rows or browser_ui_rows[0].get("action") != "LaunchBrowserAfterInstall":
+        raise RuntimeError(f"MSI InstallUISequence missing LaunchBrowserAfterInstall action: {browser_ui_rows}")
+    if not browser_exec_rows or browser_exec_rows[0].get("action") != "LaunchBrowserAfterInstall":
+        raise RuntimeError(f"MSI InstallExecuteSequence missing LaunchBrowserAfterInstall action: {browser_exec_rows}")
 
     return {
         "service_name": WINDOWS_SERVICE_NAME,
@@ -1294,8 +1387,12 @@ $v3.Close()
         "start_type": int(str(matching_install[0]["start_type"])),
         "startup_type": "auto",
         "service_control_event": int(str(matching_control[0]["event"])),
+        "uac_auto_elevation": True,
+        "summary_word_count": word_count,
+        "uac_shield_controls": shield_controls,
         "auto_open_browser_on_install": True,
-        "browser_launch_condition": str(browser_rows[0].get("condition", "")),
+        "browser_ui_condition": str(browser_ui_rows[0].get("condition", "")),
+        "browser_exec_condition": str(browser_exec_rows[0].get("condition", "")),
     }
 
 
@@ -1352,6 +1449,7 @@ def build_msi(
     wix_exe = resolve_wix_exe()
     ver_out = subprocess.run([str(wix_exe), "--version"], capture_output=True, text=True, check=True)
     print(f"[MSI] Using WiX Toolset: {wix_exe} ({ver_out.stdout.strip()})", flush=True)
+    ensure_wix_ui_extension(wix_exe)
 
     lean_bin = ensure_prerequisites(
         skip_lean_build=skip_lean_build,
@@ -1462,6 +1560,8 @@ def build_msi(
             "build",
             "-arch",
             "x64",
+            "-ext",
+            "WixToolset.UI.wixext",
             "-d",
             f"ProductVersion={version}",
             "-b",
@@ -1483,11 +1583,12 @@ def build_msi(
         msi_file_count = verify_msi_file_table_count(msi_path, len(file_entries))
         print(f"[MSI] Verified MSI File table count == {msi_file_count} (exact 1:1 match).", flush=True)
 
-        # Verify MSI Windows Service registration + post-install browser auto-open rows
+        # Verify MSI Windows Service registration + automatic UAC elevation + post-install browser launch rows
         service_table_info = verify_msi_service_tables(msi_path)
         print(
-            f"[MSI] Verified Windows Service MSI tables: ServiceName={service_table_info['service_name']}, "
-            f"DisplayName='{service_table_info['display_name']}', AutoOpenBrowser=True.",
+            f"[MSI] Verified Windows Service & UAC MSI tables: ServiceName={service_table_info['service_name']}, "
+            f"UACAutoElevate={service_table_info['uac_auto_elevation']}, "
+            f"ShieldControls={service_table_info['uac_shield_controls']}, AutoOpenBrowser=True.",
             flush=True,
         )
 
