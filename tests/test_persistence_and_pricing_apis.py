@@ -561,8 +561,7 @@ def test_wired_free_apis_google_cse_census_geoapify_opencage_exchangerate(
             allow_live_network=True,
         )
     )
-    assert "api.geoapify.com" in geo_urls
-    assert "v6.exchangerate-api.com" in geo_urls
+    assert {"api.geoapify.com", "v6.exchangerate-api.com"}.issubset(set(geo_urls))
     assert loc.geocode_source == "geoapify"
     assert loc.fx_source == "exchangerate_api_live"
     assert loc.fx_rate_from_usd == pytest.approx(0.79)
@@ -625,7 +624,6 @@ def test_wired_free_apis_google_cse_census_geoapify_opencage_exchangerate(
             enable_ai_price_synthesis=False,
         )
     )
-    assert "www.googleapis.com" in search_hosts
-    assert "api.census.gov" in search_hosts
+    assert {"www.googleapis.com", "api.census.gov"}.issubset(set(search_hosts))
     assert mats[0].pricing_source == "live_web"
     assert "Home Depot" in mats[0].source_name
