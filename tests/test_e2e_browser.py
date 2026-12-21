@@ -346,6 +346,33 @@ def test_e2e_browser_full_workflow(live_stack: Tuple[str, str, MockAIHTTPServer]
             page.get_by_test_id("report-modal-close-btn").click()
             report_modal.wait_for(state="hidden", timeout=5_000)
 
+            # 3c-ii. Verify Developer Price Review: Check All Agreed, uncheck 1 item, edit price, Regenerate with Lean 4
+            orig_grand_text = page.locator("#kpi-grand-total-usd").inner_text()
+            page.get_by_test_id("check-all-agreed-btn").click()
+            agree_summary = page.get_by_test_id("review-agreement-summary").inner_text()
+            assert "AGREED:" in agree_summary.upper()
+            first_mat_agree = page.get_by_test_id("mat-agree-mat-1")
+            assert first_mat_agree.is_checked()
+            first_mat_agree.uncheck()
+            assert not first_mat_agree.is_checked()
+
+            first_mat_price = page.get_by_test_id("mat-price-mat-1")
+            cur_p = float(first_mat_price.input_value())
+            first_mat_price.fill(f"{cur_p + 50.0:.2f}")
+            assert page.get_by_test_id("pending-edits-badge").is_visible()
+
+            with page.expect_response(
+                lambda r: r.url.endswith("/api/estimate/recalculate") and r.request.method == "POST",
+                timeout=30_000,
+            ) as recalc_resp_info:
+                page.get_by_test_id("regenerate-estimate-btn").click()
+            assert recalc_resp_info.value.status == 200
+            page.get_by_test_id("recalc-status-banner").wait_for(state="visible", timeout=10_000)
+            assert "Lean 4 re-verified" in page.get_by_test_id("recalc-status-banner").inner_text()
+            new_grand_text = page.locator("#kpi-grand-total-usd").inner_text()
+            assert new_grand_text != orig_grand_text
+            assert "Developer Edited" in page.get_by_test_id("materials-table").inner_text()
+
             # 3d. Verify Room-Coded Plan Schedule, Regional Benchmark, Continuous RL Feedback, Session Reload & Clear button
             assert page.get_by_test_id("room-schedule-card").is_visible()
             assert "RM-101" in page.get_by_test_id("room-schedule-table").inner_text()

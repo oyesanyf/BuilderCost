@@ -204,8 +204,20 @@
   const materialsSearchInput = document.getElementById('materials-search-input');
   const materialFilterPills = document.querySelectorAll('.filter-pill[data-mat-filter]');
   const materialsTbody = document.getElementById('materials-tbody');
+  const materialsCheckAll = document.getElementById('materials-check-all');
   const laborCountTag = document.getElementById('labor-count-tag');
   const laborTbody = document.getElementById('labor-tbody');
+  const laborCheckAll = document.getElementById('labor-check-all');
+  const laborCheckAllBtn = document.getElementById('labor-check-all-btn');
+  const reviewAgreementSummary = document.getElementById('review-agreement-summary');
+  const pendingEditsBadge = document.getElementById('pending-edits-badge');
+  const checkAllAgreedBtn = document.getElementById('check-all-agreed-btn');
+  const uncheckAllAgreedBtn = document.getElementById('uncheck-all-agreed-btn');
+  const resetPriceEditsBtn = document.getElementById('reset-price-edits-btn');
+  const recalcTeachRlCheckbox = document.getElementById('recalc-teach-rl-checkbox');
+  const regenerateEstimateBtn = document.getElementById('regenerate-estimate-btn');
+  const regenerateEstimateLaborBtn = document.getElementById('regenerate-estimate-labor-btn');
+  const recalcStatusBanner = document.getElementById('recalc-status-banner');
 
   const leanExitTag = document.getElementById('lean-exit-tag');
   const leanVersion = document.getElementById('lean-version');
@@ -253,6 +265,10 @@
   let activeMaterialFilter = 'all';
   let showingRoomCodesOverlay = true;
   let sessionHistory = [];
+  const agreedMaterials = new Set();
+  const agreedLabor = new Set();
+  const pendingMaterialEdits = new Map(); // id -> { quantity, adjusted_unit_display }
+  const pendingLaborEdits = new Map();    // id -> { hours, adjusted_rate_display }
 
   const SESSION_STORAGE_KEY = 'buildercost_studio_session_v2';
   const HISTORY_STORAGE_KEY = 'buildercost_studio_history_v2';
@@ -279,6 +295,8 @@
     if (!data) return null;
     try {
       const copy = JSON.parse(JSON.stringify(data));
+      // Never persist verification stamps in browser storage; live /api/report/verify regenerates them
+      delete copy.report_certificate;
       // Keep the room-coded preview when small enough; strip duplicate raw copy if huge to stay inside localStorage quota
       if (copy.diagram) {
         const rawLen = (copy.diagram.preview_data_url || '').length;
@@ -480,6 +498,11 @@
     activeTierKey = 'medium';
     activeMaterialFilter = 'all';
     showingRoomCodesOverlay = true;
+    agreedMaterials.clear();
+    agreedLabor.clear();
+    pendingMaterialEdits.clear();
+    pendingLaborEdits.clear();
+    if (recalcStatusBanner) recalcStatusBanner.hidden = true;
     try {
       localStorage.removeItem(SESSION_STORAGE_KEY);
     } catch {
@@ -1073,7 +1096,10 @@
 
     const badge = document.createElement('span');
     const src = item.pricing_source || 'regional_baseline_fallback';
-    if (src === 'live_api') {
+    if (src === 'developer_override') {
+      badge.className = 'source-badge source-override';
+      badge.textContent = 'Developer Edited';
+    } else if (src === 'live_api') {
       badge.className = 'source-badge source-live-api';
       badge.textContent = 'Live API';
     } else if (src === 'live_web') {
@@ -1362,13 +1388,68 @@
     costAnalyticsCard.hidden = false;
   }
 
+  function getDisplayFxRate() {
+    const fx = Number(lastEstimateData?.location?.fx_rate_from_usd || 1);
+    return Number.isFinite(fx) && fx > 0 ? fx : 1;
+  }
+
+  function formatDisplayValueRaw(usdVal) {
+    const n = Number(usdVal || 0) * getDisplayFxRate();
+    return Number.isFinite(n) ? n.toFixed(2) : '0.00';
+  }
+
+  function updatePriceReviewBar() {
+    const activeTier = getActiveTierPayload(lastEstimateData);
+    const mats = Array.isArray(activeTier?.materials) ? activeTier.materials : [];
+    const labs = Array.isArray(activeTier?.labor) ? activeTier.labor : [];
+
+    const matAgreedCount = mats.filter((m) => agreedMaterials.has(m.id)).length;
+    const labAgreedCount = labs.filter((l) => agreedLabor.has(l.id)).length;
+    const editCount = pendingMaterialEdits.size + pendingLaborEdits.size;
+
+    if (reviewAgreementSummary) {
+      reviewAgreementSummary.textContent = `Agreed: ${matAgreedCount}/${mats.length} Materials · ${labAgreedCount}/${labs.length} Trades`;
+    }
+    if (pendingEditsBadge) {
+      pendingEditsBadge.hidden = editCount === 0;
+      pendingEditsBadge.textContent = `${editCount} ${editCount === 1 ? 'edit' : 'edits'} pending`;
+    }
+    if (resetPriceEditsBtn) {
+      resetPriceEditsBtn.hidden = editCount === 0;
+    }
+    if (materialsCheckAll) {
+      materialsCheckAll.checked = mats.length > 0 && matAgreedCount === mats.length;
+      materialsCheckAll.indeterminate = matAgreedCount > 0 && matAgreedCount < mats.length;
+    }
+    if (laborCheckAll) {
+      laborCheckAll.checked = labs.length > 0 && labAgreedCount === labs.length;
+      laborCheckAll.indeterminate = labAgreedCount > 0 && labAgreedCount < labs.length;
+    }
+    const regenLabel = editCount > 0
+      ? `Regenerate Estimate (${editCount} ${editCount === 1 ? 'edit' : 'edits'})`
+      : 'Regenerate Estimate (Lean 4)';
+    if (regenerateEstimateBtn && !regenerateEstimateBtn.disabled) {
+      regenerateEstimateBtn.textContent = regenLabel;
+    }
+    if (regenerateEstimateLaborBtn && !regenerateEstimateLaborBtn.disabled) {
+      regenerateEstimateLaborBtn.textContent = regenLabel;
+    }
+  }
+
   function renderMaterialsTable(materials) {
     materialsTbody.textContent = '';
+    const loc = lastEstimateData?.location || {};
+    const fx = getDisplayFxRate();
     const query = (materialsSearchInput?.value || '').trim().toLowerCase();
+
     const filtered = materials.filter((item) => {
       const src = item.pricing_source || 'regional_baseline_fallback';
+      const isAgreed = agreedMaterials.has(item.id);
+      const isEdited = pendingMaterialEdits.has(item.id) || src === 'developer_override';
       if (activeMaterialFilter === 'live' && src !== 'live_api' && src !== 'live_web') return false;
       if (activeMaterialFilter === 'fallback' && (src === 'live_api' || src === 'live_web')) return false;
+      if (activeMaterialFilter === 'unagreed' && isAgreed) return false;
+      if (activeMaterialFilter === 'edited' && !isEdited) return false;
       if (query) {
         const hay = `${item.name || ''} ${item.specification || ''} ${item.category || ''}`.toLowerCase();
         if (!hay.includes(query)) return false;
@@ -1383,17 +1464,48 @@
     if (filtered.length === 0) {
       const tr = document.createElement('tr');
       const td = document.createElement('td');
-      td.colSpan = 7;
+      td.colSpan = 8;
       td.className = 'muted';
       td.textContent = 'No material line items match the active filter.';
       tr.appendChild(td);
       materialsTbody.appendChild(tr);
+      updatePriceReviewBar();
       return;
     }
 
     for (const item of filtered) {
       const tr = document.createElement('tr');
+      const pending = pendingMaterialEdits.get(item.id);
+      const isAgreed = agreedMaterials.has(item.id);
+      const origQty = Number(item.quantity || 0);
+      const origAdjDisplay = Number(item.adjusted_unit_cost_usd || 0) * fx;
+      const curQty = pending?.quantity ?? origQty;
+      const curAdjDisplay = pending?.adjusted_unit_display ?? origAdjDisplay;
 
+      if (pending) tr.classList.add('row-edited');
+      else if (isAgreed) tr.classList.add('row-agreed');
+
+      // Col 1: Agree checkbox
+      const agreeTd = document.createElement('td');
+      agreeTd.className = 'agree-col';
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.className = 'agree-checkbox';
+      chk.checked = isAgreed;
+      chk.setAttribute('aria-label', `Agree with price for ${item.name || item.id}`);
+      chk.dataset.testid = `mat-agree-${item.id}`;
+      chk.addEventListener('change', () => {
+        if (chk.checked) {
+          agreedMaterials.add(item.id);
+        } else {
+          agreedMaterials.delete(item.id);
+        }
+        tr.classList.toggle('row-agreed', chk.checked && !pendingMaterialEdits.has(item.id));
+        updatePriceReviewBar();
+      });
+      agreeTd.appendChild(chk);
+
+      // Col 2: Name & spec
       const nameTd = document.createElement('td');
       const titleDiv = document.createElement('div');
       titleDiv.className = 'item-title';
@@ -1406,6 +1518,7 @@
         nameTd.appendChild(specDiv);
       }
 
+      // Col 3: Category pill
       const catTd = document.createElement('td');
       const catStyle = getCategoryStyle(item.category);
       const catPill = document.createElement('span');
@@ -1421,19 +1534,45 @@
       catPill.append(catDot, catTxt);
       catTd.appendChild(catPill);
 
+      // Col 4: Editable Quantity + unit
       const qtyTd = document.createElement('td');
       qtyTd.className = 'num mono';
-      qtyTd.textContent = `${formatNumber(item.quantity, 2)} ${item.unit || ''}`.trim();
+      const qtyWrap = document.createElement('div');
+      qtyWrap.className = 'inline-edit-wrap';
+      const qtyInput = document.createElement('input');
+      qtyInput.type = 'number';
+      qtyInput.step = 'any';
+      qtyInput.min = '0.01';
+      qtyInput.className = 'inline-edit-input inline-qty-input';
+      qtyInput.value = Number.isFinite(curQty) ? String(Number(curQty.toFixed(2))) : '1';
+      qtyInput.setAttribute('aria-label', `Quantity for ${item.name || item.id}`);
+      qtyInput.dataset.testid = `mat-qty-${item.id}`;
+      const unitSpan = document.createElement('span');
+      unitSpan.className = 'inline-edit-unit';
+      unitSpan.textContent = item.unit || '';
+      qtyWrap.append(qtyInput, unitSpan);
+      qtyTd.appendChild(qtyWrap);
 
-      const loc = lastEstimateData?.location || {};
-
+      // Col 5: Base Unit
       const baseTd = document.createElement('td');
       baseTd.className = 'num mono';
       baseTd.textContent = formatDisplayMoney(item.base_unit_cost_usd, loc);
 
+      // Col 6: Editable Adjusted Unit Price
       const adjTd = document.createElement('td');
       adjTd.className = 'num mono';
-      adjTd.textContent = formatDisplayMoney(item.adjusted_unit_cost_usd, loc);
+      const priceWrap = document.createElement('div');
+      priceWrap.className = 'inline-edit-wrap';
+      const priceInput = document.createElement('input');
+      priceInput.type = 'number';
+      priceInput.step = '0.01';
+      priceInput.min = '0.01';
+      priceInput.className = 'inline-edit-input inline-price-input';
+      priceInput.value = Number.isFinite(curAdjDisplay) ? curAdjDisplay.toFixed(2) : '0.00';
+      priceInput.setAttribute('aria-label', `Adjusted unit price for ${item.name || item.id}`);
+      priceInput.dataset.testid = `mat-price-${item.id}`;
+      priceWrap.appendChild(priceInput);
+      adjTd.appendChild(priceWrap);
       if (
         Number(item.low_unit_cost_cents || 0) > 0 &&
         Number(item.high_unit_cost_cents || 0) > Number(item.low_unit_cost_cents || 0)
@@ -1444,14 +1583,292 @@
         adjTd.appendChild(rangeDiv);
       }
 
+      // Col 7: Line Total (live preview on edit)
       const totalTd = document.createElement('td');
       totalTd.className = 'num mono total-cell';
-      totalTd.textContent = formatDisplayMoney(item.adjusted_total_usd, loc);
+      const updateMatRowPreview = () => {
+        const qVal = Number.parseFloat(qtyInput.value);
+        const pVal = Number.parseFloat(priceInput.value);
+        const validQ = Number.isFinite(qVal) && qVal > 0 ? qVal : origQty;
+        const validP = Number.isFinite(pVal) && pVal > 0 ? pVal : origAdjDisplay;
+        const qtyChanged = Math.abs(validQ - origQty) > 0.001;
+        const priceChanged = Math.abs(validP - origAdjDisplay) > 0.009;
+        const isMod = qtyChanged || priceChanged;
 
+        if (isMod) {
+          pendingMaterialEdits.set(item.id, { quantity: validQ, adjusted_unit_display: validP });
+          agreedMaterials.delete(item.id);
+          chk.checked = false;
+          tr.classList.add('row-edited');
+          tr.classList.remove('row-agreed');
+          const previewUsd = (validQ * validP) / fx;
+          totalTd.textContent = formatDisplayMoney(previewUsd, loc);
+          const edTag = document.createElement('span');
+          edTag.className = 'preview-edited-tag';
+          edTag.textContent = 'Edited';
+          totalTd.appendChild(edTag);
+        } else {
+          pendingMaterialEdits.delete(item.id);
+          tr.classList.remove('row-edited');
+          tr.classList.toggle('row-agreed', chk.checked);
+          totalTd.textContent = formatDisplayMoney(item.adjusted_total_usd, loc);
+        }
+        updatePriceReviewBar();
+      };
+
+      if (pending) {
+        const previewUsd = (curQty * curAdjDisplay) / fx;
+        totalTd.textContent = formatDisplayMoney(previewUsd, loc);
+        const edTag = document.createElement('span');
+        edTag.className = 'preview-edited-tag';
+        edTag.textContent = 'Edited';
+        totalTd.appendChild(edTag);
+      } else {
+        totalTd.textContent = formatDisplayMoney(item.adjusted_total_usd, loc);
+      }
+
+      qtyInput.addEventListener('input', updateMatRowPreview);
+      priceInput.addEventListener('input', updateMatRowPreview);
+
+      // Col 8: Pricing Source
       const srcTd = createPricingSourceCell(item);
 
-      tr.append(nameTd, catTd, qtyTd, baseTd, adjTd, totalTd, srcTd);
+      tr.append(agreeTd, nameTd, catTd, qtyTd, baseTd, adjTd, totalTd, srcTd);
       materialsTbody.appendChild(tr);
+    }
+    updatePriceReviewBar();
+  }
+
+  function renderLaborTable(labor) {
+    laborTbody.textContent = '';
+    const loc = lastEstimateData?.location || {};
+    const fx = getDisplayFxRate();
+    laborCountTag.textContent = `${labor.length} trades`;
+
+    for (const item of labor) {
+      const tr = document.createElement('tr');
+      const pending = pendingLaborEdits.get(item.id);
+      const isAgreed = agreedLabor.has(item.id);
+      const origHours = Number(item.hours || 0);
+      const origRateDisplay = Number(item.adjusted_hourly_rate_usd || 0) * fx;
+      const curHours = pending?.hours ?? origHours;
+      const curRateDisplay = pending?.adjusted_rate_display ?? origRateDisplay;
+
+      if (pending) tr.classList.add('row-edited');
+      else if (isAgreed) tr.classList.add('row-agreed');
+
+      // Col 1: Agree checkbox
+      const agreeTd = document.createElement('td');
+      agreeTd.className = 'agree-col';
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.className = 'agree-checkbox';
+      chk.checked = isAgreed;
+      chk.setAttribute('aria-label', `Agree with labor rate for ${item.trade || item.id}`);
+      chk.dataset.testid = `lab-agree-${item.id}`;
+      chk.addEventListener('change', () => {
+        if (chk.checked) agreedLabor.add(item.id);
+        else agreedLabor.delete(item.id);
+        tr.classList.toggle('row-agreed', chk.checked && !pendingLaborEdits.has(item.id));
+        updatePriceReviewBar();
+      });
+      agreeTd.appendChild(chk);
+
+      // Col 2: Trade
+      const tradeTd = document.createElement('td');
+      tradeTd.className = 'item-title';
+      tradeTd.textContent = item.trade || '--';
+
+      // Col 3: Editable Hours
+      const hoursTd = document.createElement('td');
+      hoursTd.className = 'num mono';
+      const hrsWrap = document.createElement('div');
+      hrsWrap.className = 'inline-edit-wrap';
+      const hrsInput = document.createElement('input');
+      hrsInput.type = 'number';
+      hrsInput.step = '0.5';
+      hrsInput.min = '0.5';
+      hrsInput.className = 'inline-edit-input inline-qty-input';
+      hrsInput.value = Number.isFinite(curHours) ? curHours.toFixed(1) : '1.0';
+      hrsInput.setAttribute('aria-label', `Hours for ${item.trade || item.id}`);
+      hrsInput.dataset.testid = `lab-hours-${item.id}`;
+      const hrsUnit = document.createElement('span');
+      hrsUnit.className = 'inline-edit-unit';
+      hrsUnit.textContent = 'hrs';
+      hrsWrap.append(hrsInput, hrsUnit);
+      hoursTd.appendChild(hrsWrap);
+
+      // Col 4: Base Rate
+      const baseRateTd = document.createElement('td');
+      baseRateTd.className = 'num mono';
+      baseRateTd.textContent = `${formatDisplayMoney(item.base_hourly_rate_usd, loc)}/hr`;
+
+      // Col 5: Editable Adjusted Hourly Rate
+      const adjRateTd = document.createElement('td');
+      adjRateTd.className = 'num mono';
+      const rateWrap = document.createElement('div');
+      rateWrap.className = 'inline-edit-wrap';
+      const rateInput = document.createElement('input');
+      rateInput.type = 'number';
+      rateInput.step = '0.50';
+      rateInput.min = '0.50';
+      rateInput.className = 'inline-edit-input inline-price-input';
+      rateInput.value = Number.isFinite(curRateDisplay) ? curRateDisplay.toFixed(2) : '0.00';
+      rateInput.setAttribute('aria-label', `Adjusted hourly rate for ${item.trade || item.id}`);
+      rateInput.dataset.testid = `lab-rate-${item.id}`;
+      const rateUnit = document.createElement('span');
+      rateUnit.className = 'inline-edit-unit';
+      rateUnit.textContent = '/hr';
+      rateWrap.append(rateInput, rateUnit);
+      adjRateTd.appendChild(rateWrap);
+
+      // Col 6: Line Total (live preview)
+      const totalTd = document.createElement('td');
+      totalTd.className = 'num mono total-cell';
+      const updateLabRowPreview = () => {
+        const hVal = Number.parseFloat(hrsInput.value);
+        const rVal = Number.parseFloat(rateInput.value);
+        const validH = Number.isFinite(hVal) && hVal > 0 ? hVal : origHours;
+        const validR = Number.isFinite(rVal) && rVal > 0 ? rVal : origRateDisplay;
+        const hrsChanged = Math.abs(validH - origHours) > 0.01;
+        const rateChanged = Math.abs(validR - origRateDisplay) > 0.009;
+        const isMod = hrsChanged || rateChanged;
+
+        if (isMod) {
+          pendingLaborEdits.set(item.id, { hours: validH, adjusted_rate_display: validR });
+          agreedLabor.delete(item.id);
+          chk.checked = false;
+          tr.classList.add('row-edited');
+          tr.classList.remove('row-agreed');
+          const previewUsd = (validH * validR) / fx;
+          totalTd.textContent = formatDisplayMoney(previewUsd, loc);
+          const edTag = document.createElement('span');
+          edTag.className = 'preview-edited-tag';
+          edTag.textContent = 'Edited';
+          totalTd.appendChild(edTag);
+        } else {
+          pendingLaborEdits.delete(item.id);
+          tr.classList.remove('row-edited');
+          tr.classList.toggle('row-agreed', chk.checked);
+          totalTd.textContent = formatDisplayMoney(item.adjusted_total_usd, loc);
+        }
+        updatePriceReviewBar();
+      };
+
+      if (pending) {
+        const previewUsd = (curHours * curRateDisplay) / fx;
+        totalTd.textContent = formatDisplayMoney(previewUsd, loc);
+        const edTag = document.createElement('span');
+        edTag.className = 'preview-edited-tag';
+        edTag.textContent = 'Edited';
+        totalTd.appendChild(edTag);
+      } else {
+        totalTd.textContent = formatDisplayMoney(item.adjusted_total_usd, loc);
+      }
+
+      hrsInput.addEventListener('input', updateLabRowPreview);
+      rateInput.addEventListener('input', updateLabRowPreview);
+
+      // Col 7: Source
+      const srcTd = createPricingSourceCell(item);
+
+      tr.append(agreeTd, tradeTd, hoursTd, baseRateTd, adjRateTd, totalTd, srcTd);
+      laborTbody.appendChild(tr);
+    }
+    updatePriceReviewBar();
+  }
+
+  async function regenerateEstimateWithEdits() {
+    if (!lastEstimateData || !lastEstimateData.tiers) return;
+    const fx = getDisplayFxRate();
+    const matEditsPayload = [];
+    for (const [id, ed] of pendingMaterialEdits.entries()) {
+      matEditsPayload.push({
+        id,
+        quantity: ed.quantity,
+        adjusted_unit_cost_usd: Number((ed.adjusted_unit_display / fx).toFixed(2)),
+        agreed: agreedMaterials.has(id),
+      });
+    }
+    const labEditsPayload = [];
+    for (const [id, ed] of pendingLaborEdits.entries()) {
+      labEditsPayload.push({
+        id,
+        hours: ed.hours,
+        adjusted_hourly_rate_usd: Number((ed.adjusted_rate_display / fx).toFixed(2)),
+        agreed: agreedLabor.has(id),
+      });
+    }
+
+    const btns = [regenerateEstimateBtn, regenerateEstimateLaborBtn].filter(Boolean);
+    btns.forEach((b) => {
+      b.disabled = true;
+      b.textContent = 'Re-Verifying in Lean 4...';
+    });
+    if (recalcStatusBanner) recalcStatusBanner.hidden = true;
+    clearFormError();
+
+    try {
+      const res = await fetch('/api/estimate/recalculate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          estimate_id: lastEstimateData.estimate_id,
+          active_tier: activeTierKey,
+          building_summary: lastEstimateData.building_summary,
+          location: lastEstimateData.location,
+          tiers: lastEstimateData.tiers,
+          material_edits: matEditsPayload,
+          labor_edits: labEditsPayload,
+          teach_rl: recalcTeachRlCheckbox ? Boolean(recalcTeachRlCheckbox.checked) : true,
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.message || payload.detail || `Recalculation failed (HTTP ${res.status})`);
+      }
+
+      // Mark edited rows as agreed now that they are Lean 4 verified & applied
+      for (const id of pendingMaterialEdits.keys()) agreedMaterials.add(id);
+      for (const id of pendingLaborEdits.keys()) agreedLabor.add(id);
+      pendingMaterialEdits.clear();
+      pendingLaborEdits.clear();
+
+      // Update live estimate state in-place
+      lastEstimateData = {
+        ...lastEstimateData,
+        tiers: payload.tiers,
+        materials: payload.materials,
+        labor: payload.labor,
+        totals: payload.totals,
+        lean_validation: payload.lean_validation,
+        report_certificate: payload.report_certificate,
+        benchmark_comparison: payload.benchmark_comparison || lastEstimateData.benchmark_comparison,
+      };
+
+      renderTierComparisonBar(lastEstimateData);
+      renderActiveTierView(lastEstimateData);
+      renderBenchmarkPanel(lastEstimateData);
+      if (leanCertId) leanCertId.textContent = payload.report_certificate?.certificate_id || '--';
+      if (leanCertHash && payload.report_certificate?.report_sha256) {
+        leanCertHash.textContent = `${payload.report_certificate.report_sha256.slice(0, 16)}…`;
+      }
+      if (payload.rl_updates_applied > 0) {
+        refreshRLStatus();
+      }
+      persistSessionState();
+
+      if (recalcStatusBanner) {
+        const newGrand = formatDisplayMoney(payload.totals?.grand_total_usd || 0, lastEstimateData.location || {});
+        const rlMsg = payload.rl_updates_applied > 0 ? ` · Continuous RL calibrated (${payload.rl_updates_applied} price updates)` : '';
+        recalcStatusBanner.textContent = `✓ Estimate regenerated & Lean 4 re-verified! ${payload.overrides_applied} override(s) applied · New ${activeTierKey.toUpperCase()} Grand Total: ${newGrand}${rlMsg}.`;
+        recalcStatusBanner.hidden = false;
+      }
+    } catch (err) {
+      showFormError(`Estimate regeneration failed: ${err.message}`);
+    } finally {
+      btns.forEach((b) => { b.disabled = false; });
+      updatePriceReviewBar();
     }
   }
 
@@ -1703,7 +2120,7 @@
       a.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
-      showError(`Excel report export failed: ${err.message}`);
+      showFormError(`Excel report export failed: ${err.message}`);
     } finally {
       btns.forEach((btn, idx) => {
         btn.disabled = false;
@@ -1794,37 +2211,7 @@
     renderMaterialsTable(Array.isArray(activeTier.materials) ? activeTier.materials : []);
 
     // Labor Table
-    laborTbody.textContent = '';
-    const labor = Array.isArray(activeTier.labor) ? activeTier.labor : [];
-    laborCountTag.textContent = `${labor.length} trades`;
-    for (const item of labor) {
-      const tr = document.createElement('tr');
-
-      const tradeTd = document.createElement('td');
-      tradeTd.className = 'item-title';
-      tradeTd.textContent = item.trade || '--';
-
-      const hoursTd = document.createElement('td');
-      hoursTd.className = 'num mono';
-      hoursTd.textContent = `${formatNumber(item.hours, 1)} hrs`;
-
-      const baseRateTd = document.createElement('td');
-      baseRateTd.className = 'num mono';
-      baseRateTd.textContent = `${formatDisplayMoney(item.base_hourly_rate_usd, loc)}/hr`;
-
-      const adjRateTd = document.createElement('td');
-      adjRateTd.className = 'num mono';
-      adjRateTd.textContent = `${formatDisplayMoney(item.adjusted_hourly_rate_usd, loc)}/hr`;
-
-      const totalTd = document.createElement('td');
-      totalTd.className = 'num mono total-cell';
-      totalTd.textContent = formatDisplayMoney(item.adjusted_total_usd, loc);
-
-      const srcTd = createPricingSourceCell(item);
-
-      tr.append(tradeTd, hoursTd, baseRateTd, adjRateTd, totalTd, srcTd);
-      laborTbody.appendChild(tr);
-    }
+    renderLaborTable(Array.isArray(activeTier.labor) ? activeTier.labor : []);
 
     renderLeanPanel(activeTier.lean_validation || data.lean_validation);
   }
@@ -1834,6 +2221,11 @@
     if (!opts.fromSessionRestore) {
       activeTierKey = 'medium';
     }
+    agreedMaterials.clear();
+    agreedLabor.clear();
+    pendingMaterialEdits.clear();
+    pendingLaborEdits.clear();
+    if (recalcStatusBanner) recalcStatusBanner.hidden = true;
     activeMaterialFilter = 'all';
     if (materialsSearchInput) materialsSearchInput.value = '';
     materialFilterPills.forEach((p) => p.classList.toggle('active', p.dataset.matFilter === 'all'));
@@ -2522,7 +2914,7 @@
     if (!lastEstimateData || !certifiedReportModal || !certifiedReportSheet) return;
     if (previewReportBtn) previewReportBtn.disabled = true;
     if (printReportBtn) printReportBtn.disabled = true;
-    let cert = lastEstimateData.report_certificate || null;
+    let proofStamp = lastEstimateData.report_certificate || null;
 
     try {
       if (lastEstimateData.tiers) {
@@ -2536,35 +2928,35 @@
             tiers: lastEstimateData.tiers,
           }),
         });
-        const verifiedCert = await res.json().catch(() => null);
-        if (verifiedCert && typeof verifiedCert === 'object') {
-          cert = verifiedCert;
-          lastEstimateData.report_certificate = cert;
-          if (leanCertId) leanCertId.textContent = cert.certificate_id || '--';
-          if (leanCertHash && cert.report_sha256) {
-            leanCertHash.textContent = `${cert.report_sha256.slice(0, 16)}…`;
+        const verifiedProof = await res.json().catch(() => null);
+        if (verifiedProof && typeof verifiedProof === 'object') {
+          proofStamp = verifiedProof;
+          lastEstimateData.report_certificate = proofStamp;
+          if (leanCertId) leanCertId.textContent = proofStamp.certificate_id || '--';
+          if (leanCertHash && proofStamp.report_sha256) {
+            leanCertHash.textContent = `${proofStamp.report_sha256.slice(0, 16)}…`;
           }
         }
       }
     } catch {
-      // Fall back to the estimate's embedded Lean 4 certificate if network hiccups
+      // Fall back to the estimate's embedded Lean 4 proof if network hiccups
     } finally {
       if (previewReportBtn) previewReportBtn.disabled = false;
       if (printReportBtn) printReportBtn.disabled = false;
     }
 
     if (reportVerifyPill) {
-      const ok = Boolean(cert?.verified);
+      const ok = Boolean(proofStamp?.verified);
       reportVerifyPill.textContent = ok
-        ? `Lean 4 Verified (${cert.certificate_id})`
+        ? `Lean 4 Verified (${proofStamp.certificate_id})`
         : 'Lean 4 Verification Failed';
       reportVerifyPill.className = `status-pill ${ok ? 'status-ok' : 'status-err'}`;
     }
 
-    certifiedReportSheet.innerHTML = buildPrintableReportHtml(lastEstimateData, cert);
+    certifiedReportSheet.innerHTML = buildPrintableReportHtml(lastEstimateData, proofStamp);
     certifiedReportModal.hidden = false;
 
-    if (autoPrint && cert?.verified) {
+    if (autoPrint && proofStamp?.verified) {
       setTimeout(() => window.print(), 120);
     }
   }
@@ -2866,6 +3258,9 @@
       const nextTier = btn.dataset.tier;
       if (!nextTier || !lastEstimateData) return;
       activeTierKey = nextTier;
+      pendingMaterialEdits.clear();
+      pendingLaborEdits.clear();
+      if (recalcStatusBanner) recalcStatusBanner.hidden = true;
       tierButtons.forEach((b) => {
         const isAct = b.dataset.tier === activeTierKey;
         b.classList.toggle('tier-active', isAct);
@@ -2884,6 +3279,71 @@
   }
   if (reportModalExcelBtn) {
     reportModalExcelBtn.addEventListener('click', exportEstimateExcel);
+  }
+
+  // Developer Price Review: Check All / Uncheck All / Reset / Regenerate handlers
+  if (materialsCheckAll) {
+    materialsCheckAll.addEventListener('change', () => {
+      const mats = getActiveTierPayload(lastEstimateData)?.materials || [];
+      if (materialsCheckAll.checked) {
+        mats.forEach((m) => agreedMaterials.add(m.id));
+      } else {
+        mats.forEach((m) => agreedMaterials.delete(m.id));
+      }
+      renderMaterialsTable(mats);
+    });
+  }
+  if (laborCheckAll) {
+    laborCheckAll.addEventListener('change', () => {
+      const labs = getActiveTierPayload(lastEstimateData)?.labor || [];
+      if (laborCheckAll.checked) {
+        labs.forEach((l) => agreedLabor.add(l.id));
+      } else {
+        labs.forEach((l) => agreedLabor.delete(l.id));
+      }
+      renderLaborTable(labs);
+    });
+  }
+  if (laborCheckAllBtn) {
+    laborCheckAllBtn.addEventListener('click', () => {
+      const labs = getActiveTierPayload(lastEstimateData)?.labor || [];
+      labs.forEach((l) => agreedLabor.add(l.id));
+      renderLaborTable(labs);
+    });
+  }
+  if (checkAllAgreedBtn) {
+    checkAllAgreedBtn.addEventListener('click', () => {
+      const tier = getActiveTierPayload(lastEstimateData);
+      (tier?.materials || []).forEach((m) => agreedMaterials.add(m.id));
+      (tier?.labor || []).forEach((l) => agreedLabor.add(l.id));
+      renderMaterialsTable(tier?.materials || []);
+      renderLaborTable(tier?.labor || []);
+    });
+  }
+  if (uncheckAllAgreedBtn) {
+    uncheckAllAgreedBtn.addEventListener('click', () => {
+      agreedMaterials.clear();
+      agreedLabor.clear();
+      const tier = getActiveTierPayload(lastEstimateData);
+      renderMaterialsTable(tier?.materials || []);
+      renderLaborTable(tier?.labor || []);
+    });
+  }
+  if (resetPriceEditsBtn) {
+    resetPriceEditsBtn.addEventListener('click', () => {
+      pendingMaterialEdits.clear();
+      pendingLaborEdits.clear();
+      if (recalcStatusBanner) recalcStatusBanner.hidden = true;
+      const tier = getActiveTierPayload(lastEstimateData);
+      renderMaterialsTable(tier?.materials || []);
+      renderLaborTable(tier?.labor || []);
+    });
+  }
+  if (regenerateEstimateBtn) {
+    regenerateEstimateBtn.addEventListener('click', regenerateEstimateWithEdits);
+  }
+  if (regenerateEstimateLaborBtn) {
+    regenerateEstimateLaborBtn.addEventListener('click', regenerateEstimateWithEdits);
   }
 
   if (previewReportBtn) {

@@ -916,18 +916,47 @@
                   <button type="button" class="filter-pill active" data-mat-filter="all">All</button>
                   <button type="button" class="filter-pill" data-mat-filter="live">Live</button>
                   <button type="button" class="filter-pill" data-mat-filter="fallback">Fallback</button>
+                  <button type="button" class="filter-pill" data-mat-filter="unagreed">Not Agreed</button>
+                  <button type="button" class="filter-pill" data-mat-filter="edited">Edited</button>
                 </div>
               </div>
             </div>
+
+            <!-- Developer Price Review, Approval Checkboxes & Regenerate Estimate Bar -->
+            <div id="price-review-bar" class="price-review-bar" data-testid="price-review-bar">
+              <div class="price-review-left">
+                <span class="price-review-title">Developer Price Review</span>
+                <span id="review-agreement-summary" class="tag tag-blue mono" data-testid="review-agreement-summary">Agreed: 0/0</span>
+                <span id="pending-edits-badge" class="tag tag-amber mono" data-testid="pending-edits-badge" hidden>0 edits pending</span>
+              </div>
+              <div class="price-review-actions">
+                <button id="check-all-agreed-btn" type="button" class="btn btn-ghost btn-sm" data-testid="check-all-agreed-btn">Check All Agreed</button>
+                <button id="uncheck-all-agreed-btn" type="button" class="btn btn-ghost btn-sm" data-testid="uncheck-all-agreed-btn">Uncheck All</button>
+                <button id="reset-price-edits-btn" type="button" class="btn btn-ghost btn-sm" data-testid="reset-price-edits-btn" hidden>Reset Edits</button>
+                <label class="review-rl-toggle" title="Feed your edited prices into the Continuous RL pricing engine">
+                  <input id="recalc-teach-rl-checkbox" type="checkbox" checked />
+                  <span>Teach RL</span>
+                </label>
+                <button id="regenerate-estimate-btn" type="button" class="btn btn-primary btn-sm" data-testid="regenerate-estimate-btn">Regenerate Estimate (Lean 4)</button>
+              </div>
+            </div>
+            <div id="recalc-status-banner" class="recalc-status-banner" data-testid="recalc-status-banner" hidden></div>
+
             <div class="table-scroll">
               <table class="data-table" data-testid="materials-table">
                 <thead>
                   <tr>
+                    <th class="agree-col">
+                      <label class="agree-hdr-label" title="Check or uncheck all material items">
+                        <input id="materials-check-all" type="checkbox" data-testid="materials-check-all" />
+                        <span>Agree</span>
+                      </label>
+                    </th>
                     <th>Component</th>
                     <th>Category</th>
                     <th class="num">Qty / Unit</th>
                     <th class="num">Base Unit</th>
-                    <th class="num">Adjusted Unit</th>
+                    <th class="num">Adjusted Unit (Editable)</th>
                     <th class="num">Line Total</th>
                     <th>Pricing Source</th>
                   </tr>
@@ -939,20 +968,30 @@
 
           <!-- Itemized Labor Table -->
           <div id="labor-card" class="card card-accent-amber" hidden>
-            <div class="card-header">
+            <div class="card-header table-header-wrap">
               <div class="card-title-group">
                 <h3>Itemized Labor Cost Breakdown</h3>
                 <span id="labor-count-tag" class="tag tag-amber mono">0 trades</span>
+              </div>
+              <div class="action-toolbar">
+                <button id="labor-check-all-btn" type="button" class="btn btn-ghost btn-sm" data-testid="labor-check-all-btn">Check All Trades</button>
+                <button id="regenerate-estimate-labor-btn" type="button" class="btn btn-primary btn-sm" data-testid="regenerate-estimate-labor-btn">Regenerate Estimate (Lean 4)</button>
               </div>
             </div>
             <div class="table-scroll">
               <table class="data-table" data-testid="labor-table">
                 <thead>
                   <tr>
+                    <th class="agree-col">
+                      <label class="agree-hdr-label" title="Check or uncheck all labor trades">
+                        <input id="labor-check-all" type="checkbox" data-testid="labor-check-all" />
+                        <span>Agree</span>
+                      </label>
+                    </th>
                     <th>Trade</th>
-                    <th class="num">Hours</th>
+                    <th class="num">Hours (Editable)</th>
                     <th class="num">Base Rate</th>
-                    <th class="num">Adjusted Rate</th>
+                    <th class="num">Adjusted Rate (Editable)</th>
                     <th class="num">Line Total</th>
                     <th>Pricing Source</th>
                   </tr>

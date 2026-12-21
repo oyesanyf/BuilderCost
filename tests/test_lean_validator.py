@@ -306,3 +306,99 @@ def test_api_report_excel_multipage_workbook_formulas_and_tamper_rejection(
         assert bad_xls.json().get("error") == "LEAN4_REPORT_VERIFICATION_FAILED"
 
 
+def test_api_estimate_recalculate_with_developer_price_edits_passes_lean4_and_teaches_rl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from conftest import FIXTURES_DIR, MockAIHTTPServer, make_backend_client
+
+    png_path = FIXTURES_DIR / "sample_house_2story.png"
+    with MockAIHTTPServer() as mock:
+        client = make_backend_client(monkeypatch, ollama_url=mock.base_url)
+        with png_path.open("rb") as f:
+            est_resp = client.post(
+                "/api/estimate",
+                files={"diagram": ("sample_house_2story.png", f, "image/png")},
+                data={
+                    "location": "Lanham, MD, USA",
+                    "allow_live_pricing": "false",
+                    "auto_pull_ollama": "false",
+                },
+            )
+        assert est_resp.status_code == 200, est_resp.text
+        est = est_resp.json()
+        orig_grand_cents = est["tiers"]["medium"]["totals"]["grand_total_cents"]
+        orig_sha = est["report_certificate"]["report_sha256"]
+
+        first_mat = est["tiers"]["medium"]["materials"][0]
+        first_lab = est["tiers"]["medium"]["labor"][0]
+
+        # Developer disagrees with first material price & first labor rate and edits both higher
+        new_mat_unit_usd = round(float(first_mat["adjusted_unit_cost_usd"]) + 25.00, 2)
+        new_mat_qty = round(float(first_mat["quantity"]) + 5.0, 2)
+        new_lab_rate_usd = round(float(first_lab["adjusted_hourly_rate_usd"]) + 15.00, 2)
+        new_lab_hours = round(float(first_lab["hours"]) + 10.0, 1)
+
+        recalc_resp = client.post(
+            "/api/estimate/recalculate",
+            json={
+                "estimate_id": est["estimate_id"],
+                "active_tier": "medium",
+                "building_summary": est["building_summary"],
+                "location": est["location"],
+                "tiers": est["tiers"],
+                "material_edits": [
+                    {
+                        "id": first_mat["id"],
+                        "quantity": new_mat_qty,
+                        "adjusted_unit_cost_usd": new_mat_unit_usd,
+                        "agreed": False,
+                    }
+                ],
+                "labor_edits": [
+                    {
+                        "id": first_lab["id"],
+                        "hours": new_lab_hours,
+                        "adjusted_hourly_rate_usd": new_lab_rate_usd,
+                        "agreed": False,
+                    }
+                ],
+                "teach_rl": True,
+            },
+        )
+        assert recalc_resp.status_code == 200, recalc_resp.text
+        rec = recalc_resp.json()
+
+        assert rec["overrides_applied"] == 2
+        assert rec["rl_updates_applied"] >= 1
+        assert rec["lean_validation"]["valid"] is True
+        assert rec["report_certificate"]["verified"] is True
+        assert rec["report_certificate"]["all_tiers_verified"] is True
+        assert rec["report_certificate"]["tier_ordering_verified"] is True
+        assert rec["report_certificate"]["report_sha256"] != orig_sha
+
+        # Edited material & labor carry developer_override provenance & updated values
+        updated_mat = next(m for m in rec["materials"] if m["id"] == first_mat["id"])
+        assert updated_mat["pricing_source"] == "developer_override"
+        assert updated_mat["source_name"] == "Developer Edited Price"
+        assert abs(updated_mat["quantity"] - new_mat_qty) < 0.01
+        assert abs(updated_mat["adjusted_unit_cost_usd"] - new_mat_unit_usd) <= 0.02
+
+        updated_lab = next(l for l in rec["labor"] if l["id"] == first_lab["id"])
+        assert updated_lab["pricing_source"] == "developer_override"
+        assert updated_lab["source_name"] == "Developer Edited Rate"
+        assert abs(updated_lab["hours"] - new_lab_hours) < 0.11
+        assert abs(updated_lab["adjusted_hourly_rate_usd"] - new_lab_rate_usd) <= 0.02
+
+        # Grand total increased and Low <= Medium <= High formal tier ordering holds
+        assert rec["totals"]["grand_total_cents"] > orig_grand_cents
+        assert rec["tiers"]["low"]["totals"]["grand_total_cents"] <= rec["tiers"]["medium"]["totals"]["grand_total_cents"]
+        assert rec["tiers"]["medium"]["totals"]["grand_total_cents"] <= rec["tiers"]["high"]["totals"]["grand_total_cents"]
+
+        # 5-Phase Rollup MUST form an exact mutually-exclusive 100.0% partition of Grand Total across all 3 tiers
+        phases = rec["benchmark_comparison"]["five_phase_breakdown"]
+        assert abs(sum(p["low_usd"] for p in phases) - rec["tiers"]["low"]["totals"]["grand_total_usd"]) < 0.05
+        assert abs(sum(p["medium_usd"] for p in phases) - rec["tiers"]["medium"]["totals"]["grand_total_usd"]) < 0.05
+        assert abs(sum(p["high_usd"] for p in phases) - rec["tiers"]["high"]["totals"]["grand_total_usd"]) < 0.05
+
+
+

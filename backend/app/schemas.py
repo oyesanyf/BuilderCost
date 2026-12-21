@@ -412,7 +412,7 @@ class MaterialLineItem(BaseModel):
     high_total_usd: float = 0.0
     high_total_cents: int = 0
     retailer_quotes: list[RetailerQuote] = Field(default_factory=list)
-    pricing_source: Literal["live_api", "live_web", "regional_baseline_fallback"]
+    pricing_source: Literal["live_api", "live_web", "regional_baseline_fallback", "developer_override"]
     source_name: str
     source_url: Optional[str] = None
     fallback_reason: Optional[str] = None
@@ -429,7 +429,7 @@ class LaborLineItem(BaseModel):
     adjusted_hourly_rate_cents: int
     adjusted_total_usd: float
     adjusted_total_cents: int
-    pricing_source: Literal["live_api", "live_web", "regional_baseline_fallback"]
+    pricing_source: Literal["live_api", "live_web", "regional_baseline_fallback", "developer_override"]
     source_name: str
     source_url: Optional[str] = None
     fallback_reason: Optional[str] = None
@@ -517,6 +517,46 @@ class ExcelReportRequest(BaseModel):
     diagram: Optional[dict[str, Any]] = None
     benchmark_comparison: Optional[dict[str, Any]] = None
     rl_learning: Optional[dict[str, Any]] = None
+
+
+class MaterialEditOverride(BaseModel):
+    id: str
+    quantity: Optional[float] = Field(default=None, gt=0)
+    adjusted_unit_cost_usd: Optional[float] = Field(default=None, gt=0)
+    agreed: bool = False
+
+
+class LaborEditOverride(BaseModel):
+    id: str
+    hours: Optional[float] = Field(default=None, gt=0)
+    adjusted_hourly_rate_usd: Optional[float] = Field(default=None, gt=0)
+    agreed: bool = False
+
+
+class EstimateRecalculateRequest(BaseModel):
+    estimate_id: str
+    active_tier: Literal["low", "medium", "high"] = "medium"
+    building_summary: BuildingSummary
+    location: LocationResponse
+    tiers: EstimateTiers
+    overhead_bps: Optional[int] = Field(default=None, ge=0, le=5000)
+    material_edits: list[MaterialEditOverride] = Field(default_factory=list)
+    labor_edits: list[LaborEditOverride] = Field(default_factory=list)
+    teach_rl: bool = True
+
+
+class EstimateRecalculateResponse(BaseModel):
+    estimate_id: str
+    active_tier: Literal["low", "medium", "high"]
+    tiers: EstimateTiers
+    materials: list[MaterialLineItem]
+    labor: list[LaborLineItem]
+    totals: EstimateTotals
+    lean_validation: ValidationResult
+    report_certificate: ReportCertificate
+    benchmark_comparison: Optional[BenchmarkComparison] = None
+    overrides_applied: int = 0
+    rl_updates_applied: int = 0
 
 
 class RLPolicyArmStatus(BaseModel):

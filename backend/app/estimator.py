@@ -49,6 +49,21 @@ def to_milli(val: float) -> int:
     return max(1, int(round(val * 1000.0)))
 
 
+def solve_base_cents_for_adjusted(target_adjusted_cents: int, multiplier_bps: int) -> int:
+    """Find exact integer base_cents >= 1 whose round_bps(base_cents, multiplier_bps) best matches target."""
+    target = max(1, int(target_adjusted_cents))
+    bps = max(1, int(multiplier_bps))
+    approx = max(1, int(round((target * 10000.0) / bps)))
+    best_base = approx
+    best_err = abs(round_bps(approx, bps) - target)
+    for cand in range(max(1, approx - 3), approx + 4):
+        err = abs(round_bps(cand, bps) - target)
+        if err < best_err:
+            best_err = err
+            best_base = cand
+    return best_base
+
+
 def _labor_hours_factor_for_tier(trade: str, tier: TierKey) -> float:
     if tier == "medium":
         return 1.0
@@ -305,3 +320,176 @@ def build_tiered_estimates(
         )
         for tier_key in ("low", "medium", "high")
     }
+
+
+def recalculate_tiered_estimates_from_overrides(
+    *,
+    building_summary: BuildingSummary,
+    location: LocationResponse,
+    existing_tiers: dict[TierKey, tuple[list[MaterialLineItem], list[LaborLineItem]]],
+    active_tier: TierKey,
+    overhead_bps: int,
+    material_overrides: dict[str, tuple[float | None, float | None]],
+    labor_overrides: dict[str, tuple[float | None, float | None]],
+) -> tuple[dict[TierKey, ComputedEstimate], int, list[dict[str, object]]]:
+    """Apply developer price/quantity edits cleanly across Low/Medium/High tiers with exact integer-cent Lean 4 math.
+
+    Returns (recomputed_tiers, overrides_applied_count, rl_price_corrections).
+    """
+    mat_bps = max(1, int(location.material_multiplier_bps))
+    lab_bps = max(1, int(location.labor_multiplier_bps))
+
+    low_mats = {m.id: m for m in existing_tiers["low"][0]}
+    med_mats = existing_tiers["medium"][0]
+    high_mats = {m.id: m for m in existing_tiers["high"][0]}
+
+    overrides_applied = 0
+    rl_corrections: list[dict[str, object]] = []
+    priced_materials: list[PricedMaterial] = []
+
+    for m_med in med_mats:
+        m_low = low_mats.get(m_med.id, m_med)
+        m_high = high_mats.get(m_med.id, m_med)
+
+        low_b = max(1, int(m_low.base_unit_cost_cents))
+        med_b = max(1, int(m_med.base_unit_cost_cents))
+        high_b = max(1, int(m_high.base_unit_cost_cents))
+        qty = float(m_med.quantity)
+        pricing_source = m_med.pricing_source
+        source_name = m_med.source_name
+        source_url = m_med.source_url
+        fallback_reason = m_med.fallback_reason
+
+        ov = material_overrides.get(m_med.id)
+        if ov is not None:
+            new_qty, new_adj_usd = ov
+            changed = False
+            if new_qty is not None and abs(new_qty - qty) > 1e-6:
+                qty = max(0.001, float(new_qty))
+                changed = True
+            if new_adj_usd is not None and new_adj_usd > 0:
+                target_adj_cents = max(1, int(round(new_adj_usd * 100.0)))
+                solved_base = solve_base_cents_for_adjusted(target_adj_cents, mat_bps)
+                cur_active_adj = (
+                    m_low.adjusted_unit_cost_cents
+                    if active_tier == "low"
+                    else m_high.adjusted_unit_cost_cents
+                    if active_tier == "high"
+                    else m_med.adjusted_unit_cost_cents
+                )
+                if abs(target_adj_cents - cur_active_adj) >= 1:
+                    if active_tier == "medium":
+                        low_ratio = (low_b / med_b) if med_b > 0 else 0.85
+                        high_ratio = (high_b / med_b) if med_b > 0 else 1.25
+                        med_b = solved_base
+                        low_b = max(1, min(med_b, int(round(med_b * low_ratio))))
+                        high_b = max(med_b, int(round(med_b * high_ratio)))
+                    elif active_tier == "low":
+                        low_b = solved_base
+                        med_b = max(low_b, med_b)
+                        high_b = max(med_b, high_b)
+                    else:
+                        high_b = solved_base
+                        med_b = min(high_b, med_b)
+                        low_b = min(med_b, low_b)
+                    changed = True
+                    rl_corrections.append(
+                        {
+                            "name": m_med.name,
+                            "category": m_med.category,
+                            "unit": m_med.unit,
+                            "country_code": location.country_code,
+                            "actual_unit_usd": round(solved_base / 100.0, 2),
+                            "static_baseline_usd": round(max(1, int(m_med.base_unit_cost_cents)) / 100.0, 2),
+                        }
+                    )
+            if changed:
+                overrides_applied += 1
+                pricing_source = "developer_override"
+                source_name = "Developer Edited Price"
+                source_url = None
+                fallback_reason = None
+
+        # Ensure strict monotonic Low <= Medium <= High ordering for Lean 4 tier ordering theorem
+        low_b = max(1, low_b)
+        med_b = max(low_b, med_b)
+        high_b = max(med_b, high_b)
+
+        priced_materials.append(
+            PricedMaterial(
+                name=m_med.name,
+                category=m_med.category,
+                specification=m_med.specification,
+                quantity=qty,
+                unit=m_med.unit,
+                base_unit_cost_cents=med_b,
+                low_unit_cost_cents=low_b,
+                high_unit_cost_cents=high_b,
+                retailer_quotes=tuple(m_med.retailer_quotes),
+                pricing_source=pricing_source,
+                source_name=source_name,
+                source_url=source_url,
+                fallback_reason=fallback_reason,
+            )
+        )
+
+    med_labs = existing_tiers["medium"][1]
+    low_labs = {l.id: l for l in existing_tiers["low"][1]}
+    high_labs = {l.id: l for l in existing_tiers["high"][1]}
+
+    priced_labor: list[PricedLabor] = []
+    for l_med in med_labs:
+        l_cur = (
+            low_labs.get(l_med.id, l_med)
+            if active_tier == "low"
+            else high_labs.get(l_med.id, l_med)
+            if active_tier == "high"
+            else l_med
+        )
+        base_rate_cents = max(1, int(l_med.base_hourly_rate_cents))
+        base_hours = float(l_med.hours)
+        pricing_source = l_med.pricing_source
+        source_name = l_med.source_name
+        source_url = l_med.source_url
+        fallback_reason = l_med.fallback_reason
+
+        ov = labor_overrides.get(l_med.id)
+        if ov is not None:
+            new_hours, new_adj_rate_usd = ov
+            changed = False
+            if new_hours is not None and abs(new_hours - float(l_cur.hours)) > 1e-4:
+                factor = _labor_hours_factor_for_tier(l_med.trade, active_tier) or 1.0
+                base_hours = max(0.1, float(new_hours) / factor)
+                changed = True
+            if new_adj_rate_usd is not None and new_adj_rate_usd > 0:
+                target_rate_cents = max(1, int(round(new_adj_rate_usd * 100.0)))
+                if abs(target_rate_cents - int(l_cur.adjusted_hourly_rate_cents)) >= 1:
+                    base_rate_cents = solve_base_cents_for_adjusted(target_rate_cents, lab_bps)
+                    changed = True
+            if changed:
+                overrides_applied += 1
+                pricing_source = "developer_override"
+                source_name = "Developer Edited Rate"
+                source_url = None
+                fallback_reason = None
+
+        priced_labor.append(
+            PricedLabor(
+                trade=l_med.trade,
+                hours=base_hours,
+                base_hourly_rate_cents=base_rate_cents,
+                pricing_source=pricing_source,
+                source_name=source_name,
+                source_url=source_url,
+                fallback_reason=fallback_reason,
+            )
+        )
+
+    recomputed = build_tiered_estimates(
+        building_summary=building_summary,
+        location=location,
+        priced_materials=priced_materials,
+        priced_labor=priced_labor,
+        overhead_bps=overhead_bps,
+    )
+    return recomputed, overrides_applied, rl_corrections

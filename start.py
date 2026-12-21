@@ -166,7 +166,7 @@ def wait_endpoint_ready(
     url: str,
     proc: Optional[subprocess.Popen[bytes]],
     label: str,
-    timeout_seconds: float = 45.0,
+    timeout_seconds: float = 120.0,
 ) -> None:
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:

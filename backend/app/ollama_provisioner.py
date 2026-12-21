@@ -235,13 +235,20 @@ def _score_model(
             reasoning_score -= 10.0
         reasoning_score = max(1.0, round(reasoning_score - size_gb * 0.6, 2))
 
-        # Search & retail price-extraction capability score: strongly favor
-        # tool-calling & strong JSON-extraction models (e.g. qwen2.5, gemma4, llama3.1+)
+        # Search & retail price-extraction capability score: favor fast tool/JSON models
+        # and avoid loading a separate 10B+ thinking model on CPU-only hosts (prevents RAM thrash & timeouts)
         search_score = reasoning_score
         if "tools" in caps_lower:
-            search_score += 28.0
-        if any(tok in name_lower for tok in ("qwen2.5", "qwen3", "gemma-4", "gemma4", "llama3.1", "llama3.2", "mistral")):
+            search_score += 28.0 if hardware.has_discrete_nvidia_gpu else 10.0
+        if any(tok in name_lower for tok in ("qwen2.5", "qwen3", "llama3.1", "llama3.2", "mistral")):
             search_score += 18.0
+        elif any(tok in name_lower for tok in ("gemma-4", "gemma4")):
+            search_score += 18.0 if hardware.has_discrete_nvidia_gpu else 4.0
+        if not hardware.has_discrete_nvidia_gpu:
+            if param_b > 9.5:
+                search_score -= 35.0
+            if is_thinking_model:
+                search_score -= 25.0
         if param_b < 3.0:
             search_score -= 35.0
         search_score = max(1.0, round(search_score, 2))

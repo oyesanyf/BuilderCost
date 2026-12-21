@@ -23,7 +23,11 @@ from app.diagram_loader import (
     extract_residential_address_from_text,
     load_diagram_bytes,
 )
-from app.estimator import TIER_METADATA, build_tiered_estimates
+from app.estimator import (
+    TIER_METADATA,
+    build_tiered_estimates,
+    recalculate_tiered_estimates_from_overrides,
+)
 from app.excel_report import build_certified_excel_workbook
 from app.geocoder import geocode_location, list_supported_currencies
 from app.lean_bridge import is_lean_validator_ready, validate_with_lean
@@ -43,6 +47,8 @@ from app.schemas import (
     CurrencyInfo,
     DiagramInfo,
     DiagramInspectResponse,
+    EstimateRecalculateRequest,
+    EstimateRecalculateResponse,
     EstimateResponse,
     EstimateTiers,
     ExcelReportRequest,
@@ -55,6 +61,7 @@ from app.schemas import (
     PaidProviderPublicStatus,
     PipelineTimingInfo,
     ProvidersStatusResponse,
+    RLFeedbackItem,
     RLFeedbackRequest,
     RLFeedbackResponse,
     RLStatusResponse,
@@ -324,6 +331,140 @@ async def export_excel_report_endpoint(
             "X-Lean4-Certificate-Id": cert.certificate_id,
             "X-Report-SHA256": cert.report_sha256,
         },
+    )
+
+
+@app.post("/api/estimate/recalculate", response_model=EstimateRecalculateResponse)
+async def recalculate_estimate_endpoint(
+    body: EstimateRecalculateRequest,
+    cfg: Settings = Depends(get_settings),
+):
+    """Apply developer-edited material/labor prices & quantities, re-prove all 3 tiers in Lean 4,
+    mint a fresh SHA-256 certificate, refresh the 5-phase benchmark, and optionally teach Continuous RL."""
+    mat_overrides: dict[str, tuple[float | None, float | None]] = {
+        ov.id: (ov.quantity, ov.adjusted_unit_cost_usd) for ov in body.material_edits
+    }
+    lab_overrides: dict[str, tuple[float | None, float | None]] = {
+        ov.id: (ov.hours, ov.adjusted_hourly_rate_usd) for ov in body.labor_edits
+    }
+    resolved_overhead_bps = (
+        body.overhead_bps
+        if body.overhead_bps is not None
+        else body.tiers.medium.totals.overhead_bps
+    )
+
+    recomputed, overrides_applied, rl_corrections = recalculate_tiered_estimates_from_overrides(
+        building_summary=body.building_summary,
+        location=body.location,
+        existing_tiers={
+            "low": (body.tiers.low.materials, body.tiers.low.labor),
+            "medium": (body.tiers.medium.materials, body.tiers.medium.labor),
+            "high": (body.tiers.high.materials, body.tiers.high.labor),
+        },
+        active_tier=body.active_tier,
+        overhead_bps=resolved_overhead_bps,
+        material_overrides=mat_overrides,
+        labor_overrides=lab_overrides,
+    )
+
+    lean_low, lean_med, lean_high = await asyncio.gather(
+        validate_with_lean(recomputed["low"].lean_input, settings=cfg),
+        validate_with_lean(recomputed["medium"].lean_input, settings=cfg),
+        validate_with_lean(recomputed["high"].lean_input, settings=cfg),
+    )
+
+    for tier_name, lean_res in (("low", lean_low), ("medium", lean_med), ("high", lean_high)):
+        if not lean_res.valid:
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "error": "LEAN_VALIDATION_FAILED",
+                    "message": f"Lean 4 rejected recalculated {tier_name}-tier estimate.",
+                    "lean_validation": lean_res.model_dump(),
+                },
+            )
+
+    tiers_payload = EstimateTiers(
+        low=TierEstimate(
+            tier="low",
+            label=TIER_METADATA["low"][0],
+            description=TIER_METADATA["low"][1],
+            materials=recomputed["low"].materials,
+            labor=recomputed["low"].labor,
+            totals=recomputed["low"].totals,
+            lean_validation=lean_low,
+        ),
+        medium=TierEstimate(
+            tier="medium",
+            label=TIER_METADATA["medium"][0],
+            description=TIER_METADATA["medium"][1],
+            materials=recomputed["medium"].materials,
+            labor=recomputed["medium"].labor,
+            totals=recomputed["medium"].totals,
+            lean_validation=lean_med,
+        ),
+        high=TierEstimate(
+            tier="high",
+            label=TIER_METADATA["high"][0],
+            description=TIER_METADATA["high"][1],
+            materials=recomputed["high"].materials,
+            labor=recomputed["high"].labor,
+            totals=recomputed["high"].totals,
+            lean_validation=lean_high,
+        ),
+    )
+
+    report_cert = await verify_report_with_lean(
+        estimate_id=body.estimate_id,
+        building_summary=body.building_summary,
+        location=body.location,
+        tiers=tiers_payload,
+        precomputed_results={"low": lean_low, "medium": lean_med, "high": lean_high},
+        settings=cfg,
+    )
+
+    benchmark_comp = evaluate_benchmark_alignment(
+        location=body.location,
+        conditioned_sqft=body.building_summary.conditioned_sqft,
+        totals_low=tiers_payload.low.totals,
+        totals_med=tiers_payload.medium.totals,
+        totals_high=tiers_payload.high.totals,
+        materials_low=tiers_payload.low.materials,
+        materials_med=tiers_payload.medium.materials,
+        materials_high=tiers_payload.high.materials,
+        labor_low=tiers_payload.low.labor,
+        labor_med=tiers_payload.medium.labor,
+        labor_high=tiers_payload.high.labor,
+    )
+
+    rl_updates_applied = 0
+    if body.teach_rl and rl_corrections and cfg.enable_continuous_rl:
+        try:
+            fb_items = [RLFeedbackItem(**c) for c in rl_corrections]
+            fb = get_rl_engine(cfg).apply_user_feedback(
+                estimate_id=body.estimate_id,
+                rating=None,
+                extraction_note="",
+                price_corrections=fb_items,
+                baseline_resolver=resolve_static_baseline_cents,
+            )
+            rl_updates_applied = int(fb.pricing_updates_applied)
+        except Exception:
+            rl_updates_applied = 0
+
+    active_res = getattr(tiers_payload, body.active_tier)
+    return EstimateRecalculateResponse(
+        estimate_id=body.estimate_id,
+        active_tier=body.active_tier,
+        tiers=tiers_payload,
+        materials=active_res.materials,
+        labor=active_res.labor,
+        totals=active_res.totals,
+        lean_validation=active_res.lean_validation,
+        report_certificate=report_cert,
+        benchmark_comparison=benchmark_comp,
+        overrides_applied=overrides_applied,
+        rl_updates_applied=rl_updates_applied,
     )
 
 

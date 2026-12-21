@@ -109,7 +109,7 @@ class PricedMaterial:
     quantity: float
     unit: str
     base_unit_cost_cents: int
-    pricing_source: Literal["live_api", "live_web", "regional_baseline_fallback"]
+    pricing_source: Literal["live_api", "live_web", "regional_baseline_fallback", "developer_override"]
     source_name: str
     source_url: Optional[str]
     fallback_reason: Optional[str]
@@ -143,7 +143,7 @@ class PricedLabor:
     trade: str
     hours: float
     base_hourly_rate_cents: int
-    pricing_source: Literal["live_api", "live_web", "regional_baseline_fallback"]
+    pricing_source: Literal["live_api", "live_web", "regional_baseline_fallback", "developer_override"]
     source_name: str
     source_url: Optional[str]
     fallback_reason: Optional[str]
@@ -731,6 +731,8 @@ async def _synthesize_tier_prices_with_ai(
         if location
         else ""
     )
+    # Keep prompt compact so CPU-only Ollama synthesis finishes in seconds, never timing out
+    compact_batch = batch_items[:8]
     prompt = (
         "You are a construction estimator extracting unit material prices from Home Depot, Lowe's, Menards, and regional supplier web search snippets.\n"
         f"{loc_context}"
@@ -741,22 +743,30 @@ async def _synthesize_tier_prices_with_ai(
         "- low_unit_usd = economy/builder-grade, medium_unit_usd = standard retail, high_unit_usd = premium/architectural.\n"
         "- Require 0 < low_unit_usd <= medium_unit_usd <= high_unit_usd.\n"
         "- Omit items whose snippets contain no credible unit price.\n\n"
-        f"Items:\n{json.dumps(batch_items)}"
+        f"Items:\n{json.dumps(compact_batch)}"
     )
 
     provider = (ai_provider or "ollama").strip().lower()
     raw_text = ""
 
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=6.0, read=28.0, write=15.0, pool=6.0)) as http:
+        import os as _os
+        cpu_threads = max(2, (_os.cpu_count() or 4) // 2)
+        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=5.0, read=18.0, write=10.0, pool=5.0)) as http:
             if provider == "ollama":
                 base = (ai_base_url or settings.ollama_base_url).rstrip("/")
                 payload: dict[str, Any] = {
                     "model": search_model,
                     "stream": False,
+                    "keep_alive": "2m",
                     "format": "json",
                     "think": False,
-                    "options": {"num_predict": 700, "temperature": 0.05},
+                    "options": {
+                        "num_ctx": 2048,
+                        "num_predict": 320,
+                        "num_thread": cpu_threads,
+                        "temperature": 0.05,
+                    },
                     "messages": [{"role": "user", "content": prompt}],
                 }
                 resp = await http.post(f"{base}/api/chat", json=payload)
