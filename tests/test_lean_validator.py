@@ -255,6 +255,9 @@ def test_api_report_excel_multipage_workbook_formulas_and_tamper_rejection(
         wb = openpyxl.load_workbook(io.BytesIO(xls_resp.content), data_only=False)
         assert wb.sheetnames == [
             "Executive Summary",
+            "LOW Estimate",
+            "MEDIUM Estimate",
+            "HIGH Estimate",
             "5-Phase & Benchmark",
             "Materials & Permits",
             "Trade Labor",
@@ -262,17 +265,41 @@ def test_api_report_excel_multipage_workbook_formulas_and_tamper_rejection(
             "Lean 4 & Audit Trail",
         ]
 
-        # Verify live =SUM formulas and cross-sheet totals exist
+        # Verify live =SUM formulas and cross-sheet totals exist — including live links to LOW/MEDIUM/HIGH sheets!
         exec_vals = [
             cell.value
             for row in wb["Executive Summary"].iter_rows()
             for cell in row
             if cell.value is not None
         ]
+        assert any(isinstance(v, str) and v.startswith("='LOW Estimate'!J") for v in exec_vals)
+        assert any(isinstance(v, str) and v.startswith("='MEDIUM Estimate'!J") for v in exec_vals)
+        assert any(isinstance(v, str) and v.startswith("='HIGH Estimate'!J") for v in exec_vals)
         assert any(isinstance(v, str) and v.startswith("='Materials & Permits'!I") for v in exec_vals)
         assert any(isinstance(v, str) and v.startswith("='Trade Labor'!F") for v in exec_vals)
         assert any(isinstance(v, str) and v.startswith("=SUM(") for v in exec_vals)
         assert any(isinstance(v, str) and "CERTIFIED GRAND TOTAL" in v for v in exec_vals)
+
+        # Verify every dedicated tier sheet (LOW, MEDIUM, HIGH) exposes all inputs, multipliers & live line formulas
+        for tier_key, sheet_name in (("low", "LOW Estimate"), ("medium", "MEDIUM Estimate"), ("high", "HIGH Estimate")):
+            ws_t = wb[sheet_name]
+            t_vals = [c.value for r in ws_t.iter_rows() for c in r if c.value is not None]
+            t_data = est["tiers"][tier_key]
+            assert any(isinstance(v, str) and "Numbers, Multipliers & Formula Inputs" in v for v in t_vals)
+            assert any(isinstance(v, str) and v.startswith("=ROUND(ROUND(G") for v in t_vals)
+            assert any(isinstance(v, str) and v.startswith("=ROUND(E") for v in t_vals)
+            assert any(isinstance(v, str) and v.startswith("=SUM(J") for v in t_vals)
+            assert any(isinstance(v, str) and v.startswith("=ROUND(J") and "*$H$" in v for v in t_vals)
+            assert any(isinstance(v, str) and f"CERTIFIED GRAND TOTAL — {tier_key.upper()} ESTIMATE" in v for v in t_vals)
+            # Confirm every material component name for this tier is itemized on its dedicated sheet
+            mat_names = {m["name"] for m in t_data["materials"]}
+            sheet_strs = {str(v) for v in t_vals}
+            for mn in mat_names:
+                assert mn in sheet_strs, f"Missing material '{mn}' on '{sheet_name}'"
+            # Confirm every trade labor item for this tier is itemized on its dedicated sheet
+            lab_trades = {l["trade"] for l in t_data["labor"]}
+            for lt in lab_trades:
+                assert lt in sheet_strs, f"Missing trade '{lt}' on '{sheet_name}'"
 
         # Verify untrusted formula payload was neutralized (prefixed with apostrophe)
         assert not any(
@@ -304,6 +331,99 @@ def test_api_report_excel_multipage_workbook_formulas_and_tamper_rejection(
         bad_xls = client.post("/api/report/excel", json=tampered)
         assert bad_xls.status_code == 422, bad_xls.text
         assert bad_xls.json().get("error") == "LEAN4_REPORT_VERIFICATION_FAILED"
+
+
+def test_excel_low_medium_high_sheets_reconcile_penny_for_penny_with_lean4(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Evaluate every live Excel formula on LOW/MEDIUM/HIGH Estimate sheets and assert exact USD parity."""
+    from decimal import Decimal, ROUND_HALF_UP
+    import io
+    import re
+    import openpyxl
+    from conftest import FIXTURES_DIR, MockAIHTTPServer, make_backend_client
+
+    def _xl_round(val: float) -> float:
+        return float(Decimal(str(val)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+    png_path = FIXTURES_DIR / "sample_house_2story.png"
+    with MockAIHTTPServer() as mock:
+        client = make_backend_client(monkeypatch, ollama_url=mock.base_url)
+        with png_path.open("rb") as f:
+            est_resp = client.post(
+                "/api/estimate",
+                files={"diagram": ("sample_house_2story.png", f, "image/png")},
+                data={
+                    "location": "Lanham, MD, USA",
+                    "display_currency": "USD",
+                    "allow_live_pricing": "false",
+                    "auto_pull_ollama": "false",
+                },
+            )
+        assert est_resp.status_code == 200, est_resp.text
+        est = est_resp.json()
+
+        xls_resp = client.post(
+            "/api/report/excel",
+            json={
+                "estimate_id": est["estimate_id"],
+                "active_tier": "medium",
+                "building_summary": est["building_summary"],
+                "location": est["location"],
+                "tiers": est["tiers"],
+                "diagram": est.get("diagram"),
+                "benchmark_comparison": est.get("benchmark_comparison"),
+                "rl_learning": est.get("rl_learning"),
+            },
+        )
+        assert xls_resp.status_code == 200, xls_resp.text
+        wb = openpyxl.load_workbook(io.BytesIO(xls_resp.content), data_only=False)
+
+        for tk, sname in (("low", "LOW Estimate"), ("medium", "MEDIUM Estimate"), ("high", "HIGH Estimate")):
+            ws = wb[sname]
+            mat_mult = float(ws["B5"].value)
+            lab_mult = float(ws["E5"].value)
+            ovh_rate = float(ws["H5"].value)
+            fx_rate = float(ws["K5"].value)
+            assert fx_rate == 1.0
+
+            mat_sum = 0.0
+            lab_sum = 0.0
+            in_labor = False
+            for row in range(1, ws.max_row + 1):
+                a_val = ws.cell(row, 1).value
+                if isinstance(a_val, str) and "3. Fully Itemized Burdened Trade Labor" in a_val:
+                    in_labor = True
+                j_val = ws.cell(row, 10).value
+                if isinstance(j_val, str) and j_val.startswith("=ROUND(E"):
+                    qty = float(ws.cell(row, 5).value)
+                    base_u = float(ws.cell(row, 7).value)
+                    i_formula = str(ws.cell(row, 9).value)
+                    mult = lab_mult if in_labor else mat_mult
+                    if "INT((ROUND(G" in i_formula:
+                        adj_cents = (int(round(base_u * 100)) * int(round(mult * 10000)) + 5000) // 10000
+                        adj_u = _xl_round((adj_cents / 100.0) * fx_rate)
+                    elif "ROUND(G" in i_formula:
+                        adj_u = _xl_round(_xl_round(base_u * mult) * fx_rate)
+                    else:
+                        m = re.search(r"=ROUND\(([0-9.]+)\*", i_formula)
+                        assert m is not None, f"Unexpected adj formula: {i_formula}"
+                        adj_u = _xl_round(float(m.group(1)) * fx_rate)
+                    line_val = _xl_round(qty * adj_u)
+                    if in_labor:
+                        lab_sum = _xl_round(lab_sum + line_val)
+                    else:
+                        mat_sum = _xl_round(mat_sum + line_val)
+
+            direct_sub = _xl_round(mat_sum + lab_sum)
+            ovh_val = _xl_round(direct_sub * ovh_rate)
+            grand_val = _xl_round(direct_sub + ovh_val)
+
+            tot = est["tiers"][tk]["totals"]
+            assert abs(mat_sum - float(tot["material_adjusted_total_usd"])) < 0.005, (sname, mat_sum, tot)
+            assert abs(lab_sum - float(tot["labor_adjusted_total_usd"])) < 0.005, (sname, lab_sum, tot)
+            assert abs(ovh_val - float(tot["overhead_usd"])) < 0.005, (sname, ovh_val, tot)
+            assert abs(grand_val - float(tot["grand_total_usd"])) < 0.005, (sname, grand_val, tot)
 
 
 def test_api_estimate_recalculate_with_developer_price_edits_passes_lean4_and_teaches_rl(
