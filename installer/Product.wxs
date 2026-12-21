@@ -3,16 +3,18 @@
     Name="BuilderCost Studio"
     Manufacturer="BuilderCost Studio (oyesanyf)"
     Version="$(var.ProductVersion)"
+    Language="1033"
     UpgradeCode="A7D8E9C1-4B2F-4E9A-9C3E-5B8D2F1E6A4C"
     Scope="perUser"
     InstallerVersion="500"
     Compressed="yes">
 
     <SummaryInformation
-      Description="AI &amp; Lean 4 Construction Cost Estimator — Full Self-Contained Package"
+      Description="AI &amp; Lean 4 Construction Cost Estimator — Signed Self-Contained Package"
       Manufacturer="BuilderCost Studio (oyesanyf)" />
 
     <MajorUpgrade
+      AllowSameVersionUpgrades="yes"
       DowngradeErrorMessage="A newer version of [ProductName] is already installed."
       Schedule="afterInstallInitialize" />
 
@@ -22,7 +24,22 @@
     <Property Id="ARPPRODUCTICON" Value="BuilderCostIcon.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/oyesanyf/BuilderCost" />
     <Property Id="ARPHELPLINK" Value="https://github.com/oyesanyf/BuilderCost/blob/main/README.md" />
-    <Property Id="ARPCOMMENTS" Value="AI &amp; Lean 4 formally verified building construction cost estimator with global current-year benchmarks, room coding, and Continuous RL." />
+    <Property Id="ARPCOMMENTS" Value="AI &amp; Lean 4 formally verified building construction cost estimator with SQLite persistence, 13 free &amp; paid APIs, Developer Price Review, 6-sheet Excel report, room coding, and Continuous RL." />
+    <Property Id="REMEMBERED_INSTALLFOLDER" Secure="yes">
+      <RegistrySearch
+        Id="FindRememberedInstallFolder"
+        Root="HKCU"
+        Key="Software\BuilderCostStudio"
+        Name="InstallFolder"
+        Type="raw" />
+    </Property>
+    <SetProperty
+      Id="INSTALLFOLDER"
+      Value="[REMEMBERED_INSTALLFOLDER]"
+      After="AppSearch"
+      Sequence="both"
+      Condition="REMEMBERED_INSTALLFOLDER AND NOT INSTALLFOLDER" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsLocalFolder" Name="Programs">
@@ -38,15 +55,12 @@
 
     <Feature Id="MainApplication" Title="BuilderCost Studio (Complete Suite)" Level="1" ConfigurableDirectory="INSTALLFOLDER">
       <ComponentGroupRef Id="StagedApplicationFiles" />
+      <ComponentGroupRef Id="StagedDirectoryCleanup" />
       <ComponentGroupRef Id="ApplicationShortcuts" />
     </Feature>
   </Package>
 
   <Fragment>
-    <ComponentGroup Id="StagedApplicationFiles" Directory="INSTALLFOLDER">
-      <Files Include="!(bindpath.StageDir)\**" />
-    </ComponentGroup>
-
     <ComponentGroup Id="ApplicationShortcuts">
       <Component Id="StartMenuShortcutsComponent" Directory="ApplicationProgramsFolder" Guid="B8C1F4A2-7D3E-4C1B-8E9F-2A6D5C1B4E7A">
         <Shortcut
@@ -81,6 +95,16 @@
           WorkingDirectory="INSTALLFOLDER"
           Icon="BuilderCostIcon.ico" />
         <RegistryValue Root="HKCU" Key="Software\BuilderCostStudio" Name="DesktopShortcutInstalled" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <Component Id="InstallLocationRegistryComponent" Directory="INSTALLFOLDER" Guid="E1F2A3B4-5C6D-4E7F-8A9B-0C1D2E3F4A5B">
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\BuilderCostStudio"
+          Name="InstallFolder"
+          Type="string"
+          Value="[INSTALLFOLDER]"
+          KeyPath="yes" />
       </Component>
     </ComponentGroup>
   </Fragment>

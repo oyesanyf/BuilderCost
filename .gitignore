@@ -41,3 +41,10 @@ dist/
 *.msi
 *.wixpdb
 *.cab
+*.pfx
+*.p12
+*.key
+*.pem
+*.cer
+*.pvk
+*.spc
