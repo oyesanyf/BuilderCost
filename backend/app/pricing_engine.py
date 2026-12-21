@@ -12,18 +12,34 @@ from urllib.parse import urlparse
 import httpx
 
 from app.config import Settings, get_settings
-from app.parallel_runner import run_in_io_pool
+from app.parallel_runner import run_in_search_pool
+from app.persistence import (
+    BLS_FRESH_TTL_SECONDS,
+    BLS_STALE_MAX_SECONDS,
+    RETAILER_FRESH_TTL_SECONDS,
+    RETAILER_STALE_MAX_SECONDS,
+    get_store,
+)
 from app.schemas import ExtractedComponentSpec, ExtractedLaborHint, LocationResponse, RetailerQuote
 
 
 _BLS_ENDPOINT = "https://api.bls.gov/publicAPI/v2/timeseries/data/"
+_FRED_CSV_ENDPOINT = "https://fred.stlouisfed.org/graph/fredgraph.csv"
+_FRED_API_ENDPOINT = "https://api.stlouisfed.org/fred/series/observations"
+_CENSUS_RESCONST_ENDPOINT = "https://api.census.gov/data/timeseries/eits/resconst"
 _BING_PROBE_ENDPOINT = "https://www.bing.com/search"
+_GOOGLE_CSE_ENDPOINT = "https://www.googleapis.com/customsearch/v1"
+_SERPAPI_ENDPOINT = "https://serpapi.com/search.json"
 _BRAVE_SEARCH_ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
 _SERPER_SEARCH_ENDPOINT = "https://google.serper.dev/search"
+_SERPER_SHOPPING_ENDPOINT = "https://google.serper.dev/shopping"
 _TAVILY_SEARCH_ENDPOINT = "https://api.tavily.com/search"
+_EXA_SEARCH_ENDPOINT = "https://api.exa.ai/search"
+_ONEBUILD_GRAPHQL_ENDPOINT = "https://gateway-external.1build.com/"
 
 _BLS_CACHE_TTL_SECONDS = 3600.0
 _BLS_CACHE: tuple[float, dict[str, tuple[float, str]]] | None = None  # series_id -> (latest_value, period_label)
+_BLS_SOURCE_BY_SERIES: dict[str, str] = {}
 
 _WEB_SEARCH_CACHE_TTL_SECONDS = 900.0
 _WEB_SEARCH_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
@@ -327,6 +343,22 @@ def _human_unit_phrase(unit: str) -> str:
         "sq ft": "square foot",
         "sqft": "square foot",
         "sf": "square foot",
+        "framing sqft": "square foot",
+        "sitework sqft": "square foot",
+        "brick veneer sqft": "square foot",
+        "exterior sqft": "square foot",
+        "interior sqft": "square foot",
+        "millwork sqft": "square foot",
+        "elec sqft": "square foot",
+        "sprinkler sqft": "square foot",
+        "waterproof pkg": "basement system",
+        "fixture assembly": "plumbing fixture",
+        "hvac ton": "ton installed",
+        "roof square": "roofing square",
+        "permit pkg": "building permit fee",
+        "utility tap pkg": "water sewer tap fee",
+        "geotech pkg": "soil geotechnical testing",
+        "inspection pkg": "building inspection fee",
         "lf": "linear foot",
         "stud": "8ft stud",
         "square": "roofing square",
@@ -339,7 +371,7 @@ def _human_unit_phrase(unit: str) -> str:
         "tonne": "ton",
         "permit": "building permit fee",
         "inspection fee": "building inspection permit fee",
-        "debris load": "dumpster debris haul load",
+        "debris load": "dumpster rental load",
         "borehole system": "borehole septic system",
         "solar prewire": "inverter prewire",
         "system": "complete system",
@@ -347,42 +379,67 @@ def _human_unit_phrase(unit: str) -> str:
     return mapping.get(u, u or "unit")
 
 
+def _compact_component_keywords(name: str) -> str:
+    """Distill verbose multi-clause takeoff titles into concise 4-6 word retail search terms."""
+    primary = re.split(r"[,(\u2014\u2013—–/]", name or "")[0].strip()
+    cleaned = re.sub(r"[^a-zA-Z0-9\s\-]", " ", primary)
+    words = [w for w in cleaned.split() if w.lower() not in {"complete", "mandatory", "automatic", "licensed", "package", "system", "and", "with", "for", "on", "of", "in"}]
+    if len(words) < 2:
+        words = re.sub(r"[^a-zA-Z0-9\s\-]", " ", name or "").split()
+    return " ".join(words[:5]).strip()
+
+
+def _extract_search_location_hint(location: Optional[LocationResponse]) -> str:
+    """Keep city/state/country for regional retail pricing while stripping exact house numbers."""
+    if not location:
+        return ""
+    raw_query = (location.query or location.display_name or "").strip()
+    if not raw_query:
+        return ""
+    tokens = [tok.strip() for tok in raw_query.split(",") if tok.strip()]
+    # Skip leading street address tokens starting with a house number (e.g. "9114 Sheridan Street")
+    filtered = [
+        tok for tok in tokens
+        if not re.match(r"^\d+\s+", tok) and not re.match(r"^\d{5}(-\d{4})?$", tok)
+    ]
+    chosen = filtered[:2] if filtered else tokens[:2]
+    # Remove trailing zip codes attached to state names (e.g. "Maryland 20706" -> "Maryland")
+    cleaned = [re.sub(r"\b\d{5}(?:-\d{4})?\b", "", c).strip() for c in chosen]
+    return " ".join(c for c in cleaned if c)
+
+
 def _build_retailer_search_query(
     comp: ExtractedComponentSpec,
     location: Optional[LocationResponse] = None,
 ) -> str:
     unit_phrase = _human_unit_phrase(comp.unit)
-    clean_name = re.sub(r"[^a-zA-Z0-9\s/\-\.]", " ", comp.name).strip()
+    clean_name = _compact_component_keywords(comp.name)
     country = (location.country_code if location else "US").upper()
-    loc_hint = ""
-    if location and location.query.strip():
-        # Include concise city/region token so search favors location-relevant material prices
-        loc_tokens = [tok.strip() for tok in location.query.split(",") if tok.strip()]
-        loc_hint = " ".join(loc_tokens[:2])
+    loc_hint = _extract_search_location_hint(location)
 
     if comp.category == "permits_approvals":
-        retailers = "residential building permit fee cost"
+        retailers = "residential permit cost"
     elif comp.category == "debris_waste":
-        retailers = "construction dumpster rental debris removal cost"
+        retailers = "dumpster rental cost"
     elif country == "GB":
-        retailers = "screwfix wickes b&q travis perkins"
+        retailers = "screwfix wickes b&q"
     elif country == "CA":
         retailers = "home depot canada rona"
     elif country == "AU":
         retailers = "bunnings mitre 10"
     elif country in ("NG", "GH", "KE", "ZA"):
-        retailers = "building materials price cost"
+        retailers = "building materials price"
     elif country in ("US", ""):
         if comp.category in ("plumbing", "hvac", "electrical"):
-            retailers = "home depot lowes supplyhouse"
+            retailers = "home depot lowes cost"
         elif comp.category in ("foundation", "sitework", "masonry_concrete"):
-            retailers = "cost per home depot lowes"
+            retailers = "home depot lowes cost"
         else:
             retailers = "home depot lowes menards"
     else:
-        retailers = "building material supplier cost usd"
+        retailers = "building material price usd"
 
-    parts = [clean_name, "price per", unit_phrase]
+    parts = [clean_name, "cost per", unit_phrase]
     if loc_hint:
         parts.append(loc_hint)
     from datetime import datetime, timezone
@@ -390,6 +447,100 @@ def _build_retailer_search_query(
     cur_year = str(datetime.now(timezone.utc).year)
     parts.extend([retailers, cur_year])
     return " ".join(parts)
+
+
+async def _fetch_fred_series_fallback(
+    missing_ids: list[str],
+    *,
+    cfg: Settings,
+    http: httpx.AsyncClient,
+) -> dict[str, tuple[float, str, str]]:
+    """Fetch missing BLS construction wage/PPI series from free FRED API or keyless FRED CSV."""
+    if not missing_ids:
+        return {}
+    out: dict[str, tuple[float, str, str]] = {}
+    api_key = cfg.fred_api_key.strip()
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BuilderCostStudio/1.0"}
+
+    if api_key:
+        # Official free FRED JSON API (120 requests/min)
+        async def _fetch_api_one(sid: str) -> None:
+            try:
+                resp = await http.get(
+                    _FRED_API_ENDPOINT,
+                    params={
+                        "series_id": sid,
+                        "api_key": api_key,
+                        "file_type": "json",
+                        "sort_order": "desc",
+                        "limit": 5,
+                    },
+                    headers=headers,
+                    timeout=6.0,
+                )
+                if resp.status_code != 200:
+                    return
+                for obs in (resp.json().get("observations") or []):
+                    val_str = str(obs.get("value") or "").strip()
+                    if not val_str or val_str == ".":
+                        continue
+                    out[sid] = (float(val_str), str(obs.get("date") or "").strip(), "FRED Official API")
+                    return
+            except Exception:
+                return
+
+        await asyncio.gather(*(_fetch_api_one(s) for s in missing_ids), return_exceptions=True)
+        return out
+
+    # Polite, paced keyless FRED public CSV fallback (prioritize core wage & primary material PPIs)
+    priority_order = [
+        "CES2000000003",
+        "CES2023800003",
+        "WPU0811",
+        "WPU133",
+        "WPU137",
+        "WPU1017",
+        "WPU1392",
+        "WPU083",
+        "WPU1178",
+        "WPU0721",
+        "WPU1322",
+    ]
+    ordered = [s for s in priority_order if s in missing_ids] + [s for s in missing_ids if s not in priority_order]
+    consecutive_403 = 0
+    fred_deadline = time.monotonic() + 6.5
+    for idx_s, sid in enumerate(ordered):
+        if time.monotonic() >= fred_deadline:
+            break
+        if consecutive_403 >= 3 and out:
+            break
+        if idx_s > 0:
+            await asyncio.sleep(0.18)
+        remaining = max(1.0, min(3.5, fred_deadline - time.monotonic()))
+        try:
+            resp = await http.get(
+                _FRED_CSV_ENDPOINT,
+                params={"id": sid},
+                headers=headers,
+                timeout=remaining,
+            )
+            if resp.status_code == 403:
+                consecutive_403 += 1
+                continue
+            if resp.status_code != 200:
+                continue
+            consecutive_403 = 0
+            lines = [ln.strip() for ln in resp.text.splitlines() if ln.strip() and "," in ln]
+            for ln in reversed(lines[1:]):
+                dt_str, val_str = ln.split(",", 1)
+                val_str = val_str.strip()
+                if not val_str or val_str == ".":
+                    continue
+                out[sid] = (float(val_str), dt_str.strip(), "FRED Public Data")
+                break
+        except Exception:
+            continue
+    return out
 
 
 async def fetch_bls_series(
@@ -417,55 +568,379 @@ async def fetch_bls_series(
         "WPU1178",
         "WPU0721",
     ]
+
+    store = None
+    if use_cache:
+        try:
+            store = get_store(cfg)
+            fresh_db = store.get_macro_series(series_ids, max_age_seconds=BLS_FRESH_TTL_SECONDS)
+            # Serve immediately from SQLite when all series are cached OR when keyless mode already has live construction wages cached.
+            if len(fresh_db) >= len(series_ids) or (
+                not cfg.bls_api_key.strip()
+                and not cfg.fred_api_key.strip()
+                and "CES2000000003" in fresh_db
+            ):
+                parsed_db = {sid: (val, period) for sid, (val, period, _src) in fresh_db.items()}
+                for sid, (_val, _period, src) in fresh_db.items():
+                    _BLS_SOURCE_BY_SERIES[sid] = src
+                _BLS_CACHE = (now, parsed_db)
+                return parsed_db, None
+        except Exception:
+            store = None
+
     payload: dict[str, Any] = {"seriesid": series_ids}
     if cfg.bls_api_key.strip():
         payload["registrationkey"] = cfg.bls_api_key.strip()
 
     owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=8.0)
+    http = client or httpx.AsyncClient(timeout=8.0, follow_redirects=True)
+    bls_err: Optional[str] = None
+    parsed: dict[str, tuple[float, str]] = {}
+    to_persist: dict[str, tuple[float, str, str]] = {}
+    network_unreachable = False
+
     try:
-        resp = await http.post(_BLS_ENDPOINT, json=payload)
-        if resp.status_code != 200:
-            return {}, f"BLS API returned HTTP {resp.status_code}"
-        body = resp.json()
-        if body.get("status") != "REQUEST_SUCCEEDED":
-            msg = "; ".join(str(m) for m in (body.get("message") or [])) or str(body.get("status"))
-            return {}, f"BLS API status {body.get('status')}: {msg}"
+        try:
+            resp = await http.post(_BLS_ENDPOINT, json=payload)
+            if resp.status_code != 200:
+                bls_err = f"BLS API returned HTTP {resp.status_code}"
+            else:
+                body = resp.json()
+                if body.get("status") != "REQUEST_SUCCEEDED":
+                    msg = "; ".join(str(m) for m in (body.get("message") or [])) or str(body.get("status"))
+                    bls_err = f"BLS API status {body.get('status')}: {msg}"
+                else:
+                    results = (body.get("Results") or {}).get("series") or []
+                    for series in results:
+                        sid = str(series.get("seriesID") or "").strip()
+                        data_rows = series.get("data") or []
+                        if not sid or not data_rows:
+                            continue
+                        latest = data_rows[0]
+                        try:
+                            val = float(latest["value"])
+                            period = f"{latest.get('periodName', '')} {latest.get('year', '')}".strip()
+                            parsed[sid] = (val, period)
+                            to_persist[sid] = (val, period, "US BLS Public API")
+                            _BLS_SOURCE_BY_SERIES[sid] = "US BLS Public API"
+                        except (KeyError, ValueError, TypeError):
+                            continue
+                    if not parsed:
+                        bls_err = "BLS API returned empty series data"
+        except (httpx.ConnectTimeout, httpx.ConnectError, httpx.NetworkError) as exc:
+            network_unreachable = True
+            bls_err = f"BLS API request failed: {exc}"
+        except Exception as exc:
+            bls_err = f"BLS API request failed: {exc}"
 
-        results = (body.get("Results") or {}).get("series") or []
-        parsed: dict[str, tuple[float, str]] = {}
-        for series in results:
-            sid = str(series.get("seriesID") or "").strip()
-            data_rows = series.get("data") or []
-            if not sid or not data_rows:
-                continue
-            latest = data_rows[0]
-            try:
-                val = float(latest["value"])
-                period = f"{latest.get('periodName', '')} {latest.get('year', '')}".strip()
+        # When BLS hits its 25/day unauthenticated cap (while network IS reachable),
+        # automatically supplement from free FRED construction wage & PPI data!
+        missing_after_bls = [s for s in series_ids if s not in parsed]
+        if missing_after_bls and not network_unreachable:
+            fred_hits = await _fetch_fred_series_fallback(missing_after_bls, cfg=cfg, http=http)
+            for sid, (val, period, src) in fred_hits.items():
                 parsed[sid] = (val, period)
-            except (KeyError, ValueError, TypeError):
-                continue
+                to_persist[sid] = (val, period, src)
+                _BLS_SOURCE_BY_SERIES[sid] = src
 
-        if not parsed:
-            return {}, "BLS API returned empty series data"
+        # Optional free US Census Bureau New Residential Construction permit index when CENSUS_API_KEY exists
+        if not network_unreachable and cfg.census_api_key.strip() and "WPU1322" not in parsed:
+            census_hit = await _fetch_census_resconst_index(cfg, http)
+            if census_hit is not None:
+                c_val, c_period = census_hit
+                # Normalize permit activity around 1,000k SAAR baseline into WPU1322-compatible scale
+                norm_idx = round(345.0 * max(0.88, min(1.18, c_val / 1000.0)), 2)
+                parsed["WPU1322"] = (norm_idx, c_period)
+                to_persist["WPU1322"] = (norm_idx, c_period, "US Census Bureau ResConst API")
+                _BLS_SOURCE_BY_SERIES["WPU1322"] = "US Census Bureau ResConst API"
 
-        if use_cache:
-            _BLS_CACHE = (now, parsed)
-        return parsed, None
-    except Exception as exc:
-        return {}, f"BLS API request failed: {exc}"
+        if use_cache and store is not None and to_persist:
+            try:
+                store.save_macro_series(to_persist)
+            except Exception:
+                pass
+
+        # Backfill any still-missing series from SQLite stale cache (up to 7 days)
+        if use_cache and store is not None and len(parsed) < len(series_ids):
+            try:
+                stale_db = store.get_macro_series(series_ids, max_age_seconds=BLS_STALE_MAX_SECONDS)
+                for sid, (val, period, src) in stale_db.items():
+                    if sid not in parsed:
+                        parsed[sid] = (val, period)
+                        _BLS_SOURCE_BY_SERIES[sid] = f"{src} (SQLite Cache)"
+            except Exception:
+                pass
+
+        if parsed:
+            if use_cache:
+                _BLS_CACHE = (now, parsed)
+            return parsed, (None if len(parsed) >= len(series_ids) else bls_err)
+        return {}, bls_err or "Live BLS/FRED series unavailable"
     finally:
         if owns_client:
             await http.aclose()
+
+
+def _has_configured_commercial_search(cfg: Settings) -> bool:
+    return bool(
+        cfg.serpapi_api_key.strip()
+        or cfg.serper_api_key.strip()
+        or (cfg.google_cse_api_key.strip() and cfg.google_cse_cx.strip())
+        or cfg.brave_search_api_key.strip()
+        or cfg.tavily_api_key.strip()
+        or cfg.exa_api_key.strip()
+    )
+
+
+async def _fetch_census_resconst_index(
+    cfg: Settings,
+    http: httpx.AsyncClient,
+) -> Optional[tuple[float, str]]:
+    """Query free US Census Bureau New Residential Construction API when CENSUS_API_KEY is configured."""
+    key = cfg.census_api_key.strip()
+    if not key:
+        return None
+    try:
+        resp = await http.get(
+            _CENSUS_RESCONST_ENDPOINT,
+            params={
+                "get": "cell_value,time_slot_name",
+                "category_code": "PERMITS",
+                "data_type_code": "SINGLE",
+                "seasonally_adj": "yes",
+                "time": "from 2025",
+                "key": key,
+            },
+            timeout=5.5,
+        )
+        if resp.status_code != 200:
+            return None
+        rows = resp.json()
+        if not isinstance(rows, list) or len(rows) < 2:
+            return None
+        for row in reversed(rows[1:]):
+            if not isinstance(row, list) or len(row) < 2:
+                continue
+            try:
+                val = float(row[0])
+                period = str(row[1]).strip()
+                if val > 0:
+                    return val, period
+            except (ValueError, TypeError):
+                continue
+    except Exception:
+        return None
+    return None
+
+
+async def _lookup_onebuild_unit_cost(
+    comp: ExtractedComponentSpec,
+    location: Optional[LocationResponse],
+    cfg: Settings,
+    http: httpx.AsyncClient,
+    baseline_cents: int,
+) -> Optional[tuple[int, str, str]]:
+    """Query optional 1Build GraphQL construction cost API when ONEBUILD_API_KEY is configured."""
+    api_key = cfg.onebuild_api_key.strip()
+    if not api_key:
+        return None
+
+    loc_text = _extract_search_location_hint(location) or "United States"
+    search_term = _compact_component_keywords(comp.name)
+    gql_query = (
+        "query SearchCostItems($term: String!, $state: String) { "
+        "sources(input: { searchTerm: $term, state: $state, page: { limit: 5 } }) { "
+        "nodes { id name unit calculatedUnitRateUsd materialRateUsd laborRateUsd } } }"
+    )
+    # Extract 2-letter US state abbreviation if present in location
+    state_match = re.search(r"\b([A-Z]{2})\b", (location.query if location else "") or "")
+    state_code = state_match.group(1) if state_match else None
+    try:
+        resp = await http.post(
+            _ONEBUILD_GRAPHQL_ENDPOINT,
+            headers={
+                "1build-api-key": api_key,
+                "Content-Type": "application/json",
+            },
+            json={
+                "query": gql_query,
+                "variables": {"term": search_term, "state": state_code},
+            },
+            timeout=6.0,
+        )
+        if resp.status_code != 200:
+            return None
+        nodes = (((resp.json().get("data") or {}).get("sources") or {}).get("nodes")) or []
+        lo_bound = max(50, int(baseline_cents * 0.25))
+        hi_bound = max(lo_bound + 200, int(baseline_cents * 4.5))
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            rate = node.get("materialRateUsd") or node.get("calculatedUnitRateUsd")
+            if rate is None:
+                continue
+            cents = int(round(float(rate) * 100))
+            if lo_bound <= cents <= hi_bound:
+                item_name = str(node.get("name") or search_term)[:64]
+                return cents, f"1Build Construction Cost API ({item_name}, {loc_text})", "https://www.1build.com/api"
+    except Exception:
+        return None
+    return None
 
 
 async def _search_via_configured_api(
     query: str,
     cfg: Settings,
     http: httpx.AsyncClient,
+    *,
+    comp: Optional[ExtractedComponentSpec] = None,
+    location: Optional[LocationResponse] = None,
 ) -> list[dict[str, str]]:
-    """Query optional user-configured Brave / Serper / Tavily search API if keys are provided."""
+    """Query optional user-configured SerpApi / Serper / Brave / Tavily / Exa search APIs when keys exist."""
+    country = (location.country_code if location else "US").upper()
+
+    # 1. SerpApi (Direct Home Depot shelf SKU engine + Google Shopping)
+    if cfg.serpapi_api_key.strip():
+        serp_key = cfg.serpapi_api_key.strip()
+        short_q = _compact_component_keywords(comp.name) if comp else query
+        try:
+            # Prefer Home Depot direct engine for US physical materials, else Google Shopping
+            use_hd = (
+                country in ("US", "")
+                and comp is not None
+                and comp.category not in ("permits_approvals", "debris_waste", "sitework")
+            )
+            params: dict[str, Any] = {
+                "api_key": serp_key,
+                "engine": "home_depot" if use_hd else "google_shopping",
+                "q": short_q if use_hd else query,
+            }
+            if not use_hd:
+                params["gl"] = country.lower() if len(country) == 2 else "us"
+                params["hl"] = "en"
+            resp = await http.get(_SERPAPI_ENDPOINT, params=params, timeout=7.0)
+            if resp.status_code == 200:
+                body = resp.json()
+                hits: list[dict[str, str]] = []
+                if use_hd:
+                    for item in (body.get("products") or [])[:8]:
+                        if not isinstance(item, dict):
+                            continue
+                        price_val = item.get("price")
+                        price_str = f"${float(price_val):,.2f}" if isinstance(price_val, (int, float)) and price_val > 0 else ""
+                        title = str(item.get("title") or "").strip()
+                        link = str(item.get("link") or "https://www.homedepot.com/").strip()
+                        brand = str(item.get("brand") or "Home Depot").strip()
+                        if title and price_str:
+                            hits.append({
+                                "title": title,
+                                "url": link,
+                                "snippet": f"{brand} Home Depot retail price {price_str} per {_human_unit_phrase(comp.unit) if comp else 'unit'}",
+                            })
+                for item in (body.get("shopping_results") or [])[:8]:
+                    if not isinstance(item, dict):
+                        continue
+                    price_str = str(item.get("price") or "").strip()
+                    if not price_str and isinstance(item.get("extracted_price"), (int, float)):
+                        price_str = f"${float(item['extracted_price']):,.2f}"
+                    title = str(item.get("title") or "").strip()
+                    link = str(item.get("product_link") or item.get("link") or "").strip()
+                    source = str(item.get("source") or "Online Retailer").strip()
+                    if title and price_str and link:
+                        hits.append({
+                            "title": f"{title} - {source}",
+                            "url": link,
+                            "snippet": f"{source} live shopping price {price_str}",
+                        })
+                if hits:
+                    return hits
+        except Exception:
+            pass
+
+    # 2. Serper.dev (Google Shopping + Google Organic Search JSON)
+    if cfg.serper_api_key.strip():
+        serper_key = cfg.serper_api_key.strip()
+        serper_headers = {"X-API-KEY": serper_key, "Content-Type": "application/json"}
+        combined_hits: list[dict[str, str]] = []
+        try:
+            shop_q = (
+                f"{_compact_component_keywords(comp.name)} {_human_unit_phrase(comp.unit)}"
+                if comp and comp.category not in ("permits_approvals", "debris_waste")
+                else query
+            )
+            shop_resp = await http.post(
+                _SERPER_SHOPPING_ENDPOINT,
+                json={"q": shop_q, "num": 6, "gl": country.lower() if len(country) == 2 else "us"},
+                headers=serper_headers,
+                timeout=6.0,
+            )
+            if shop_resp.status_code == 200:
+                for item in (shop_resp.json().get("shopping") or [])[:6]:
+                    if not isinstance(item, dict):
+                        continue
+                    price_str = str(item.get("price") or "").strip()
+                    link = str(item.get("link") or "").strip()
+                    src = str(item.get("source") or "Retailer").strip()
+                    title = str(item.get("title") or "").strip()
+                    if price_str and link:
+                        combined_hits.append({
+                            "title": f"{title} - {src}",
+                            "url": link,
+                            "snippet": f"{src} price {price_str}",
+                        })
+        except Exception:
+            pass
+        try:
+            resp = await http.post(
+                _SERPER_SEARCH_ENDPOINT,
+                json={"q": query, "num": 8},
+                headers=serper_headers,
+                timeout=6.0,
+            )
+            if resp.status_code == 200:
+                organic = resp.json().get("organic") or []
+                for item in organic:
+                    if isinstance(item, dict):
+                        combined_hits.append({
+                            "title": str(item.get("title") or ""),
+                            "url": str(item.get("link") or ""),
+                            "snippet": str(item.get("snippet") or ""),
+                        })
+        except Exception:
+            pass
+        if combined_hits:
+            return combined_hits
+
+    # 2b. Google Custom Search JSON API (FREE 100 queries/day forever when key + cx exist)
+    if cfg.google_cse_api_key.strip() and cfg.google_cse_cx.strip():
+        try:
+            resp = await http.get(
+                _GOOGLE_CSE_ENDPOINT,
+                params={
+                    "key": cfg.google_cse_api_key.strip(),
+                    "cx": cfg.google_cse_cx.strip(),
+                    "q": query,
+                    "num": 8,
+                },
+                timeout=6.0,
+            )
+            if resp.status_code == 200:
+                items = resp.json().get("items") or []
+                out_gcse = [
+                    {
+                        "title": str(item.get("title") or ""),
+                        "url": str(item.get("link") or ""),
+                        "snippet": str(item.get("snippet") or ""),
+                    }
+                    for item in items
+                    if isinstance(item, dict) and item.get("link")
+                ]
+                if out_gcse:
+                    return out_gcse
+        except Exception:
+            pass
+
+    # 3. Brave Search API
     if cfg.brave_search_api_key.strip():
         try:
             resp = await http.get(
@@ -491,28 +966,7 @@ async def _search_via_configured_api(
         except Exception:
             pass
 
-    if cfg.serper_api_key.strip():
-        try:
-            resp = await http.post(
-                _SERPER_SEARCH_ENDPOINT,
-                json={"q": query, "num": 8},
-                headers={"X-API-KEY": cfg.serper_api_key.strip(), "Content-Type": "application/json"},
-                timeout=6.0,
-            )
-            if resp.status_code == 200:
-                organic = resp.json().get("organic") or []
-                return [
-                    {
-                        "title": str(item.get("title") or ""),
-                        "url": str(item.get("link") or ""),
-                        "snippet": str(item.get("snippet") or ""),
-                    }
-                    for item in organic
-                    if isinstance(item, dict)
-                ]
-        except Exception:
-            pass
-
+    # 4. Tavily Search API
     if cfg.tavily_api_key.strip():
         try:
             resp = await http.post(
@@ -534,13 +988,47 @@ async def _search_via_configured_api(
         except Exception:
             pass
 
+    # 5. Exa Semantic Search API
+    if cfg.exa_api_key.strip():
+        try:
+            resp = await http.post(
+                _EXA_SEARCH_ENDPOINT,
+                headers={
+                    "x-api-key": cfg.exa_api_key.strip(),
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "query": query,
+                    "numResults": 8,
+                    "contents": {"highlights": {"numSentences": 3}},
+                },
+                timeout=6.5,
+            )
+            if resp.status_code == 200:
+                results = resp.json().get("results") or []
+                out_exa: list[dict[str, str]] = []
+                for item in results:
+                    if not isinstance(item, dict):
+                        continue
+                    hl = item.get("highlights")
+                    snippet = " ".join(str(x) for x in hl) if isinstance(hl, list) else str(item.get("text") or "")
+                    out_exa.append({
+                        "title": str(item.get("title") or ""),
+                        "url": str(item.get("url") or ""),
+                        "snippet": snippet[:320],
+                    })
+                if out_exa:
+                    return out_exa
+        except Exception:
+            pass
+
     return []
 
 
 def _ddgs_search_sync(query: str, max_results: int = 8) -> list[dict[str, str]]:
     from ddgs import DDGS  # lazy import so graceful fallback works if not installed
 
-    with DDGS(timeout=6) as ddgs:
+    with DDGS(timeout=4.5) as ddgs:
         raw = list(ddgs.text(query, max_results=max_results))
     out: list[dict[str, str]] = []
     for item in raw:
@@ -566,32 +1054,89 @@ async def _search_web_snippets(
     semaphore: asyncio.Semaphore,
     http: httpx.AsyncClient,
     use_cache: bool = True,
+    country_code: str = "US",
+    comp: Optional[ExtractedComponentSpec] = None,
+    location: Optional[LocationResponse] = None,
+    stage_deadline: Optional[float] = None,
 ) -> tuple[list[dict[str, str]], Optional[str]]:
     now = time.monotonic()
-    cache_key = query.lower().strip()
+    has_comm = _has_configured_commercial_search(cfg)
+    cache_key = f"{'api' if has_comm else 'free'}::{query.lower().strip()}"
     if use_cache and cache_key in _WEB_SEARCH_CACHE:
         ts, cached = _WEB_SEARCH_CACHE[cache_key]
         if (now - ts) < _WEB_SEARCH_CACHE_TTL_SECONDS:
             return cached, None
 
+    store = None
+    if use_cache:
+        try:
+            store = get_store(cfg)
+            db_hits = store.get_retailer_snippets(cache_key, max_age_seconds=RETAILER_FRESH_TTL_SECONDS)
+            if db_hits:
+                _WEB_SEARCH_CACHE[cache_key] = (now, db_hits)
+                return db_hits, None
+        except Exception:
+            store = None
+
     async with semaphore:
-        api_hits = await _search_via_configured_api(query, cfg, http)
+        if stage_deadline is not None and (stage_deadline - time.monotonic()) < 1.5:
+            # Stage budget nearly elapsed; fall back to stale SQLite cache instead of spawning late threads
+            if use_cache and store is not None:
+                try:
+                    stale_hits = store.get_retailer_snippets(cache_key, max_age_seconds=RETAILER_STALE_MAX_SECONDS)
+                    if stale_hits:
+                        return stale_hits, None
+                except Exception:
+                    pass
+            return [], "Online retailer search stage budget reached"
+
+        api_hits = await _search_via_configured_api(query, cfg, http, comp=comp, location=location)
         if api_hits:
             filtered = [h for h in api_hits if h.get("url") and not _is_ad_url(h["url"])]
             if use_cache and filtered:
                 _WEB_SEARCH_CACHE[cache_key] = (now, filtered)
+                if store is not None:
+                    try:
+                        store.save_retailer_snippets(cache_key, query, country_code, filtered)
+                    except Exception:
+                        pass
             return filtered, None
 
-        try:
-            ddgs_hits = await asyncio.wait_for(
-                run_in_io_pool(_ddgs_search_sync, query, 6),
-                timeout=5.5,
-            )
-            if use_cache and ddgs_hits:
+        ddgs_err: Optional[str] = None
+        ddgs_hits: list[dict[str, str]] = []
+        remaining = (stage_deadline - time.monotonic()) if stage_deadline is not None else 5.0
+        if remaining >= 2.2:
+            try:
+                ddgs_hits = await asyncio.wait_for(
+                    run_in_search_pool(_ddgs_search_sync, query, 6),
+                    timeout=min(5.0, max(2.0, remaining - 0.3)),
+                )
+            except Exception as exc:
+                ddgs_err = f"Online retailer search error: {type(exc).__name__}: {exc}"
+        else:
+            ddgs_err = "Online retailer search stage budget reached"
+
+        if ddgs_hits:
+            if use_cache:
                 _WEB_SEARCH_CACHE[cache_key] = (now, ddgs_hits)
+                if store is not None:
+                    try:
+                        store.save_retailer_snippets(cache_key, query, country_code, ddgs_hits)
+                    except Exception:
+                        pass
             return ddgs_hits, None
-        except Exception as exc:
-            return [], f"Online retailer search error: {type(exc).__name__}: {exc}"
+
+        # Graceful SQLite stale fallback (up to 72h) when live web search temporarily throttles
+        if use_cache and store is not None:
+            try:
+                stale_hits = store.get_retailer_snippets(cache_key, max_age_seconds=RETAILER_STALE_MAX_SECONDS)
+                if stale_hits:
+                    _WEB_SEARCH_CACHE[cache_key] = (now, stale_hits)
+                    return stale_hits, None
+            except Exception:
+                pass
+
+        return [], ddgs_err
 
 
 def extract_retailer_quotes_from_snippets(
@@ -906,10 +1451,10 @@ async def price_components_and_labor(
             use_cache=use_bls_cache,
         )
 
-    semaphore = asyncio.Semaphore(10)
+    semaphore = asyncio.Semaphore(6)
     owns_web = web_client is None
     http_web = web_client or httpx.AsyncClient(
-        timeout=4.5,
+        timeout=5.0,
         headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BuilderCostEstimator/1.0"},
         follow_redirects=True,
     )
@@ -928,17 +1473,27 @@ async def price_components_and_labor(
 
     snippets_by_idx: dict[int, list[dict[str, str]]] = {}
     quotes_by_idx: dict[int, list[RetailerQuote]] = {}
+    onebuild_by_idx: dict[int, tuple[int, str, str]] = {}
     web_err_by_idx: dict[int, Optional[str]] = {}
     ai_prices_by_idx: dict[int, tuple[int, int, int, Optional[str]]] = {}
 
     try:
         if allow_live_pricing:
-            web_ok, probe_err = await _probe_live_web_reachable(http_web)
+            # Commercial search API keys or 1Build API bypass Bing reachability probe
+            has_paid_pricing_api = _has_configured_commercial_search(cfg) or bool(cfg.onebuild_api_key.strip())
+            web_ok, probe_err = (True, None) if has_paid_pricing_api else await _probe_live_web_reachable(http_web)
             if not web_ok:
                 for idx in range(len(components)):
                     web_err_by_idx[idx] = probe_err
             else:
+                stage_deadline = time.monotonic() + (18.0 if has_paid_pricing_api else 14.0)
+
                 async def _search_one(idx: int, comp: ExtractedComponentSpec) -> None:
+                    if cfg.onebuild_api_key.strip():
+                        ob_hit = await _lookup_onebuild_unit_cost(comp, location, cfg, http_web, baselines_by_idx[idx])
+                        if ob_hit is not None:
+                            onebuild_by_idx[idx] = ob_hit
+                            return
                     query = _build_retailer_search_query(comp, location=location)
                     snippets, err = await _search_web_snippets(
                         query,
@@ -946,18 +1501,24 @@ async def price_components_and_labor(
                         semaphore=semaphore,
                         http=http_web,
                         use_cache=use_bls_cache,
+                        country_code=(location.country_code if location else "US"),
+                        comp=comp,
+                        location=location,
+                        stage_deadline=stage_deadline,
                     )
                     snippets_by_idx[idx] = snippets
                     web_err_by_idx[idx] = err
                     quotes_by_idx[idx] = extract_retailer_quotes_from_snippets(snippets, baselines_by_idx[idx])
 
-                # Cap overall live retailer search stage to 14.5s across 10 parallel workers
+                # Higher throughput when commercial search keys are active, balanced 6-worker pacing when keyless
+                if has_paid_pricing_api:
+                    semaphore = asyncio.Semaphore(8)
                 tasks = [asyncio.create_task(_search_one(i, c)) for i, c in enumerate(components)]
-                done, pending = await asyncio.wait(tasks, timeout=14.5)
+                done, pending = await asyncio.wait(tasks, timeout=max(2.0, stage_deadline - time.monotonic() + 0.5))
                 for task in pending:
                     task.cancel()
                 if pending:
-                    await asyncio.gather(*pending, return_exceptions=True)
+                    await asyncio.wait(pending, timeout=1.0)
 
                 # Run capable AI search-model synthesis when fast paid provider is active, OR on local Ollama
                 # only when fewer than 2 deterministic live quotes were extracted (avoids slow extra CPU LLM pass).
@@ -989,8 +1550,32 @@ async def price_components_and_labor(
         baseline_cents, series_id, ppi_ref = meta_by_idx[idx]
         low_f, high_f = _CATEGORY_TIER_SPREADS.get(comp.category, (0.80, 1.35))
         quotes = quotes_by_idx.get(idx) or []
+        onebuild_hit = onebuild_by_idx.get(idx)
         ai_hit = ai_prices_by_idx.get(idx)
         snippets = snippets_by_idx.get(idx) or []
+
+        if allow_live_pricing and onebuild_hit is not None:
+            ob_cents, ob_src, ob_url = onebuild_hit
+            priced_materials.append(
+                PricedMaterial(
+                    name=comp.name,
+                    category=comp.category,
+                    specification=comp.specification,
+                    quantity=comp.quantity,
+                    unit=comp.unit,
+                    base_unit_cost_cents=max(1, ob_cents),
+                    pricing_source="live_api",
+                    source_name=ob_src,
+                    source_url=ob_url,
+                    fallback_reason=None,
+                    low_unit_cost_cents=max(1, int(round(ob_cents * low_f))),
+                    high_unit_cost_cents=max(ob_cents, int(round(ob_cents * high_f))),
+                    retailer_quotes=(),
+                    search_model_used=None,
+                    static_baseline_cents=baseline_cents,
+                )
+            )
+            continue
 
         if allow_live_pricing and (quotes or ai_hit):
             if ai_hit is not None:
@@ -1055,6 +1640,13 @@ async def price_components_and_labor(
             latest_ppi, period_label = bls_data[series_id]
             ratio = max(0.65, min(1.85, latest_ppi / max(1.0, ppi_ref)))
             adj_cents = max(1, int(round(baseline_cents * ratio)))
+            macro_src = _BLS_SOURCE_BY_SERIES.get(series_id, "US BLS Public API")
+            if "FRED" in macro_src:
+                macro_url = f"https://fred.stlouisfed.org/series/{series_id}"
+            elif "Census" in macro_src:
+                macro_url = "https://www.census.gov/construction/nrc/"
+            else:
+                macro_url = f"{_BLS_ENDPOINT}{series_id}"
             priced_materials.append(
                 PricedMaterial(
                     name=comp.name,
@@ -1064,8 +1656,8 @@ async def price_components_and_labor(
                     unit=comp.unit,
                     base_unit_cost_cents=adj_cents,
                     pricing_source="live_api",
-                    source_name=f"US BLS Public API ({series_id}, {period_label})".strip(),
-                    source_url=f"{_BLS_ENDPOINT}{series_id}",
+                    source_name=f"{macro_src} ({series_id}, {period_label})".strip(),
+                    source_url=macro_url,
                     fallback_reason=None,
                     low_unit_cost_cents=max(1, int(round(adj_cents * low_f))),
                     high_unit_cost_cents=max(adj_cents, int(round(adj_cents * high_f))),
@@ -1132,17 +1724,24 @@ async def price_components_and_labor(
     for hint in labor_hints:
         raw_default_cents, series_id, factor = _baseline_for_trade(hint.trade)
         default_cents = max(1, int(round(raw_default_cents * year_esc)))
-        if allow_live_pricing and series_id in bls_data:
-            hourly_usd, period_label = bls_data[series_id]
+        resolved_sid = series_id if series_id in bls_data else ("CES2000000003" if "CES2000000003" in bls_data else None)
+        if allow_live_pricing and resolved_sid is not None:
+            hourly_usd, period_label = bls_data[resolved_sid]
             base_cents = max(1, int(round(hourly_usd * 100.0 * _LABOR_BURDEN_FACTOR * factor)))
+            macro_src = _BLS_SOURCE_BY_SERIES.get(resolved_sid, "US BLS Public API")
+            macro_url = (
+                f"https://fred.stlouisfed.org/series/{resolved_sid}"
+                if "FRED" in macro_src
+                else f"{_BLS_ENDPOINT}{resolved_sid}"
+            )
             priced_labor.append(
                 PricedLabor(
                     trade=hint.trade,
                     hours=hint.hours,
                     base_hourly_rate_cents=base_cents,
                     pricing_source="live_api",
-                    source_name=f"US BLS Burdened Subcontractor Rate ({series_id}, {period_label})".strip(),
-                    source_url=f"{_BLS_ENDPOINT}{series_id}",
+                    source_name=f"{macro_src} Burdened Rate ({resolved_sid}, {period_label})".strip(),
+                    source_url=macro_url,
                     fallback_reason=None,
                 )
             )
@@ -1155,7 +1754,7 @@ async def price_components_and_labor(
                     pricing_source="regional_baseline_fallback",
                     source_name="BuilderCost Burdened Trade Labor Baseline",
                     source_url=None,
-                    fallback_reason=bls_err or "Live BLS wage lookup unavailable",
+                    fallback_reason=bls_err or "Live BLS/FRED wage lookup unavailable",
                 )
             )
 

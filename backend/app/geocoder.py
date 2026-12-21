@@ -369,6 +369,7 @@ async def _get_fx_rate(
     currency_code: str,
     client: Optional[httpx.AsyncClient] = None,
     allow_live_network: bool = True,
+    settings: Optional[Settings] = None,
 ) -> tuple[float, str]:
     global _FX_CACHE
     code = currency_code.upper()
@@ -378,8 +379,11 @@ async def _get_fx_rate(
     if not allow_live_network:
         return _STATIC_FX_RATES.get(code, 1.0), "static_fx_fallback"
 
+    cfg = settings or get_settings()
+    ex_key = cfg.exchangerate_api_key.strip()
+
     now = time.monotonic()
-    if _FX_CACHE is not None and (now - _FX_CACHE[0]) < _FX_TTL_SECONDS:
+    if not ex_key and _FX_CACHE is not None and (now - _FX_CACHE[0]) < _FX_TTL_SECONDS:
         rates = _FX_CACHE[1]
         if code in rates:
             return round(float(rates[code]), 4), "live_fx"
@@ -387,7 +391,25 @@ async def _get_fx_rate(
     owns_client = client is None
     http = client or httpx.AsyncClient(timeout=5.0)
     try:
-        # 1. Try open.er-api.com first (covers 160+ world currencies including NGN, GHS, KES, AED, ZAR)
+        # 0. Try optional free ExchangeRate-API key (1,500 req/mo, Bearer auth header) when configured
+        if ex_key:
+            try:
+                resp = await http.get(
+                    "https://v6.exchangerate-api.com/v6/latest/USD",
+                    headers={"Authorization": f"Bearer {ex_key}"},
+                )
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    rates = payload.get("conversion_rates") or payload.get("rates") or {}
+                    if isinstance(rates, dict) and rates:
+                        parsed = {str(k).upper(): float(v) for k, v in rates.items() if isinstance(v, (int, float))}
+                        _FX_CACHE = (now, parsed)
+                        if code in parsed:
+                            return round(parsed[code], 4), "exchangerate_api_live"
+            except Exception:
+                pass
+
+        # 1. Try keyless open.er-api.com (covers 160+ world currencies including NGN, GHS, KES, AED, ZAR)
         try:
             resp = await http.get("https://open.er-api.com/v6/latest/USD")
             if resp.status_code == 200:
@@ -418,6 +440,56 @@ async def _get_fx_rate(
             await http.aclose()
 
     return _STATIC_FX_RATES.get(code, 1.0), "static_fx_fallback"
+
+
+async def _query_geoapify(query: str, api_key: str, client: httpx.AsyncClient) -> Optional[dict[str, Any]]:
+    """Free Geoapify Geocoding API (3,000 req/day) when GEOAPIFY_API_KEY is configured."""
+    if not api_key:
+        return None
+    resp = await client.get(
+        "https://api.geoapify.com/v1/geocode/search",
+        params={"text": query, "limit": 1, "format": "json", "apiKey": api_key},
+    )
+    if resp.status_code != 200:
+        return None
+    results = resp.json().get("results") or []
+    if not isinstance(results, list) or not results:
+        return None
+    top = results[0]
+    cc = str(top.get("country_code") or "us").upper()
+    return {
+        "display_name": str(top.get("formatted") or query),
+        "country_code": cc,
+        "latitude": float(top["lat"]),
+        "longitude": float(top["lon"]),
+        "geocode_source": "geoapify",
+    }
+
+
+async def _query_opencage(query: str, api_key: str, client: httpx.AsyncClient) -> Optional[dict[str, Any]]:
+    """Free OpenCage Geocoding API (2,500 req/day) when OPENCAGE_API_KEY is configured."""
+    if not api_key:
+        return None
+    resp = await client.get(
+        "https://api.opencagedata.com/geocode/v1/json",
+        params={"q": query, "limit": 1, "no_annotations": 1, "key": api_key},
+    )
+    if resp.status_code != 200:
+        return None
+    results = resp.json().get("results") or []
+    if not isinstance(results, list) or not results:
+        return None
+    top = results[0]
+    geom = top.get("geometry") or {}
+    comp = top.get("components") or {}
+    cc = str(comp.get("country_code") or "us").upper()
+    return {
+        "display_name": str(top.get("formatted") or query),
+        "country_code": cc,
+        "latitude": float(geom["lat"]),
+        "longitude": float(geom["lng"]),
+        "geocode_source": "opencage",
+    }
 
 
 async def _query_nominatim(query: str, user_agent: str, client: httpx.AsyncClient) -> Optional[dict[str, Any]]:
@@ -555,16 +627,35 @@ async def geocode_location(
     cache_key = cleaned.lower()
 
     geo_data = _GEOCODE_CACHE.get(cache_key)
+    if geo_data is None and allow_live_network:
+        try:
+            from app.persistence import get_store
+
+            db_geo = get_store(cfg).get_geocode(cache_key)
+            if db_geo is not None:
+                geo_data = db_geo
+                _GEOCODE_CACHE[cache_key] = db_geo
+        except Exception:
+            pass
+
     if geo_data is None:
         if allow_live_network:
             owns_client = client is None
             http = client or httpx.AsyncClient(timeout=6.0)
             try:
-                for fn in (
-                    lambda: _query_nominatim(cleaned, cfg.nominatim_user_agent, http),
-                    lambda: _query_photon(cleaned, http),
-                    lambda: _query_open_meteo(cleaned, http),
-                ):
+                providers = []
+                if cfg.geoapify_api_key.strip():
+                    providers.append(lambda: _query_geoapify(cleaned, cfg.geoapify_api_key.strip(), http))
+                if cfg.opencage_api_key.strip():
+                    providers.append(lambda: _query_opencage(cleaned, cfg.opencage_api_key.strip(), http))
+                providers.extend(
+                    [
+                        lambda: _query_nominatim(cleaned, cfg.nominatim_user_agent, http),
+                        lambda: _query_photon(cleaned, http),
+                        lambda: _query_open_meteo(cleaned, http),
+                    ]
+                )
+                for fn in providers:
                     try:
                         geo_data = await fn()
                         if geo_data is not None:
@@ -579,6 +670,13 @@ async def geocode_location(
             geo_data = _query_gazetteer(cleaned)
 
         _GEOCODE_CACHE[cache_key] = geo_data
+        if geo_data.get("geocode_source") != "built_in_gazetteer":
+            try:
+                from app.persistence import get_store
+
+                get_store(cfg).save_geocode(cache_key, geo_data)
+            except Exception:
+                pass
 
     mat_bps, lab_bps, native_currency_code = _resolve_multipliers(
         cleaned,
@@ -595,6 +693,7 @@ async def geocode_location(
         effective_currency,
         client=client if allow_live_network else None,
         allow_live_network=allow_live_network,
+        settings=cfg,
     )
 
     return LocationResponse(

@@ -468,6 +468,9 @@ def make_backend_client(monkeypatch: pytest.MonkeyPatch, ollama_url: Optional[st
     if not os.environ.get("RL_DB_PATH"):
         tmp_rl = Path(tempfile.gettempdir()) / f"buildercost_test_rl_{_uuid.uuid4().hex[:10]}.db"
         monkeypatch.setenv("RL_DB_PATH", str(tmp_rl))
+    if not os.environ.get("APP_DB_PATH"):
+        tmp_app = Path(tempfile.gettempdir()) / f"buildercost_test_app_{_uuid.uuid4().hex[:10]}.db"
+        monkeypatch.setenv("APP_DB_PATH", str(tmp_app))
     # Clear cached settings if backend exposes get_settings()
     if "app.config" in sys.modules:
         cfg_mod = sys.modules["app.config"]

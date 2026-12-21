@@ -33,6 +33,7 @@ from app.geocoder import geocode_location, list_supported_currencies
 from app.lean_bridge import is_lean_validator_ready, validate_with_lean
 from app.ollama_provisioner import check_ollama_reachable, detect_host_hardware, inspect_ollama, provision_ollama
 from app.parallel_runner import get_worker_counts, run_in_io_pool
+from app.persistence import get_store, is_valid_estimate_id
 from app.pricing_engine import (
     fetch_bls_series,
     price_components_and_labor,
@@ -47,6 +48,7 @@ from app.schemas import (
     CurrencyInfo,
     DiagramInfo,
     DiagramInspectResponse,
+    EstimateAgreementsRequest,
     EstimateRecalculateRequest,
     EstimateRecalculateResponse,
     EstimateResponse,
@@ -59,7 +61,9 @@ from app.schemas import (
     OllamaProvisionRequest,
     OllamaProvisionResponse,
     PaidProviderPublicStatus,
+    PersistenceStatusResponse,
     PipelineTimingInfo,
+    PricingApiPublicStatus,
     ProvidersStatusResponse,
     RLFeedbackItem,
     RLFeedbackRequest,
@@ -67,6 +71,8 @@ from app.schemas import (
     RLStatusResponse,
     ReportCertificate,
     ReportVerifyRequest,
+    SavedEstimateListResponse,
+    SavedEstimateSummary,
     TierEstimate,
     ToolsProvisionRequest,
     ToolsProvisionResponse,
@@ -132,11 +138,16 @@ async def providers_status(cfg: Settings = Depends(get_settings)) -> ProvidersSt
     paid_models = {
         name: PaidProviderPublicStatus(**info) for name, info in paid_raw.items()
     }
+    pricing_raw = cfg.pricing_api_public_status()
+    pricing_models = {
+        name: PricingApiPublicStatus(**info) for name, info in pricing_raw.items()
+    }
     return ProvidersStatusResponse(
         default_provider=cfg.paid_ai_provider.strip() or "ollama",
         host_hardware=hw,
         ollama=ollama_info,
         paid_providers=paid_models,
+        pricing_apis=pricing_models,
     )
 
 
@@ -221,6 +232,88 @@ async def rl_export_jsonl(min_reward: float = 0.25, cfg: Settings = Depends(get_
         media_type="application/x-ndjson",
         headers={"Content-Disposition": 'attachment; filename="buildercost_rl_trajectories.jsonl"'},
     )
+
+
+@app.get("/api/persistence/status", response_model=PersistenceStatusResponse)
+async def persistence_status(cfg: Settings = Depends(get_settings)) -> PersistenceStatusResponse:
+    return PersistenceStatusResponse(**get_store(cfg).get_status())
+
+
+@app.get("/api/estimates", response_model=SavedEstimateListResponse)
+async def list_saved_estimates(
+    limit: int = 30,
+    cfg: Settings = Depends(get_settings),
+) -> SavedEstimateListResponse:
+    rows = get_store(cfg).list_estimates(limit=limit)
+    summaries = [SavedEstimateSummary(**row) for row in rows]
+    return SavedEstimateListResponse(count=len(summaries), estimates=summaries)
+
+
+@app.get("/api/estimates/{estimate_id}")
+async def get_saved_estimate(
+    estimate_id: str,
+    cfg: Settings = Depends(get_settings),
+):
+    if not is_valid_estimate_id(estimate_id):
+        return JSONResponse(
+            status_code=400,
+            content={"error": "INVALID_ESTIMATE_ID", "message": "Invalid estimate identifier format."},
+        )
+    saved = get_store(cfg).get_estimate(estimate_id)
+    if saved is None:
+        return JSONResponse(
+            status_code=404,
+            content={"error": "ESTIMATE_NOT_FOUND", "message": "Saved estimate was not found in SQLite storage."},
+        )
+    return JSONResponse(status_code=200, content=saved)
+
+
+@app.patch("/api/estimates/{estimate_id}/agreements")
+async def autosave_estimate_agreements(
+    estimate_id: str,
+    body: EstimateAgreementsRequest,
+    cfg: Settings = Depends(get_settings),
+):
+    if not is_valid_estimate_id(estimate_id):
+        return JSONResponse(
+            status_code=400,
+            content={"error": "INVALID_ESTIMATE_ID", "message": "Invalid estimate identifier format."},
+        )
+    updated = get_store(cfg).update_estimate_agreements(
+        estimate_id,
+        agreed_materials=body.agreed_materials,
+        agreed_labor=body.agreed_labor,
+    )
+    if not updated:
+        return JSONResponse(
+            status_code=404,
+            content={"error": "ESTIMATE_NOT_FOUND", "message": "Saved estimate was not found in SQLite storage."},
+        )
+    return {
+        "saved": True,
+        "estimate_id": estimate_id,
+        "agreed_materials_count": len(set(body.agreed_materials)),
+        "agreed_labor_count": len(set(body.agreed_labor)),
+    }
+
+
+@app.delete("/api/estimates/{estimate_id}")
+async def delete_saved_estimate(
+    estimate_id: str,
+    cfg: Settings = Depends(get_settings),
+):
+    if not is_valid_estimate_id(estimate_id):
+        return JSONResponse(
+            status_code=400,
+            content={"error": "INVALID_ESTIMATE_ID", "message": "Invalid estimate identifier format."},
+        )
+    deleted = get_store(cfg).delete_estimate(estimate_id)
+    if not deleted:
+        return JSONResponse(
+            status_code=404,
+            content={"error": "ESTIMATE_NOT_FOUND", "message": "Saved estimate was not found in SQLite storage."},
+        )
+    return {"deleted": True, "estimate_id": estimate_id}
 
 
 @app.post("/api/diagram/inspect", response_model=DiagramInspectResponse)
@@ -453,7 +546,7 @@ async def recalculate_estimate_endpoint(
             rl_updates_applied = 0
 
     active_res = getattr(tiers_payload, body.active_tier)
-    return EstimateRecalculateResponse(
+    recalc_response = EstimateRecalculateResponse(
         estimate_id=body.estimate_id,
         active_tier=body.active_tier,
         tiers=tiers_payload,
@@ -466,6 +559,16 @@ async def recalculate_estimate_endpoint(
         overrides_applied=overrides_applied,
         rl_updates_applied=rl_updates_applied,
     )
+    try:
+        get_store(cfg).update_estimate_recalculation(
+            body.estimate_id,
+            recalc_response.model_dump(),
+            building_summary=body.building_summary.model_dump(),
+            location=body.location.model_dump(),
+        )
+    except Exception:
+        pass
+    return recalc_response
 
 
 @app.post("/api/estimate", response_model=EstimateResponse)
@@ -495,8 +598,44 @@ async def estimate_build_cost(
     override_area: str = Form(""),
     override_area_unit: str = Form("sq_ft"),
     override_stories: str = Form(""),
+    bls_api_key: str = Form(""),
+    fred_api_key: str = Form(""),
+    census_api_key: str = Form(""),
+    google_cse_api_key: str = Form(""),
+    google_cse_cx: str = Form(""),
+    geoapify_api_key: str = Form(""),
+    opencage_api_key: str = Form(""),
+    exchangerate_api_key: str = Form(""),
+    serpapi_api_key: str = Form(""),
+    serper_api_key: str = Form(""),
+    brave_search_api_key: str = Form(""),
+    tavily_api_key: str = Form(""),
+    exa_api_key: str = Form(""),
+    onebuild_api_key: str = Form(""),
     cfg: Settings = Depends(get_settings),
 ):
+    # Apply optional per-request free/paid pricing, geocoding, FX & market API keys in memory ONLY
+    pricing_key_updates: dict[str, str] = {}
+    for field_name, raw_val in (
+        ("bls_api_key", bls_api_key),
+        ("fred_api_key", fred_api_key),
+        ("census_api_key", census_api_key),
+        ("google_cse_api_key", google_cse_api_key),
+        ("google_cse_cx", google_cse_cx),
+        ("geoapify_api_key", geoapify_api_key),
+        ("opencage_api_key", opencage_api_key),
+        ("exchangerate_api_key", exchangerate_api_key),
+        ("serpapi_api_key", serpapi_api_key),
+        ("serper_api_key", serper_api_key),
+        ("brave_search_api_key", brave_search_api_key),
+        ("tavily_api_key", tavily_api_key),
+        ("exa_api_key", exa_api_key),
+        ("onebuild_api_key", onebuild_api_key),
+    ):
+        cleaned_key = (raw_val or "").strip()
+        if cleaned_key:
+            pricing_key_updates[field_name] = cleaned_key
+    effective_cfg = cfg.model_copy(update=pricing_key_updates) if pricing_key_updates else cfg
     t_total_start = time.monotonic()
     t_diag_start = time.monotonic()
     try:
@@ -600,14 +739,14 @@ async def estimate_build_cost(
         res = await geocode_location(
             effective_location_query,
             display_currency=build_spec.display_currency,
-            settings=cfg,
+            settings=effective_cfg,
             allow_live_network=allow_live_pricing,
         )
         return res, int(round((time.monotonic() - t0) * 1000))
 
     async def _warm_bls():
         if allow_live_pricing:
-            await fetch_bls_series(settings=cfg, use_cache=True)
+            await fetch_bls_series(settings=effective_cfg, use_cache=True)
 
     try:
         (extraction, ai_ms), (loc_result, geocode_ms), _ = await asyncio.gather(
@@ -633,7 +772,7 @@ async def estimate_build_cost(
                 loc_result = await geocode_location(
                     detected_addr,
                     display_currency=build_spec.display_currency,
-                    settings=cfg,
+                    settings=effective_cfg,
                     allow_live_network=allow_live_pricing,
                 )
                 geocode_ms += int(round((time.monotonic() - t_regeo) * 1000))
@@ -655,7 +794,7 @@ async def estimate_build_cost(
         components=synthesized_data.components,
         labor_hints=synthesized_data.labor_hints,
         allow_live_pricing=allow_live_pricing,
-        settings=cfg,
+        settings=effective_cfg,
         location=loc_result,
         ai_provider=extraction.provider_used.provider,
         search_model=extraction.provider_used.search_model or extraction.provider_used.reasoning_model,
@@ -817,7 +956,7 @@ async def estimate_build_cost(
     total_ms = int(round((time.monotonic() - t_total_start) * 1000))
     workers = get_worker_counts()
 
-    return EstimateResponse(
+    response_obj = EstimateResponse(
         estimate_id=estimate_id,
         diagram=DiagramInfo(
             filename=loaded_diagram.filename,
@@ -856,3 +995,8 @@ async def estimate_build_cost(
         rl_step=rl_step,
         benchmark_comparison=benchmark_comp,
     )
+    try:
+        get_store(cfg).save_estimate(response_obj.model_dump(), active_tier="medium", overrides_applied=0)
+    except Exception:
+        pass
+    return response_obj

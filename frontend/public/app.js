@@ -47,7 +47,9 @@
   const clearSessionBtn = document.getElementById('clear-session-btn');
   const clearSessionBarBtn = document.getElementById('clear-session-bar-btn');
   const sessionStatusBadge = document.getElementById('session-status-badge');
+  const saveEstimateBtn = document.getElementById('save-estimate-btn');
   const recentSessionsSelect = document.getElementById('recent-sessions-select');
+  const deleteSavedEstimateBtn = document.getElementById('delete-saved-estimate-btn');
   const crumbButtons = document.querySelectorAll('.crumb-btn[data-crumb]');
   const quickJumpButtons = document.querySelectorAll('.jump-pill[data-jump]');
   const backToTopBtn = document.getElementById('back-to-top-btn');
@@ -59,6 +61,12 @@
   const themeToggleLabel = document.getElementById('theme-toggle-label');
   const themeSettingsBtn = document.getElementById('theme-settings-btn');
   const themeSettingsPanel = document.getElementById('theme-settings-panel');
+  const apiSettingsBtn = document.getElementById('api-settings-btn');
+  const apiSettingsBtnLabel = document.getElementById('api-settings-btn-label');
+  const apiSettingsPanel = document.getElementById('api-settings-panel');
+  const apiKeysClearBtn = document.getElementById('api-keys-clear-btn');
+  const apiSettingsCloseBtn = document.getElementById('api-settings-close-btn');
+  const openApiSettingsCardBtn = document.getElementById('open-api-settings-card-btn');
   const themeResetBtn = document.getElementById('theme-reset-btn');
   const themeCloseBtn = document.getElementById('theme-close-btn');
   const themeOptionBtns = document.querySelectorAll('.theme-option-btn[data-theme-choice]');
@@ -72,7 +80,29 @@
   const toolPillOllama = document.getElementById('tool-pill-ollama');
   const toolPillPython = document.getElementById('tool-pill-python');
   const toolPillNode = document.getElementById('tool-pill-node');
+  const toolPillSqlite = document.getElementById('tool-pill-sqlite');
   const provisionAllToolsBtn = document.getElementById('provision-all-tools-btn');
+
+  // Optional Free & Paid Pricing/Geocoding/FX API Key inputs (strictly blank by default, memory-only, NEVER persisted!)
+  const pricingApisActiveTag = document.getElementById('pricing-apis-active-tag');
+  const pricingKeyInputs = {
+    fred_api_key: document.getElementById('pricing-key-fred'),
+    bls_api_key: document.getElementById('pricing-key-bls'),
+    census_api_key: document.getElementById('pricing-key-census'),
+    google_cse_api_key: document.getElementById('pricing-key-google-cse'),
+    google_cse_cx: document.getElementById('pricing-key-google-cx'),
+    geoapify_api_key: document.getElementById('pricing-key-geoapify'),
+    opencage_api_key: document.getElementById('pricing-key-opencage'),
+    exchangerate_api_key: document.getElementById('pricing-key-exchangerate'),
+    serper_api_key: document.getElementById('pricing-key-serper'),
+    serpapi_api_key: document.getElementById('pricing-key-serpapi'),
+    tavily_api_key: document.getElementById('pricing-key-tavily'),
+    brave_search_api_key: document.getElementById('pricing-key-brave'),
+    exa_api_key: document.getElementById('pricing-key-exa'),
+    onebuild_api_key: document.getElementById('pricing-key-onebuild'),
+  };
+  let serverConfiguredPricingKeys = new Set();
+  let sqliteSavedEstimates = [];
   const toolsProvisionFeedback = document.getElementById('tools-provision-feedback');
 
   const estimateForm = document.getElementById('estimate-form');
@@ -210,6 +240,7 @@
   const laborCheckAll = document.getElementById('labor-check-all');
   const laborCheckAllBtn = document.getElementById('labor-check-all-btn');
   const reviewAgreementSummary = document.getElementById('review-agreement-summary');
+  const agreementsAutosaveBadge = document.getElementById('agreements-autosave-badge');
   const pendingEditsBadge = document.getElementById('pending-edits-badge');
   const checkAllAgreedBtn = document.getElementById('check-all-agreed-btn');
   const uncheckAllAgreedBtn = document.getElementById('uncheck-all-agreed-btn');
@@ -267,6 +298,10 @@
   let sessionHistory = [];
   const agreedMaterials = new Set();
   const agreedLabor = new Set();
+  let agreementAutosaveTimer = null;
+  let priceAutosaveTimer = null;
+  let recalcInFlight = false;
+  let queuedAutoRecalc = false;
   const pendingMaterialEdits = new Map(); // id -> { quantity, adjusted_unit_display }
   const pendingLaborEdits = new Map();    // id -> { hours, adjusted_rate_display }
 
@@ -292,25 +327,43 @@
   }
 
   function compactEstimateForStorage(data) {
-    if (!data) return null;
+    if (!data || typeof data !== 'object') return null;
     try {
-      const copy = JSON.parse(JSON.stringify(data));
-      // Never persist verification stamps in browser storage; live /api/report/verify regenerates them
-      delete copy.report_certificate;
-      // Keep the room-coded preview when small enough; strip duplicate raw copy if huge to stay inside localStorage quota
-      if (copy.diagram) {
-        const rawLen = (copy.diagram.preview_data_url || '').length;
-        const annLen = (copy.diagram.annotated_preview_data_url || '').length;
+      // Explicit allowlist of non-sensitive estimate fields (never copies verification stamps or secrets)
+      const safeDiagram = data.diagram && typeof data.diagram === 'object'
+        ? JSON.parse(JSON.stringify(data.diagram))
+        : null;
+      if (safeDiagram) {
+        const rawLen = (safeDiagram.preview_data_url || '').length;
+        const annLen = (safeDiagram.annotated_preview_data_url || '').length;
         if (rawLen + annLen > 900000) {
-          if (copy.diagram.annotated_preview_data_url && annLen <= 800000) {
-            copy.diagram.preview_data_url = copy.diagram.annotated_preview_data_url;
+          if (safeDiagram.annotated_preview_data_url && annLen <= 800000) {
+            safeDiagram.preview_data_url = safeDiagram.annotated_preview_data_url;
           } else {
-            copy.diagram.annotated_preview_data_url = null;
-            if (rawLen > 700000) copy.diagram.preview_data_url = '';
+            safeDiagram.annotated_preview_data_url = null;
+            if (rawLen > 700000) safeDiagram.preview_data_url = '';
           }
         }
       }
-      return copy;
+      const allowlisted = {
+        estimate_id: data.estimate_id,
+        diagram: safeDiagram,
+        ai_provider_used: data.ai_provider_used || null,
+        building_summary: data.building_summary || null,
+        location: data.location || null,
+        materials: Array.isArray(data.materials) ? data.materials : [],
+        labor: Array.isArray(data.labor) ? data.labor : [],
+        totals: data.totals || null,
+        pricing_summary: data.pricing_summary || null,
+        lean_validation: data.lean_validation || null,
+        tiers: data.tiers || null,
+        build_spec_applied: data.build_spec_applied || null,
+        timing: data.timing || null,
+        rl_step: data.rl_step || null,
+        benchmark_comparison: data.benchmark_comparison || null,
+        developer_agreements: data.developer_agreements || null,
+      };
+      return JSON.parse(JSON.stringify(allowlisted));
     } catch {
       return null;
     }
@@ -394,19 +447,112 @@
   function renderSessionHistoryDropdown() {
     if (!recentSessionsSelect) return;
     recentSessionsSelect.textContent = '';
+
+    // Merge SQLite saved estimates (primary durable ledger) with any browser-only session items
+    const seenIds = new Set();
+    const combined = [];
+    for (const row of sqliteSavedEstimates) {
+      if (!row?.estimate_id || seenIds.has(row.estimate_id)) continue;
+      seenIds.add(row.estimate_id);
+      combined.push({ source: 'sqlite', row });
+    }
+    for (const item of sessionHistory) {
+      if (!item?.estimate_id || seenIds.has(item.estimate_id)) continue;
+      seenIds.add(item.estimate_id);
+      combined.push({ source: 'local', row: item });
+    }
+
     const def = document.createElement('option');
     def.value = '';
-    def.textContent = `Recent Estimates (${sessionHistory.length})`;
+    def.textContent = `Saved Estimates (${combined.length})`;
     recentSessionsSelect.appendChild(def);
-    for (const item of sessionHistory) {
+
+    for (const entry of combined) {
       const opt = document.createElement('option');
-      opt.value = item.estimate_id;
-      const locShort = (item.location?.display_name || item.location?.query || 'Unknown').split(',').slice(0, 2).join(',');
-      const totalTxt = formatDisplayMoney(item.totals?.grand_total_usd, item.location);
-      opt.textContent = `${locShort} · ${totalTxt} (${item.diagram?.filename || 'plan'})`;
+      if (entry.source === 'sqlite') {
+        const s = entry.row;
+        opt.value = `sqlite:${s.estimate_id}`;
+        const locShort = String(s.property_location || 'Unknown').split(',').slice(0, 2).join(',');
+        const totalTxt = formatUsd(s.grand_total_usd);
+        const editedBadge = Number(s.overrides_applied || 0) > 0 ? ' · Edited' : '';
+        opt.textContent = `[DB] ${locShort} · ${totalTxt}${editedBadge} (${s.plan_filename || 'plan'})`;
+      } else {
+        const item = entry.row;
+        opt.value = `local:${item.estimate_id}`;
+        const locShort = (item.location?.display_name || item.location?.query || 'Unknown').split(',').slice(0, 2).join(',');
+        const totalTxt = formatDisplayMoney(item.totals?.grand_total_usd, item.location);
+        opt.textContent = `${locShort} · ${totalTxt} (${item.diagram?.filename || 'plan'})`;
+      }
       recentSessionsSelect.appendChild(opt);
     }
-    recentSessionsSelect.hidden = sessionHistory.length === 0;
+    recentSessionsSelect.hidden = combined.length === 0;
+    updateDeleteSavedButton();
+  }
+
+  function updateDeleteSavedButton() {
+    const hasEst = Boolean(lastEstimateData?.estimate_id);
+    if (saveEstimateBtn) {
+      saveEstimateBtn.hidden = !hasEst;
+    }
+    if (!deleteSavedEstimateBtn) return;
+    const curId = lastEstimateData?.estimate_id;
+    const inDb = Boolean(curId && sqliteSavedEstimates.some((s) => s.estimate_id === curId));
+    deleteSavedEstimateBtn.hidden = !inDb;
+  }
+
+  function updatePricingApiBadge() {
+    let entered = 0;
+    for (const [k, inp] of Object.entries(pricingKeyInputs)) {
+      if (k === 'google_cse_cx') continue; // Paired with google_cse_api_key
+      if (inp && inp.value.trim()) entered += 1;
+    }
+    const totalActive = entered + serverConfiguredPricingKeys.size;
+    if (pricingApisActiveTag) {
+      if (totalActive > 0) {
+        pricingApisActiveTag.textContent = `${totalActive} API Key${totalActive === 1 ? '' : 's'} Active`;
+        pricingApisActiveTag.className = 'tag tag-emerald mono';
+      } else {
+        pricingApisActiveTag.textContent = 'Free Mode · 0 Keys';
+        pricingApisActiveTag.className = 'tag tag-teal mono';
+      }
+    }
+    if (apiSettingsBtnLabel) {
+      apiSettingsBtnLabel.textContent = totalActive > 0 ? `API Keys (${totalActive})` : 'API Keys';
+    }
+  }
+
+  async function refreshPersistenceStatus() {
+    try {
+      const [statusRes, listRes] = await Promise.all([
+        fetch('/api/persistence/status').catch(() => null),
+        fetch('/api/estimates?limit=30').catch(() => null),
+      ]);
+      if (statusRes && statusRes.ok) {
+        const st = await statusRes.json();
+        if (toolPillSqlite) {
+          const savedCnt = Number(st.saved_estimates_count || 0);
+          const cachedCnt = Number(st.cached_macro_series_count || 0) + Number(st.cached_retailer_queries_count || 0);
+          setStatusPill(
+            toolPillSqlite,
+            `SQLite DB: Ready (${savedCnt} saved · ${cachedCnt} cached)`,
+            'ok'
+          );
+        }
+      } else if (toolPillSqlite) {
+        setStatusPill(toolPillSqlite, 'SQLite DB: Unavailable', 'warn');
+      }
+      if (listRes && listRes.ok) {
+        const listData = await listRes.json();
+        if (Array.isArray(listData.estimates)) {
+          sqliteSavedEstimates = listData.estimates;
+          renderSessionHistoryDropdown();
+        }
+      }
+    } catch {
+      if (toolPillSqlite) {
+        setStatusPill(toolPillSqlite, 'SQLite DB: Offline', 'warn');
+      }
+    }
   }
 
   function pushSessionHistory(data) {
@@ -493,6 +639,14 @@
 
   function clearSessionAndRestart() {
     clearFormError();
+    if (agreementAutosaveTimer) {
+      clearTimeout(agreementAutosaveTimer);
+      agreementAutosaveTimer = null;
+    }
+    if (priceAutosaveTimer) {
+      clearTimeout(priceAutosaveTimer);
+      priceAutosaveTimer = null;
+    }
     selectedFile = null;
     lastEstimateData = null;
     activeTierKey = 'medium';
@@ -502,7 +656,9 @@
     agreedLabor.clear();
     pendingMaterialEdits.clear();
     pendingLaborEdits.clear();
+    if (agreementsAutosaveBadge) agreementsAutosaveBadge.hidden = true;
     if (recalcStatusBanner) recalcStatusBanner.hidden = true;
+    updateDeleteSavedButton();
     try {
       localStorage.removeItem(SESSION_STORAGE_KEY);
     } catch {
@@ -939,6 +1095,16 @@
       if (providersRes.ok) {
         const statusData = await providersRes.json();
         renderOllamaStatus(statusData);
+        // Surface boolean .env status badges for optional pricing APIs without ever exposing keys
+        serverConfiguredPricingKeys = new Set();
+        const pApis = statusData.pricing_apis || {};
+        for (const [k, info] of Object.entries(pApis)) {
+          const badge = document.querySelector(`[data-pricing-env="${k}"]`);
+          const isConf = Boolean(info && info.configured);
+          if (isConf) serverConfiguredPricingKeys.add(k);
+          if (badge) badge.hidden = !isConf;
+        }
+        updatePricingApiBadge();
       }
 
       if (toolsRes && toolsRes.ok) {
@@ -1398,6 +1564,49 @@
     return Number.isFinite(n) ? n.toFixed(2) : '0.00';
   }
 
+  function autosaveAgreements() {
+    if (!lastEstimateData?.estimate_id) return;
+    const matIds = Array.from(agreedMaterials);
+    const labIds = Array.from(agreedLabor);
+    // 1. Immediate sync to in-memory estimate + browser localStorage
+    lastEstimateData.developer_agreements = {
+      materials: matIds,
+      labor: labIds,
+      updated_at_utc: new Date().toISOString(),
+    };
+    persistSessionState();
+
+    if (agreementsAutosaveBadge) {
+      agreementsAutosaveBadge.textContent = 'Saving...';
+      agreementsAutosaveBadge.hidden = false;
+    }
+
+    // 2. Debounced background autosave directly into SQLite (buildercost.db)
+    const targetEstId = lastEstimateData.estimate_id;
+    if (agreementAutosaveTimer) clearTimeout(agreementAutosaveTimer);
+    agreementAutosaveTimer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/estimates/${encodeURIComponent(targetEstId)}/agreements`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            agreed_materials: Array.from(agreedMaterials),
+            agreed_labor: Array.from(agreedLabor),
+          }),
+        });
+        if (agreementsAutosaveBadge) {
+          agreementsAutosaveBadge.textContent = res.ok ? 'Autosaved to SQLite ✓' : 'Autosaved locally ✓';
+          agreementsAutosaveBadge.hidden = false;
+        }
+      } catch {
+        if (agreementsAutosaveBadge) {
+          agreementsAutosaveBadge.textContent = 'Autosaved locally ✓';
+          agreementsAutosaveBadge.hidden = false;
+        }
+      }
+    }, 220);
+  }
+
   function updatePriceReviewBar() {
     const activeTier = getActiveTierPayload(lastEstimateData);
     const mats = Array.isArray(activeTier?.materials) ? activeTier.materials : [];
@@ -1426,14 +1635,40 @@
       laborCheckAll.indeterminate = labAgreedCount > 0 && labAgreedCount < labs.length;
     }
     const regenLabel = editCount > 0
-      ? `Regenerate Estimate (${editCount} ${editCount === 1 ? 'edit' : 'edits'})`
-      : 'Regenerate Estimate (Lean 4)';
+      ? `Save & Regenerate (${editCount} ${editCount === 1 ? 'edit' : 'edits'})`
+      : 'Save & Regenerate (Lean 4)';
     if (regenerateEstimateBtn && !regenerateEstimateBtn.disabled) {
       regenerateEstimateBtn.textContent = regenLabel;
     }
     if (regenerateEstimateLaborBtn && !regenerateEstimateLaborBtn.disabled) {
       regenerateEstimateLaborBtn.textContent = regenLabel;
     }
+    if (saveEstimateBtn && !saveEstimateBtn.disabled) {
+      saveEstimateBtn.textContent = editCount > 0 ? `Save (${editCount})` : 'Save';
+    }
+  }
+
+  function schedulePriceAutosave() {
+    if (!lastEstimateData?.estimate_id) return;
+    const hasEdits = pendingMaterialEdits.size > 0 || pendingLaborEdits.size > 0;
+    if (!hasEdits) {
+      if (priceAutosaveTimer) {
+        clearTimeout(priceAutosaveTimer);
+        priceAutosaveTimer = null;
+      }
+      return;
+    }
+    if (agreementsAutosaveBadge) {
+      agreementsAutosaveBadge.textContent = 'Auto-saving price edit...';
+      agreementsAutosaveBadge.hidden = false;
+    }
+    if (priceAutosaveTimer) clearTimeout(priceAutosaveTimer);
+    priceAutosaveTimer = setTimeout(() => {
+      priceAutosaveTimer = null;
+      if (pendingMaterialEdits.size > 0 || pendingLaborEdits.size > 0) {
+        regenerateEstimateWithEdits({ auto: true });
+      }
+    }, 1100);
   }
 
   function renderMaterialsTable(materials) {
@@ -1502,6 +1737,7 @@
         }
         tr.classList.toggle('row-agreed', chk.checked && !pendingMaterialEdits.has(item.id));
         updatePriceReviewBar();
+        autosaveAgreements();
       });
       agreeTd.appendChild(chk);
 
@@ -1614,6 +1850,9 @@
           totalTd.textContent = formatDisplayMoney(item.adjusted_total_usd, loc);
         }
         updatePriceReviewBar();
+        if (isMod) {
+          schedulePriceAutosave();
+        }
       };
 
       if (pending) {
@@ -1671,6 +1910,7 @@
         else agreedLabor.delete(item.id);
         tr.classList.toggle('row-agreed', chk.checked && !pendingLaborEdits.has(item.id));
         updatePriceReviewBar();
+        autosaveAgreements();
       });
       agreeTd.appendChild(chk);
 
@@ -1753,6 +1993,9 @@
           totalTd.textContent = formatDisplayMoney(item.adjusted_total_usd, loc);
         }
         updatePriceReviewBar();
+        if (isMod) {
+          schedulePriceAutosave();
+        }
       };
 
       if (pending) {
@@ -1778,11 +2021,24 @@
     updatePriceReviewBar();
   }
 
-  async function regenerateEstimateWithEdits() {
+  async function regenerateEstimateWithEdits(opts = {}) {
     if (!lastEstimateData || !lastEstimateData.tiers) return;
+    if (priceAutosaveTimer) {
+      clearTimeout(priceAutosaveTimer);
+      priceAutosaveTimer = null;
+    }
+    if (recalcInFlight) {
+      queuedAutoRecalc = true;
+      return;
+    }
+    recalcInFlight = true;
+    const isAuto = Boolean(opts && opts.auto);
+
     const fx = getDisplayFxRate();
+    const submittedMatIds = [];
     const matEditsPayload = [];
     for (const [id, ed] of pendingMaterialEdits.entries()) {
+      submittedMatIds.push(id);
       matEditsPayload.push({
         id,
         quantity: ed.quantity,
@@ -1790,8 +2046,10 @@
         agreed: agreedMaterials.has(id),
       });
     }
+    const submittedLabIds = [];
     const labEditsPayload = [];
     for (const [id, ed] of pendingLaborEdits.entries()) {
+      submittedLabIds.push(id);
       labEditsPayload.push({
         id,
         hours: ed.hours,
@@ -1800,12 +2058,12 @@
       });
     }
 
-    const btns = [regenerateEstimateBtn, regenerateEstimateLaborBtn].filter(Boolean);
+    const btns = [regenerateEstimateBtn, regenerateEstimateLaborBtn, saveEstimateBtn].filter(Boolean);
     btns.forEach((b) => {
       b.disabled = true;
-      b.textContent = 'Re-Verifying in Lean 4...';
+      b.textContent = isAuto ? 'Auto-Saving...' : 'Saving & Verifying...';
     });
-    if (recalcStatusBanner) recalcStatusBanner.hidden = true;
+    if (!isAuto && recalcStatusBanner) recalcStatusBanner.hidden = true;
     clearFormError();
 
     try {
@@ -1828,11 +2086,15 @@
         throw new Error(payload.message || payload.detail || `Recalculation failed (HTTP ${res.status})`);
       }
 
-      // Mark edited rows as agreed now that they are Lean 4 verified & applied
-      for (const id of pendingMaterialEdits.keys()) agreedMaterials.add(id);
-      for (const id of pendingLaborEdits.keys()) agreedLabor.add(id);
-      pendingMaterialEdits.clear();
-      pendingLaborEdits.clear();
+      // Mark submitted edited rows as agreed now that they are Lean 4 verified & saved to SQLite
+      for (const id of submittedMatIds) {
+        agreedMaterials.add(id);
+        pendingMaterialEdits.delete(id);
+      }
+      for (const id of submittedLabIds) {
+        agreedLabor.add(id);
+        pendingLaborEdits.delete(id);
+      }
 
       // Update live estimate state in-place
       lastEstimateData = {
@@ -1844,7 +2106,13 @@
         lean_validation: payload.lean_validation,
         report_certificate: payload.report_certificate,
         benchmark_comparison: payload.benchmark_comparison || lastEstimateData.benchmark_comparison,
+        developer_agreements: {
+          materials: Array.from(agreedMaterials),
+          labor: Array.from(agreedLabor),
+          updated_at_utc: new Date().toISOString(),
+        },
       };
+      autosaveAgreements();
 
       renderTierComparisonBar(lastEstimateData);
       renderActiveTierView(lastEstimateData);
@@ -1857,18 +2125,35 @@
         refreshRLStatus();
       }
       persistSessionState();
+      refreshPersistenceStatus();
 
+      if (agreementsAutosaveBadge) {
+        agreementsAutosaveBadge.textContent = isAuto ? 'Price autosaved to SQLite ✓' : 'Saved to SQLite ✓';
+        agreementsAutosaveBadge.hidden = false;
+      }
+      if (sessionStatusBadge) {
+        sessionStatusBadge.textContent = isAuto ? 'Autosaved to SQLite' : 'Saved to SQLite';
+        sessionStatusBadge.hidden = false;
+      }
       if (recalcStatusBanner) {
         const newGrand = formatDisplayMoney(payload.totals?.grand_total_usd || 0, lastEstimateData.location || {});
         const rlMsg = payload.rl_updates_applied > 0 ? ` · Continuous RL calibrated (${payload.rl_updates_applied} price updates)` : '';
-        recalcStatusBanner.textContent = `✓ Estimate regenerated & Lean 4 re-verified! ${payload.overrides_applied} override(s) applied · New ${activeTierKey.toUpperCase()} Grand Total: ${newGrand}${rlMsg}.`;
+        const verb = isAuto ? 'Price edit autosaved' : 'Estimate saved & regenerated';
+        recalcStatusBanner.textContent = `✓ ${verb} & Lean 4 re-verified! ${payload.overrides_applied} override(s) applied · New ${activeTierKey.toUpperCase()} Grand Total: ${newGrand}${rlMsg}.`;
         recalcStatusBanner.hidden = false;
       }
     } catch (err) {
-      showFormError(`Estimate regeneration failed: ${err.message}`);
+      showFormError(`Estimate save / regeneration failed: ${err.message}`);
     } finally {
+      recalcInFlight = false;
       btns.forEach((b) => { b.disabled = false; });
       updatePriceReviewBar();
+      if (queuedAutoRecalc) {
+        queuedAutoRecalc = false;
+        if (pendingMaterialEdits.size > 0 || pendingLaborEdits.size > 0) {
+          schedulePriceAutosave();
+        }
+      }
     }
   }
 
@@ -2223,6 +2508,21 @@
     }
     agreedMaterials.clear();
     agreedLabor.clear();
+    // Restore autosaved developer Agree checkmarks from SQLite or browser session
+    const savedAgree = data.developer_agreements;
+    if (savedAgree && typeof savedAgree === 'object') {
+      if (Array.isArray(savedAgree.materials)) {
+        savedAgree.materials.forEach((id) => { if (id) agreedMaterials.add(String(id)); });
+      }
+      if (Array.isArray(savedAgree.labor)) {
+        savedAgree.labor.forEach((id) => { if (id) agreedLabor.add(String(id)); });
+      }
+    }
+    if (agreementsAutosaveBadge) {
+      const hasSaved = agreedMaterials.size + agreedLabor.size > 0;
+      agreementsAutosaveBadge.textContent = 'Agreements Restored ✓';
+      agreementsAutosaveBadge.hidden = !hasSaved;
+    }
     pendingMaterialEdits.clear();
     pendingLaborEdits.clear();
     if (recalcStatusBanner) recalcStatusBanner.hidden = true;
@@ -2301,6 +2601,7 @@
 
     renderTierComparisonBar(data);
     renderActiveTierView(data);
+    updateDeleteSavedButton();
 
     // Performance telemetry badge & Lean 4 report certificate info
     if (timingBadge) {
@@ -3062,6 +3363,14 @@
       formData.append('override_stories', overrideStoriesInput.value.trim());
     }
 
+    // Wire any optional Pricing / Search / Macro API keys entered by the builder (memory-only)
+    for (const [fieldName, inputEl] of Object.entries(pricingKeyInputs)) {
+      const val = inputEl?.value?.trim() || '';
+      if (val) {
+        formData.append(fieldName, val);
+      }
+    }
+
     startLoading(provider);
     try {
       const res = await fetch('/api/estimate', {
@@ -3087,6 +3396,7 @@
       }
 
       renderEstimateSuccess(data);
+      refreshPersistenceStatus();
     } catch (err) {
       showFormError(`Network or server error during estimation: ${err.message}`);
     } finally {
@@ -3189,6 +3499,36 @@
       if (themeSettingsBtn) themeSettingsBtn.setAttribute('aria-expanded', 'false');
     });
   }
+  function toggleApiSettingsPanel(forceOpen) {
+    if (!apiSettingsPanel) return;
+    const willOpen = typeof forceOpen === 'boolean' ? forceOpen : apiSettingsPanel.hidden;
+    apiSettingsPanel.hidden = !willOpen;
+    if (apiSettingsBtn) apiSettingsBtn.setAttribute('aria-expanded', String(willOpen));
+    if (willOpen && themeSettingsPanel && !themeSettingsPanel.hidden) {
+      themeSettingsPanel.hidden = true;
+      if (themeSettingsBtn) themeSettingsBtn.setAttribute('aria-expanded', 'false');
+    }
+    if (willOpen) {
+      apiSettingsPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }
+  if (apiSettingsBtn && apiSettingsPanel) {
+    apiSettingsBtn.addEventListener('click', () => toggleApiSettingsPanel());
+  }
+  if (openApiSettingsCardBtn && apiSettingsPanel) {
+    openApiSettingsCardBtn.addEventListener('click', () => toggleApiSettingsPanel(true));
+  }
+  if (apiSettingsCloseBtn && apiSettingsPanel) {
+    apiSettingsCloseBtn.addEventListener('click', () => toggleApiSettingsPanel(false));
+  }
+  if (apiKeysClearBtn) {
+    apiKeysClearBtn.addEventListener('click', () => {
+      Object.values(pricingKeyInputs).forEach((inp) => {
+        if (inp) inp.value = '';
+      });
+      updatePricingApiBadge();
+    });
+  }
   if (themeResetBtn) {
     themeResetBtn.addEventListener('click', () => {
       applyAppearanceSettings({ theme: 'light', accent: 'sapphire', density: 'comfortable', fontScale: 'normal', showGrid: true });
@@ -3281,7 +3621,7 @@
     reportModalExcelBtn.addEventListener('click', exportEstimateExcel);
   }
 
-  // Developer Price Review: Check All / Uncheck All / Reset / Regenerate handlers
+  // Developer Price Review: Check All / Uncheck All / Reset / Regenerate handlers (every click autosaves!)
   if (materialsCheckAll) {
     materialsCheckAll.addEventListener('change', () => {
       const mats = getActiveTierPayload(lastEstimateData)?.materials || [];
@@ -3291,6 +3631,7 @@
         mats.forEach((m) => agreedMaterials.delete(m.id));
       }
       renderMaterialsTable(mats);
+      autosaveAgreements();
     });
   }
   if (laborCheckAll) {
@@ -3302,6 +3643,7 @@
         labs.forEach((l) => agreedLabor.delete(l.id));
       }
       renderLaborTable(labs);
+      autosaveAgreements();
     });
   }
   if (laborCheckAllBtn) {
@@ -3309,6 +3651,7 @@
       const labs = getActiveTierPayload(lastEstimateData)?.labor || [];
       labs.forEach((l) => agreedLabor.add(l.id));
       renderLaborTable(labs);
+      autosaveAgreements();
     });
   }
   if (checkAllAgreedBtn) {
@@ -3318,6 +3661,7 @@
       (tier?.labor || []).forEach((l) => agreedLabor.add(l.id));
       renderMaterialsTable(tier?.materials || []);
       renderLaborTable(tier?.labor || []);
+      autosaveAgreements();
     });
   }
   if (uncheckAllAgreedBtn) {
@@ -3327,6 +3671,7 @@
       const tier = getActiveTierPayload(lastEstimateData);
       renderMaterialsTable(tier?.materials || []);
       renderLaborTable(tier?.labor || []);
+      autosaveAgreements();
     });
   }
   if (resetPriceEditsBtn) {
@@ -3340,10 +3685,50 @@
     });
   }
   if (regenerateEstimateBtn) {
-    regenerateEstimateBtn.addEventListener('click', regenerateEstimateWithEdits);
+    regenerateEstimateBtn.addEventListener('click', () => regenerateEstimateWithEdits({ auto: false }));
   }
   if (regenerateEstimateLaborBtn) {
-    regenerateEstimateLaborBtn.addEventListener('click', regenerateEstimateWithEdits);
+    regenerateEstimateLaborBtn.addEventListener('click', () => regenerateEstimateWithEdits({ auto: false }));
+  }
+  if (saveEstimateBtn) {
+    saveEstimateBtn.addEventListener('click', async () => {
+      if (!lastEstimateData?.estimate_id) return;
+      if (pendingMaterialEdits.size > 0 || pendingLaborEdits.size > 0) {
+        await regenerateEstimateWithEdits({ auto: false });
+        return;
+      }
+      // No pending price edits: explicitly persist agreements & current state to SQLite now
+      saveEstimateBtn.disabled = true;
+      saveEstimateBtn.textContent = 'Saving...';
+      try {
+        persistSessionState();
+        const res = await fetch(`/api/estimates/${encodeURIComponent(lastEstimateData.estimate_id)}/agreements`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            agreed_materials: Array.from(agreedMaterials),
+            agreed_labor: Array.from(agreedLabor),
+          }),
+        });
+        await refreshPersistenceStatus();
+        if (agreementsAutosaveBadge) {
+          agreementsAutosaveBadge.textContent = res.ok ? 'Saved to SQLite ✓' : 'Saved locally ✓';
+          agreementsAutosaveBadge.hidden = false;
+        }
+        if (sessionStatusBadge) {
+          sessionStatusBadge.textContent = res.ok ? 'Saved to SQLite' : 'Saved locally';
+          sessionStatusBadge.hidden = false;
+        }
+      } catch {
+        if (sessionStatusBadge) {
+          sessionStatusBadge.textContent = 'Saved locally';
+          sessionStatusBadge.hidden = false;
+        }
+      } finally {
+        saveEstimateBtn.disabled = false;
+        updatePriceReviewBar();
+      }
+    });
   }
 
   if (previewReportBtn) {
@@ -3434,21 +3819,75 @@
     copySummaryBtn.addEventListener('click', copyExecutiveSummary);
   }
   if (recentSessionsSelect) {
-    recentSessionsSelect.addEventListener('change', () => {
-      const id = recentSessionsSelect.value;
-      if (!id) return;
+    recentSessionsSelect.addEventListener('change', async () => {
+      const rawVal = recentSessionsSelect.value;
+      if (!rawVal) return;
+      recentSessionsSelect.value = '';
+      if (rawVal.startsWith('sqlite:')) {
+        const estId = rawVal.slice('sqlite:'.length);
+        try {
+          const res = await fetch(`/api/estimates/${encodeURIComponent(estId)}`);
+          if (!res.ok) {
+            showFormError(`Could not load saved estimate from SQLite (HTTP ${res.status}).`);
+            return;
+          }
+          const savedData = await res.json();
+          renderEstimateSuccess(savedData, { fromSessionRestore: true });
+          persistSessionState();
+          updateDeleteSavedButton();
+          if (sessionStatusBadge) {
+            sessionStatusBadge.textContent = 'Loaded from SQLite DB';
+            sessionStatusBadge.hidden = false;
+          }
+        } catch (err) {
+          showFormError(`Failed to load saved estimate: ${err.message}`);
+        }
+        return;
+      }
+      const id = rawVal.startsWith('local:') ? rawVal.slice('local:'.length) : rawVal;
       const match = sessionHistory.find((h) => h.estimate_id === id);
       if (match) {
         renderEstimateSuccess(match, { fromSessionRestore: true });
         persistSessionState();
+        updateDeleteSavedButton();
         if (sessionStatusBadge) {
           sessionStatusBadge.textContent = 'Loaded from History';
           sessionStatusBadge.hidden = false;
         }
       }
-      recentSessionsSelect.value = '';
     });
   }
+
+  if (deleteSavedEstimateBtn) {
+    deleteSavedEstimateBtn.addEventListener('click', async () => {
+      const estId = lastEstimateData?.estimate_id;
+      if (!estId) return;
+      deleteSavedEstimateBtn.disabled = true;
+      try {
+        const res = await fetch(`/api/estimates/${encodeURIComponent(estId)}`, { method: 'DELETE' });
+        if (res.ok) {
+          sqliteSavedEstimates = sqliteSavedEstimates.filter((s) => s.estimate_id !== estId);
+          sessionHistory = sessionHistory.filter((h) => h.estimate_id !== estId);
+          try { localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(sessionHistory)); } catch { /* ignore */ }
+          await refreshPersistenceStatus();
+          if (sessionStatusBadge) {
+            sessionStatusBadge.textContent = 'Deleted from SQLite';
+            sessionStatusBadge.hidden = false;
+          }
+        }
+      } catch {
+        // Ignore network errors cleanly
+      } finally {
+        deleteSavedEstimateBtn.disabled = false;
+      }
+    });
+  }
+
+  Object.values(pricingKeyInputs).forEach((inp) => {
+    if (!inp) return;
+    inp.value = '';
+    inp.addEventListener('input', updatePricingApiBadge);
+  });
 
   crumbButtons.forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -3500,10 +3939,12 @@
   provisionAllToolsBtn.addEventListener('click', provisionAllTools);
   estimateForm.addEventListener('submit', submitEstimate);
 
-  // Strict Initial Defaults: Ollama selected, all paid fields blank & disabled
+  // Strict Initial Defaults: Ollama selected, all paid & pricing API fields blank
   providerSelect.value = 'ollama';
   setProviderMode('ollama');
+  updatePricingApiBadge();
   restoreSessionState();
   refreshSystemStatus();
+  refreshPersistenceStatus();
   refreshRLStatus();
 })();

@@ -129,11 +129,19 @@ class PaidProviderPublicStatus(BaseModel):
     base_url: str = ""
 
 
+class PricingApiPublicStatus(BaseModel):
+    configured: bool = False
+    label: str = ""
+    tier: str = ""
+    signup_url: str = ""
+
+
 class ProvidersStatusResponse(BaseModel):
     default_provider: str = "ollama"
     host_hardware: HostHardwareInfo
     ollama: OllamaStatusInfo
     paid_providers: dict[str, PaidProviderPublicStatus]
+    pricing_apis: dict[str, PricingApiPublicStatus] = Field(default_factory=dict)
 
 
 class OllamaProvisionRequest(BaseModel):
@@ -680,3 +688,43 @@ class EstimateResponse(BaseModel):
     timing: Optional[PipelineTimingInfo] = None
     rl_step: Optional[RLLearningStep] = None
     benchmark_comparison: Optional[BenchmarkComparison] = None
+
+
+class SavedEstimateSummary(BaseModel):
+    estimate_id: str
+    created_at_utc: str
+    updated_at_utc: str
+    property_location: str
+    country_code: str
+    plan_filename: str
+    conditioned_sqft: float
+    active_tier: str
+    display_currency: str
+    grand_total_usd: float
+    low_total_usd: float
+    high_total_usd: float
+    lean_verified: bool
+    certificate_id: str
+    overrides_applied: int = 0
+    live_priced_count: int = 0
+    total_line_count: int = 0
+
+
+class SavedEstimateListResponse(BaseModel):
+    count: int
+    estimates: list[SavedEstimateSummary] = Field(default_factory=list)
+
+
+class EstimateAgreementsRequest(BaseModel):
+    agreed_materials: list[str] = Field(default_factory=list)
+    agreed_labor: list[str] = Field(default_factory=list)
+
+
+class PersistenceStatusResponse(BaseModel):
+    enabled: bool = True
+    db_path: str
+    db_size_bytes: int = 0
+    saved_estimates_count: int = 0
+    cached_macro_series_count: int = 0
+    cached_retailer_queries_count: int = 0
+    cached_geocodes_count: int = 0
