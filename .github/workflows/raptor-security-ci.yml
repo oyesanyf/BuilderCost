@@ -213,8 +213,14 @@ jobs:
       - name: Install Lean 4 (elan) & Build Standalone Windows Validator
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://win.elan.run/elan-init.exe" -OutFile "$env:TEMP\elan-init.exe" -UseBasicParsing
-          & "$env:TEMP\elan-init.exe" -y --default-toolchain leanprover/lean4:v4.36.0
+          $ErrorActionPreference = 'Stop'
+          $zipPath = "$env:TEMP\elan-win.zip"
+          $extractDir = "$env:TEMP\elan-win"
+          Invoke-WebRequest -Uri "https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-pc-windows-msvc.zip" -OutFile $zipPath -UseBasicParsing
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+          $elanInit = Get-ChildItem -Path $extractDir -Recurse -Filter "elan-init.exe" | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $elanInit) { throw "elan-init.exe not found inside $zipPath" }
+          & $elanInit -y --default-toolchain leanprover/lean4:v4.36.0
           $env:PATH = "$env:USERPROFILE\.elan\bin;$env:PATH"
           Push-Location lean_validator
           lake build

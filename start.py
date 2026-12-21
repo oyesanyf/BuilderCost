@@ -52,8 +52,7 @@ EXPRESS_DIR = FRONTEND_DIR / "node_modules" / "express"
 
 LEAN_TOOLCHAIN = "leanprover/lean4:v4.36.0"
 ELAN_WINDOWS_URLS = (
-    "https://win.elan.run/elan-init.exe",
-    "https://github.com/leanprover/elan/releases/latest/download/elan-init-x86_64-pc-windows-msvc.exe",
+    "https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-pc-windows-msvc.zip",
     "https://raw.githubusercontent.com/leanprover/elan/master/elan-init.exe",
 )
 ELAN_POSIX_URL = "https://elan.lean-lang.org/elan-init.sh"
@@ -324,10 +323,21 @@ def ensure_lean_validator(env: dict[str, str]) -> Path:
                 downloaded = False
                 for url in ELAN_WINDOWS_URLS:
                     try:
-                        download_file(url, installer, timeout=60.0)
-                        if installer.is_file() and installer.stat().st_size > 0:
-                            downloaded = True
-                            break
+                        if url.lower().endswith(".zip"):
+                            zip_dest = tmp_path / "elan-win.zip"
+                            download_file(url, zip_dest, timeout=60.0)
+                            with zipfile.ZipFile(zip_dest, "r") as zf:
+                                zf.extractall(tmp_path / "elan-win")
+                            found_inits = list((tmp_path / "elan-win").rglob("elan-init.exe"))
+                            if found_inits and found_inits[0].stat().st_size > 0:
+                                installer = found_inits[0]
+                                downloaded = True
+                                break
+                        else:
+                            download_file(url, installer, timeout=60.0)
+                            if installer.is_file() and installer.stat().st_size > 0:
+                                downloaded = True
+                                break
                     except Exception as exc:
                         log(f"Download attempt failed from {url}: {exc}", level="WARN")
                 if not downloaded:
