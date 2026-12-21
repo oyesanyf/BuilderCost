@@ -887,7 +887,7 @@ def generate_wix_payload_fragment(
 
 
 def _run_powershell(script: str, extra_env: Optional[dict[str, str]] = None, timeout: float = 120.0) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
+    env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
     if extra_env:
         env.update(extra_env)
     return subprocess.run(
@@ -922,6 +922,8 @@ def ensure_local_codesign_cert(
     public_cer_out.parent.mkdir(parents=True, exist_ok=True)
     ps_script = r"""
 $ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Security -ErrorAction SilentlyContinue
+Import-Module PKI -ErrorAction SilentlyContinue
 $subj = $env:BUILDERCOST_CERT_SUBJECT
 $friendly = $env:BUILDERCOST_CERT_FRIENDLY
 $cerOut = $env:BUILDERCOST_CER_OUT

@@ -249,6 +249,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $msi = (Resolve-Path 'dist/msi/BuilderCostStudio-1.2.0-x64.msi').Path
+          # Ensure LocalSystem finds the runner's setup-python 3.12 interpreter if not installed globally
+          $ciPy = (Get-Command python).Source
+          New-Item -Path 'HKLM:\SOFTWARE\BuilderCostStudio' -Force | Out-Null
+          Set-ItemProperty -Path 'HKLM:\SOFTWARE\BuilderCostStudio' -Name 'PythonExe' -Value $ciPy
           Write-Host "Installing $msi silently (perMachine Windows Service)..."
           $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', 'LAUNCH_BROWSER_ON_INSTALL=0', '/l*v', 'dist/msi/ci-install.log') -Wait -PassThru
           if ($p.ExitCode -ne 0) {
