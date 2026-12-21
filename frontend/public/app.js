@@ -327,25 +327,43 @@
   }
 
   function compactEstimateForStorage(data) {
-    if (!data) return null;
+    if (!data || typeof data !== 'object') return null;
     try {
-      const copy = JSON.parse(JSON.stringify(data));
-      // Never persist verification stamps in browser storage; live /api/report/verify regenerates them
-      delete copy.report_certificate;
-      // Keep the room-coded preview when small enough; strip duplicate raw copy if huge to stay inside localStorage quota
-      if (copy.diagram) {
-        const rawLen = (copy.diagram.preview_data_url || '').length;
-        const annLen = (copy.diagram.annotated_preview_data_url || '').length;
+      // Explicit allowlist of non-sensitive estimate fields (never copies verification stamps or secrets)
+      const safeDiagram = data.diagram && typeof data.diagram === 'object'
+        ? JSON.parse(JSON.stringify(data.diagram))
+        : null;
+      if (safeDiagram) {
+        const rawLen = (safeDiagram.preview_data_url || '').length;
+        const annLen = (safeDiagram.annotated_preview_data_url || '').length;
         if (rawLen + annLen > 900000) {
-          if (copy.diagram.annotated_preview_data_url && annLen <= 800000) {
-            copy.diagram.preview_data_url = copy.diagram.annotated_preview_data_url;
+          if (safeDiagram.annotated_preview_data_url && annLen <= 800000) {
+            safeDiagram.preview_data_url = safeDiagram.annotated_preview_data_url;
           } else {
-            copy.diagram.annotated_preview_data_url = null;
-            if (rawLen > 700000) copy.diagram.preview_data_url = '';
+            safeDiagram.annotated_preview_data_url = null;
+            if (rawLen > 700000) safeDiagram.preview_data_url = '';
           }
         }
       }
-      return copy;
+      const allowlisted = {
+        estimate_id: data.estimate_id,
+        diagram: safeDiagram,
+        ai_provider_used: data.ai_provider_used || null,
+        building_summary: data.building_summary || null,
+        location: data.location || null,
+        materials: Array.isArray(data.materials) ? data.materials : [],
+        labor: Array.isArray(data.labor) ? data.labor : [],
+        totals: data.totals || null,
+        pricing_summary: data.pricing_summary || null,
+        lean_validation: data.lean_validation || null,
+        tiers: data.tiers || null,
+        build_spec_applied: data.build_spec_applied || null,
+        timing: data.timing || null,
+        rl_step: data.rl_step || null,
+        benchmark_comparison: data.benchmark_comparison || null,
+        developer_agreements: data.developer_agreements || null,
+      };
+      return JSON.parse(JSON.stringify(allowlisted));
     } catch {
       return null;
     }

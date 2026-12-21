@@ -9,6 +9,7 @@ import io
 import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 import openpyxl
@@ -452,7 +453,7 @@ def test_wired_onebuild_api_powers_live_api_pricing_when_key_exists(tmp_path: Pa
 
     class FakeHttp:
         async def post(self, url: str, headers: dict[str, str] | None = None, **kwargs: Any):
-            if "1build.com" in url:
+            if urlparse(url).hostname == "gateway-external.1build.com":
                 seen_headers.append(headers or {})
                 return FakeResp()
             # BLS mock returning empty so only 1Build triggers
@@ -531,9 +532,10 @@ def test_wired_free_apis_google_cse_census_geoapify_opencage_exchangerate(
 
     class FakeGeoHttp:
         async def get(self, url: str, headers: dict[str, str] | None = None, **kwargs: Any):
-            geo_urls.append(url)
+            host = urlparse(url).hostname or ""
+            geo_urls.append(host)
             r = type("R", (), {"status_code": 200})()
-            if "geoapify.com" in url:
+            if host == "api.geoapify.com":
                 r.json = lambda: {
                     "results": [{
                         "formatted": "Lanham, Maryland, United States",
@@ -542,7 +544,7 @@ def test_wired_free_apis_google_cse_census_geoapify_opencage_exchangerate(
                         "lon": -76.862,
                     }]
                 }
-            elif "exchangerate-api.com" in url:
+            elif host == "v6.exchangerate-api.com":
                 assert (headers or {}).get("Authorization") == "Bearer free-exchangerate-key"
                 r.json = lambda: {"conversion_rates": {"GBP": 0.79, "NGN": 1520.0}}
             else:
@@ -559,8 +561,8 @@ def test_wired_free_apis_google_cse_census_geoapify_opencage_exchangerate(
             allow_live_network=True,
         )
     )
-    assert any("geoapify.com" in u for u in geo_urls)
-    assert any("exchangerate-api.com" in u for u in geo_urls)
+    assert "api.geoapify.com" in geo_urls
+    assert "v6.exchangerate-api.com" in geo_urls
     assert loc.geocode_source == "geoapify"
     assert loc.fx_source == "exchangerate_api_live"
     assert loc.fx_rate_from_usd == pytest.approx(0.79)
@@ -572,19 +574,20 @@ def test_wired_free_apis_google_cse_census_geoapify_opencage_exchangerate(
         google_cse_cx="cx-12345",
         census_api_key="free-census-key",
     )
-    search_urls: list[str] = []
+    search_hosts: list[str] = []
 
     class FakeSearchHttp:
         async def post(self, url: str, **kwargs: Any):
-            search_urls.append(url)
+            search_hosts.append(urlparse(url).hostname or "")
             r = type("R", (), {"status_code": 200})()
             r.json = lambda: {"status": "REQUEST_NOT_PROCESSED"}
             return r
 
         async def get(self, url: str, **kwargs: Any):
-            search_urls.append(url)
+            host = urlparse(url).hostname or ""
+            search_hosts.append(host)
             r = type("R", (), {"status_code": 200, "text": ""})()
-            if "googleapis.com/customsearch" in url:
+            if host == "www.googleapis.com":
                 r.json = lambda: {
                     "items": [{
                         "title": "2x6 Framing Lumber - Home Depot",
@@ -592,7 +595,7 @@ def test_wired_free_apis_google_cse_census_geoapify_opencage_exchangerate(
                         "snippet": "Kiln-dried framing cost $14.60 per sq ft",
                     }]
                 }
-            elif "api.census.gov" in url:
+            elif host == "api.census.gov":
                 r.json = lambda: [
                     ["cell_value", "time_slot_name"],
                     ["1025.0", "2026-10"],
@@ -622,7 +625,7 @@ def test_wired_free_apis_google_cse_census_geoapify_opencage_exchangerate(
             enable_ai_price_synthesis=False,
         )
     )
-    assert any("googleapis.com/customsearch" in u for u in search_urls)
-    assert any("api.census.gov" in u for u in search_urls)
+    assert "www.googleapis.com" in search_hosts
+    assert "api.census.gov" in search_hosts
     assert mats[0].pricing_source == "live_web"
     assert "Home Depot" in mats[0].source_name
