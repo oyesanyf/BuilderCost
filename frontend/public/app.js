@@ -2924,44 +2924,154 @@
       `;
     }).join('');
 
-    const matRowsHtml = matItems.map((m) => `
-      <tr>
-        <td><strong>${escapeHtml(m.name)}</strong><div style="font-size:10px;color:#475569;">${escapeHtml(m.specification || '')}</div></td>
-        <td class="mono">${escapeHtml(m.category)}</td>
-        <td class="num mono">${escapeHtml(formatNumber(m.quantity, 2))} ${escapeHtml(m.unit)}</td>
-        <td class="num mono">${escapeHtml(formatDisplayMoney(m.adjusted_unit_cost_usd, loc))}</td>
-        <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(m.adjusted_total_usd, loc))}</strong></td>
-        <td class="rpt-src-col">${escapeHtml(m.source_name || m.pricing_source)}</td>
-      </tr>
-    `).join('');
+    const matMultBps = Number(loc.material_multiplier_bps || Math.round(Number(loc.material_multiplier || 1) * 10000));
+    const labMultBps = Number(loc.labor_multiplier_bps || Math.round(Number(loc.labor_multiplier || 1) * 10000));
+    const matMultVal = matMultBps / 10000;
+    const labMultVal = labMultBps / 10000;
+    const fxRateVal = Number(loc.fx_rate_from_usd || 1) > 0 ? Number(loc.fx_rate_from_usd || 1) : 1;
 
-    const matTotalRowHtml = `
-      <tr class="rpt-total-row">
-        <td colspan="4"><strong>TOTAL ITEMIZED MATERIALS, SYSTEMS, PERMITS &amp; DEBRIS (${matItems.length} line items)</strong></td>
-        <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(matTotalUsd, loc))}</strong></td>
-        <td class="mono">${matSharePct.toFixed(1)}% of Grand Total</td>
-      </tr>
-    `;
+    const tierBasisNotes = {
+      low: 'Economy / builder-grade unit prices; finish-trade labor scaled 0.94×; regional bps multipliers & overhead applied.',
+      medium: 'Standard retail mid-range baseline (Home Depot / Lowe\'s / regional benchmarks); 1.00× base labor hours.',
+      high: 'Premium / custom architectural unit prices; finish-trade labor scaled 1.12×, MEP & roofing 1.05×.',
+    };
 
-    const labRowsHtml = labItems.map((l) => `
-      <tr>
-        <td><strong>${escapeHtml(l.trade)}</strong></td>
-        <td class="num mono">${escapeHtml(formatNumber(l.hours, 1))} hrs</td>
-        <td class="num mono">${escapeHtml(formatDisplayMoney(l.adjusted_hourly_rate_usd, loc))}/hr</td>
-        <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(l.adjusted_total_usd, loc))}</strong></td>
-        <td class="rpt-src-col">${escapeHtml(l.source_name || l.pricing_source)}</td>
-      </tr>
-    `).join('');
+    function formatMatSourceBasis(m) {
+      const parts = [m.source_name || m.pricing_source || 'Regional Baseline'];
+      if (Array.isArray(m.retailer_quotes) && m.retailer_quotes.length) {
+        const q = m.retailer_quotes[0];
+        if (q && q.retailer && Number(q.unit_price_usd) > 0) {
+          parts.push(`Quote: ${q.retailer} ${formatUsd(q.unit_price_usd)}`);
+        }
+      }
+      if (m.fallback_reason && !String(parts[0]).toLowerCase().includes(String(m.fallback_reason).toLowerCase())) {
+        parts.push(m.fallback_reason);
+      }
+      return parts.filter(Boolean).join(' · ');
+    }
 
-    const labTotalRowHtml = `
-      <tr class="rpt-total-row">
-        <td><strong>TOTAL ITEMIZED TRADE LABOR (${labItems.length} trades)</strong></td>
-        <td class="num mono"><strong>${escapeHtml(formatNumber(totalLaborHours, 1))} hrs</strong></td>
-        <td class="num mono">${escapeHtml(formatDisplayMoney(avgLaborRateUsd, loc))}/hr avg</td>
-        <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(labTotalUsd, loc))}</strong></td>
-        <td class="mono">${labSharePct.toFixed(1)}% of Grand Total</td>
-      </tr>
-    `;
+    function buildTierItemizedSectionHtml(tKey) {
+      const tObj = data.tiers?.[tKey];
+      if (!tObj) return '';
+      const tTot = tObj.totals || {};
+      const tMats = tObj.materials || [];
+      const tLabs = tObj.labor || [];
+      const tMatUsd = Number(tTot.material_adjusted_total_usd || 0);
+      const tLabUsd = Number(tTot.labor_adjusted_total_usd || 0);
+      const tSubUsd = Number(tTot.subtotal_adjusted_usd ?? (tMatUsd + tLabUsd));
+      const tOvhUsd = Number(tTot.overhead_usd || 0);
+      const tGrandUsd = Number(tTot.grand_total_usd || 0);
+      const tOvhBps = tTot.overhead_bps != null
+        ? Number(tTot.overhead_bps)
+        : Math.round((tSubUsd > 0 ? (tOvhUsd / tSubUsd) : 0) * 10000);
+      const tOvhPct = tOvhBps / 100;
+      const tHours = tLabs.reduce((acc, l) => acc + Number(l.hours || 0), 0);
+      const tAvgRate = tHours > 0 ? (tLabUsd / tHours) : 0;
+      const tMatShare = tGrandUsd > 0 ? (tMatUsd / tGrandUsd) * 100 : 0;
+      const tLabShare = tGrandUsd > 0 ? (tLabUsd / tGrandUsd) * 100 : 0;
+      const isSelected = tKey === activeTierKey;
+      const leanValid = Boolean(tObj.lean_validation?.valid);
+
+      const tMatRows = tMats.map((m) => `
+        <tr>
+          <td><strong>${escapeHtml(m.name)}</strong><div style="font-size:9.5px;color:#475569;">${escapeHtml(m.specification || '')}</div></td>
+          <td class="mono">${escapeHtml(m.category)}</td>
+          <td class="num mono">${escapeHtml(formatNumber(m.quantity, 2))} ${escapeHtml(m.unit)}</td>
+          <td class="num mono">${escapeHtml(formatUsd(m.base_unit_cost_usd))}</td>
+          <td class="num mono">${matMultVal.toFixed(2)}×</td>
+          <td class="num mono">${escapeHtml(formatDisplayMoney(m.adjusted_unit_cost_usd, loc))}</td>
+          <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(m.adjusted_total_usd, loc))}</strong></td>
+          <td class="rpt-src-col">${escapeHtml(formatMatSourceBasis(m))}</td>
+        </tr>
+      `).join('');
+
+      const tLabRows = tLabs.map((l) => `
+        <tr>
+          <td><strong>${escapeHtml(l.trade)}</strong></td>
+          <td class="num mono">${escapeHtml(formatNumber(l.hours, 1))} hrs</td>
+          <td class="num mono">${escapeHtml(formatUsd(l.base_hourly_rate_usd))}/hr</td>
+          <td class="num mono">${labMultVal.toFixed(2)}×</td>
+          <td class="num mono">${escapeHtml(formatDisplayMoney(l.adjusted_hourly_rate_usd, loc))}/hr</td>
+          <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(l.adjusted_total_usd, loc))}</strong></td>
+          <td class="rpt-src-col">${escapeHtml(l.source_name || l.pricing_source)}</td>
+        </tr>
+      `).join('');
+
+      return `
+        <div class="rpt-tier-section rpt-tier-${escapeHtml(tKey)}" data-tier-section="${escapeHtml(tKey)}">
+          <h3 class="rpt-section-h rpt-tier-h-${escapeHtml(tKey)}">
+            ${escapeHtml(tKey.toUpperCase())} Estimate — Fully Itemized Costs &amp; Calculation Inputs (${escapeHtml(tObj.label || tKey.toUpperCase())})${isSelected ? ' · SELECTED' : ''}
+          </h3>
+          <div class="rpt-calc-basis mono">
+            <span><strong>Mat. Mult.:</strong> ${matMultVal.toFixed(4)}× (${matMultBps.toLocaleString()} bps)</span>
+            <span><strong>Labor Mult.:</strong> ${labMultVal.toFixed(4)}× (${labMultBps.toLocaleString()} bps)</span>
+            <span><strong>Overhead:</strong> ${tOvhPct.toFixed(2)}% (${tOvhBps.toLocaleString()} bps)</span>
+            <span><strong>FX Rate:</strong> 1 USD = ${fxRateVal.toFixed(4)} ${escapeHtml(ccy)}</span>
+            <span><strong>Lean 4:</strong> ${leanValid ? 'PASS (exit 0)' : 'FAIL'} · ${Number(tTot.grand_total_cents || 0).toLocaleString()} cents</span>
+          </div>
+          <p class="rpt-tier-basis-note">${escapeHtml(tierBasisNotes[tKey] || '')} Formula per line: <code>Adj. Unit = ROUND(Base USD × Mult. × FX, 2)</code>; <code>Line Total = ROUND(Qty × Adj. Unit, 2)</code>.</p>
+
+          <table class="rpt-table rpt-table-materials">
+            <thead>
+              <tr>
+                <th style="width:23%;">Component &amp; Spec</th>
+                <th style="width:11%;">Category</th>
+                <th class="num" style="width:12%;">Qty / Unit</th>
+                <th class="num" style="width:10%;">Base (USD)</th>
+                <th class="num" style="width:7%;">Mult.</th>
+                <th class="num" style="width:10%;">Adj. Unit</th>
+                <th class="num" style="width:11%;">Line Total</th>
+                <th style="width:16%;">Source &amp; Basis</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${tMatRows}
+              <tr class="rpt-total-row">
+                <td colspan="6"><strong>SUBTOTAL — ${escapeHtml(tKey.toUpperCase())} MATERIALS, SYSTEMS, PERMITS &amp; DEBRIS (${tMats.length} items)</strong></td>
+                <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(tMatUsd, loc))}</strong></td>
+                <td class="mono">${tMatShare.toFixed(1)}% of total</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <table class="rpt-table rpt-table-labor" style="margin-top:8px;">
+            <thead>
+              <tr>
+                <th style="width:27%;">Construction Trade</th>
+                <th class="num" style="width:11%;">Hours</th>
+                <th class="num" style="width:12%;">Base Rate (USD)</th>
+                <th class="num" style="width:8%;">Mult.</th>
+                <th class="num" style="width:12%;">Adj. Rate</th>
+                <th class="num" style="width:13%;">Line Total</th>
+                <th style="width:17%;">Wage Source</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${tLabRows}
+              <tr class="rpt-total-row">
+                <td><strong>SUBTOTAL — ${escapeHtml(tKey.toUpperCase())} TRADE LABOR (${tLabs.length} trades)</strong></td>
+                <td class="num mono"><strong>${escapeHtml(formatNumber(tHours, 1))} hrs</strong></td>
+                <td class="num mono">--</td>
+                <td class="num mono">${labMultVal.toFixed(2)}×</td>
+                <td class="num mono">${escapeHtml(formatDisplayMoney(tAvgRate, loc))}/hr avg</td>
+                <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(tLabUsd, loc))}</strong></td>
+                <td class="mono">${tLabShare.toFixed(1)}% of total</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div class="rpt-tier-buildup mono">
+            <span><strong>Materials:</strong> ${escapeHtml(formatDisplayMoney(tMatUsd, loc))}</span>
+            <span>+ <strong>Labor:</strong> ${escapeHtml(formatDisplayMoney(tLabUsd, loc))}</span>
+            <span>= <strong>Direct Subtotal:</strong> ${escapeHtml(formatDisplayMoney(tSubUsd, loc))}</span>
+            <span>+ <strong>Overhead (${tOvhPct.toFixed(2)}%):</strong> ${escapeHtml(formatDisplayMoney(tOvhUsd, loc))}</span>
+            <span>= <strong>${escapeHtml(tKey.toUpperCase())} GRAND TOTAL: ${escapeHtml(formatDisplayMoney(tGrandUsd, loc))}</strong>${sqft > 0 ? ` (${escapeHtml(formatDisplayMoney(tGrandUsd / sqft, loc))}/sq ft)` : ''}</span>
+          </div>
+        </div>
+      `;
+    }
+
+    const allTiersItemizedHtml = ['low', 'medium', 'high'].map((k) => buildTierItemizedSectionHtml(k)).join('');
 
     const planImgSrc = diag.annotated_preview_data_url || diag.preview_data_url || '';
     const thumbHtml = planImgSrc
@@ -3142,34 +3252,7 @@
         <tbody>${tierRowsHtml}</tbody>
       </table>
 
-      <h3 class="rpt-section-h">Fully Itemized Materials, Systems, Permits &amp; Debris (${escapeHtml(activeTierKey.toUpperCase())} Tier)</h3>
-      <table class="rpt-table rpt-table-materials">
-        <thead>
-          <tr>
-            <th style="width:29%;">Component &amp; Spec</th>
-            <th style="width:14%;">Category</th>
-            <th class="num" style="width:15%;">Qty / Unit</th>
-            <th class="num" style="width:11%;">Adj. Unit</th>
-            <th class="num" style="width:12%;">Line Total</th>
-            <th style="width:19%;">Source</th>
-          </tr>
-        </thead>
-        <tbody>${matRowsHtml}${matTotalRowHtml}</tbody>
-      </table>
-
-      <h3 class="rpt-section-h">Fully Itemized Trade Labor Breakdown (${escapeHtml(activeTierKey.toUpperCase())} Tier)</h3>
-      <table class="rpt-table rpt-table-labor">
-        <thead>
-          <tr>
-            <th style="width:36%;">Construction Trade</th>
-            <th class="num" style="width:13%;">Hours</th>
-            <th class="num" style="width:14%;">Adj. Rate</th>
-            <th class="num" style="width:15%;">Line Total</th>
-            <th style="width:22%;">Source</th>
-          </tr>
-        </thead>
-        <tbody>${labRowsHtml}${labTotalRowHtml}</tbody>
-      </table>
+      ${allTiersItemizedHtml}
 
       <div class="rpt-grand-summary">
         <h3 class="rpt-section-h" style="margin-top:0;">Final Certified Cost Summary &amp; Grand Total Reconciliation (${escapeHtml(activeTierLabel)})</h3>

@@ -2198,6 +2198,62 @@ html[data-theme="dark"] .invariant-list li {
   page-break-inside: avoid;
 }
 
+.rpt-tier-section {
+  margin-top: 18px;
+  padding-top: 4px;
+  break-before: page;
+  page-break-before: always;
+}
+
+.rpt-tier-h-low {
+  border-bottom-color: #059669 !important;
+  color: #065f46 !important;
+}
+
+.rpt-tier-h-medium {
+  border-bottom-color: #1d4ed8 !important;
+  color: #1e3a8a !important;
+}
+
+.rpt-tier-h-high {
+  border-bottom-color: #7c3aed !important;
+  color: #5b21b6 !important;
+}
+
+.rpt-calc-basis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 6px 10px;
+  margin: 0 0 6px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  font-size: 10.5px;
+  color: #1e293b;
+}
+
+.rpt-tier-basis-note {
+  margin: 0 0 8px;
+  font-size: 10.5px;
+  color: #475569;
+}
+
+.rpt-tier-buildup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  padding: 8px 12px;
+  margin-top: 8px;
+  background: #0f172a;
+  color: #f8fafc;
+  border-radius: 6px;
+  font-size: 11px;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
 .rpt-grand-summary {
   margin-top: 18px;
   padding: 14px 16px;
