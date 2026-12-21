@@ -82,15 +82,21 @@ class Settings(BaseSettings):
             return Path(user_profile) / ".elan" / "bin"
         return Path.home() / ".elan" / "bin"
 
+    def resolved_data_dir(self) -> Path:
+        override = os.environ.get("BUILDERCOST_DATA_DIR", "").strip()
+        if override:
+            return Path(override)
+        return BACKEND_DIR / "data"
+
     def resolved_rl_db_path(self) -> Path:
         if self.rl_db_path.strip():
             return Path(self.rl_db_path.strip())
-        return BACKEND_DIR / "data" / "rl_memory.db"
+        return self.resolved_data_dir() / "rl_memory.db"
 
     def resolved_app_db_path(self) -> Path:
         if self.app_db_path.strip():
             return Path(self.app_db_path.strip())
-        return BACKEND_DIR / "data" / "buildercost.db"
+        return self.resolved_data_dir() / "buildercost.db"
 
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

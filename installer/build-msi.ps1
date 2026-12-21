@@ -10,10 +10,10 @@
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File .\installer\build-msi.ps1
-    powershell -ExecutionPolicy Bypass -File .\installer\build-msi.ps1 -Version 1.1.0 -OutputDir dist\msi
+    powershell -ExecutionPolicy Bypass -File .\installer\build-msi.ps1 -Version 1.2.0 -OutputDir dist\msi
 #>
 param(
-    [string]$Version = '1.1.0',
+    [string]$Version = '1.2.0',
     [string]$OutputDir = 'dist\msi',
     [string]$CopyArtifactDir = '',
     [string]$SignThumbprint = '',

@@ -8,6 +8,25 @@ echo  BuilderCost Studio - AI ^& Lean 4 Construction Cost Estimator
 echo ============================================================
 echo.
 
+if not "%~1"=="" goto :direct_run
+if not exist "%~dp0BuilderCostService.exe" goto :direct_run
+
+echo [BuilderCost] Connecting to Windows Service (BuilderCostStudio)...
+"%~dp0BuilderCostService.exe" --open-browser --wait-seconds 45 --no-wait-if-stopped
+if not errorlevel 1 exit /b 0
+
+echo [BuilderCost] Windows Service is not currently running. Attempting to start BuilderCostStudio...
+sc start BuilderCostStudio >nul 2>&1
+if errorlevel 1 goto :fallback_local
+"%~dp0BuilderCostService.exe" --open-browser --wait-seconds 90
+if not errorlevel 1 exit /b 0
+
+:fallback_local
+echo [BuilderCost] Starting local BuilderCost Studio session in user workspace...
+if not defined BUILDERCOST_DATA_DIR set "BUILDERCOST_DATA_DIR=%LOCALAPPDATA%\BuilderCostStudio\data"
+if not defined BUILDERCOST_VENV_DIR set "BUILDERCOST_VENV_DIR=%LOCALAPPDATA%\BuilderCostStudio\venv"
+
+:direct_run
 set "PYTHON_CMD="
 python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)" >nul 2>&1
 if not errorlevel 1 set "PYTHON_CMD=python"

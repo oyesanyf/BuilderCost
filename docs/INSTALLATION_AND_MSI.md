@@ -4,41 +4,47 @@ This guide explains how to install and run BuilderCost Studio via the **self-con
 
 ---
 
-## 1. Self-Contained Signed Windows MSI Installer (`BuilderCostStudio-1.1.0-x64.msi`)
+## 1. Self-Contained Signed Windows Service MSI Installer (`BuilderCostStudio-1.2.0-x64.msi`)
 
 ### What Is Packaged Inside the MSI?
 
-The Windows Installer (`.msi`) is built with **WiX Toolset v5** (`EmbedCab="yes"` — single self-contained file, no sidecar `.cab` files), explicitly counts & manifests every staged file and directory (zero wildcards, zero ICE38/ICE64 validation errors), and is **Authenticode SHA-256 + RFC 3161 timestamp signed** (including the bundled `buildercost_validator.exe`). It packages the complete BuilderCost Studio stack:
+The Windows Installer (`.msi`) is built with **WiX Toolset v5** (`Scope="perMachine"`, `EmbedCab="yes"` — single self-contained file, no sidecar `.cab` files), explicitly counts & manifests every staged file and directory (zero wildcards, zero ICE errors), registers and auto-starts the native Windows Service **`BuilderCostStudio`** (`services.msc`), automatically launches the Web UI in your default browser right after interactive install, and is **Authenticode SHA-256 + RFC 3161 timestamp signed** (covering `BuilderCostService.exe`, `buildercost_validator.exe`, and the `.msi`). It packages the complete BuilderCost Studio stack:
 
 | Packaged Component | Purpose |
 | --- | --- |
-| **Python FastAPI Backend (`backend/app/*.py`, `requirements.txt`, `.env.example`)** | Full multiprocess estimation engine, SQLite WAL persistence (`buildercost.db` + `rl_memory.db`), 13 free & paid pricing/search APIs (strictly blank by default), Developer Price Review, 6-sheet Excel report, global benchmarks, room coding, image enhancer, Continuous RL, and Lean 4 bridge |
+| **Native Windows Service Host (`BuilderCostService.exe`, Authenticode-signed)** | Compiled zero-dependency x64 `.NET Framework 4.x` (`System.ServiceProcess.ServiceBase`) host registered as Windows Service **`BuilderCostStudio`** (`DisplayName: BuilderCost Studio`, Automatic startup), using a Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) for leak-free process-tree teardown, rotating logs in `C:\ProgramData\BuilderCostStudio\logs\service.log`, and `--open-browser` automatic browser launching |
+| **Python FastAPI Backend (`backend/app/*.py`, `requirements.txt`, `.env.example`)** | Full multiprocess estimation engine, SQLite WAL persistence in `C:\ProgramData\BuilderCostStudio\data\` (`buildercost.db` + `rl_memory.db`), 13 free & paid pricing/search APIs (strictly blank by default), Developer Price Review, 6-sheet Excel report, global benchmarks, room coding, image enhancer, Continuous RL, and Lean 4 bridge |
 | **Node.js Express 5 Web UI + Pre-Bundled `frontend/node_modules`** | Instant Web UI & streaming BFF proxy with zero `npm install` delay |
 | **Lean 4 Formal Validator Binary (`buildercost_validator.exe`, Authenticode-signed) + Full Lean 4 Proof Sources (`lean_validator/`, including `BuilderCost.lean`)** | Standalone native Windows Lean `4.36.0` validator executable — works **immediately out-of-the-box** without requiring `elan` or `lake` to be installed |
-| **Auto-Provisioning Launchers (`start.py`, `start.ps1`, `Launch-BuilderCost.cmd`)** | One-click launch with automatic Python `.venv` creation, Ollama auto-install/start, dynamic port assignment, and automatic browser opening |
+| **Auto-Provisioning Launchers (`start.py`, `start.ps1`, `Launch-BuilderCost.cmd`)** | Service-aware shortcut launcher that opens the browser straight to the already-running `BuilderCostStudio` Windows Service (or falls back cleanly to a local session if stopped) |
 | **Full Documentation Suite (`README.md`, `SECURITY.md`, `docs/*.md`)** | Complete offline architectural, Lean 4, pricing/RL, API, and security documentation |
-| **Icons & Windows Shortcuts (`favicon.ico`)** | Custom icon in **Windows Apps & Features**, **Start Menu (`BuilderCost Studio`)**, and **Desktop shortcut**, plus clean `MajorUpgrade` (`AllowSameVersionUpgrades="yes"`) and full uninstall support |
+| **Icons & Windows Shortcuts (`favicon.ico`)** | Custom icon in **Windows Apps & Features**, **Start Menu (`BuilderCost Studio`)**, and **Desktop shortcut**, plus clean `MajorUpgrade` (`AllowSameVersionUpgrades="yes"`), Remember Property Pattern (`HKLM\Software\BuilderCostStudio\InstallFolder`), and clean service removal on uninstall |
 
-> **Why is `backend/.venv` auto-created on first launch rather than pre-baked into the MSI?**  
-> Python virtual environments on Windows hardcode absolute interpreter paths inside `pyvenv.cfg` and `Scripts\*.exe`. Creating `backend/.venv` automatically inside the user's writable install directory (`%LocalAppData%\Programs\BuilderCost Studio\backend\.venv`) on first launch guarantees portability across every Windows 10/11 machine and Python version.
+> **Why are `venv` and SQLite databases placed in `C:\ProgramData\BuilderCostStudio\`?**  
+> `C:\Program Files\BuilderCost Studio` is read-only for standard users and reserved for immutable signed binaries & code. Storing `C:\ProgramData\BuilderCostStudio\venv`, `data\buildercost.db`, `data\rl_memory.db`, `logs\service.log`, and `runtime.json` keeps the installed binaries immutable, preserves estimates across upgrades, and lets `LocalSystem` run securely without tampering.
 
-### Per-User Installation Path (Zero UAC Friction)
+### Per-Machine Windows Service Details (`services.msc`)
 
-- **Install Scope**: `perUser` (`%LocalAppData%\Programs\BuilderCost Studio\`)
-- **Why Per-User?**: Matches VS Code User Setup and Ollama for Windows — installs cleanly without requiring Administrator UAC elevation, gives BuilderCost Studio full write access to create `backend\.venv` and persist `backend\data\rl_memory.db` (Continuous RL memory), and uninstalls cleanly through Windows **Settings → Apps → Installed apps**.
+- **Windows Service Name:** `BuilderCostStudio`
+- **Display Name:** `BuilderCost Studio`
+- **Startup Type:** `Automatic` (starts with Windows automatically)
+- **Install Path:** `C:\Program Files\BuilderCost Studio\` (requires Administrator UAC approval on install/uninstall)
+- **Data, Venv & Logs:** `C:\ProgramData\BuilderCostStudio\` (`data\`, `venv\`, `logs\service.log`, `runtime.json`)
+- **Automatic Browser Launch:** On interactive MSI install (`UILevel >= 3`), `LaunchBrowserAfterInstall` automatically waits for the `BuilderCostStudio` Windows Service to come online and opens your default browser straight to the live Web UI URL (skipped during silent `/qn` CI/IT installs or when `LAUNCH_BROWSER_ON_INSTALL=0` is passed).
 
 ### Installing & Running from the MSI
 
-1. Download **`BuilderCostStudio-1.1.0-x64.msi`** from GitHub Actions Artifacts (or locate it in `dist/msi/` after building locally).
-2. Double-click **`BuilderCostStudio-1.1.0-x64.msi`** (or run silent install: `msiexec /i BuilderCostStudio-1.1.0-x64.msi /qn`).
-3. Double-click the **BuilderCost Studio** Desktop shortcut (or open **Start Menu → BuilderCost Studio**).
-4. On first run, `Launch-BuilderCost.cmd` automatically verifies Python, creates `backend\.venv` if needed, checks Node.js, uses the pre-bundled `buildercost_validator.exe`, installs/starts local **Ollama** if absent, dynamically selects free local ports, and opens the Web UI in your default browser.
+1. Download **`BuilderCostStudio-1.2.0-x64.msi`** from GitHub Releases (or locate it in `dist/msi/` after building locally).
+2. Double-click **`BuilderCostStudio-1.2.0-x64.msi`** and approve the Windows Administrator UAC prompt (or from an elevated terminal run silent install: `msiexec /i BuilderCostStudio-1.2.0-x64.msi /qn`).
+3. The MSI automatically installs and starts the **`BuilderCostStudio`** Windows Service (`services.msc`) and automatically opens the **BuilderCost Studio** Web UI in your default browser once startup completes (first startup creates `C:\ProgramData\BuilderCostStudio\venv` and takes ~1–2 minutes; subsequent restarts take seconds).
+4. Anytime later, double-click the **BuilderCost Studio** Desktop or Start Menu shortcut — it immediately connects to the running `BuilderCostStudio` service and opens your browser.
+5. Manage the service anytime via `services.msc` or PowerShell (`Get-Service BuilderCostStudio`, `Restart-Service BuilderCostStudio`, `Stop-Service BuilderCostStudio`).
 
 ### Verifying Code Signature & Checksum
 
 ```powershell
 # Verify Authenticode digital signature & RFC 3161 timestamp
-Get-AuthenticodeSignature dist\msi\BuilderCostStudio-1.1.0-x64.msi | Format-List
+Get-AuthenticodeSignature dist\msi\BuilderCostStudio-1.2.0-x64.msi | Format-List
 
 # Optional: trust the local self-signed publisher cert on this machine (removes self-signed root warning)
 Import-Certificate -FilePath dist\msi\BuilderCostStudio-CodeSigning.cer -CertStoreLocation Cert:\CurrentUser\Root
@@ -46,10 +52,11 @@ Import-Certificate -FilePath dist\msi\BuilderCostStudio-CodeSigning.cer -CertSto
 
 ### Uninstalling Cleanly
 
-Open **Windows Settings → Apps → Installed apps → BuilderCost Studio → Uninstall**, or run:
+Open **Windows Settings → Apps → Installed apps → BuilderCost Studio → Uninstall**, or from an elevated prompt run:
 ```powershell
-msiexec /x BuilderCostStudio-1.1.0-x64.msi
+msiexec /x BuilderCostStudio-1.2.0-x64.msi
 ```
+Uninstall automatically stops and removes the `BuilderCostStudio` Windows Service and removes `C:\Program Files\BuilderCost Studio` cleanly.
 
 ---
 
@@ -90,13 +97,13 @@ If another application (or another BuilderCost Studio window) is already occupyi
 
 ```powershell
 # Recommended (Python stdlib — works with any PowerShell execution policy)
-python installer/build_msi.py --version 1.1.0 --output-dir dist/msi
+python installer/build_msi.py --version 1.2.0 --output-dir dist/msi
 
 # Or PowerShell wrapper (delegates directly to installer/build_msi.py)
-.\installer\build-msi.ps1 -Version 1.1.0 -OutputDir dist\msi
+.\installer\build-msi.ps1 -Version 1.2.0 -OutputDir dist\msi
 
 # Commercial CA / PFX signing (optional; auto-creates local 4096-bit RSA cert in Cert:\CurrentUser\My if omitted)
-python installer/build_msi.py --version 1.1.0 --sign-pfx C:\secure\codesign.pfx --sign-pfx-password $env:MSI_SIGN_PFX_PASSWORD
+python installer/build_msi.py --version 1.2.0 --sign-pfx C:\secure\codesign.pfx --sign-pfx-password $env:MSI_SIGN_PFX_PASSWORD
 ```
 
 The build script:
@@ -114,5 +121,6 @@ Every push to `main` (and manual `workflow_dispatch`) runs the **`build-windows-
 1. Builds `lean_validator/.lake/build/bin/buildercost_validator.exe` from Lean 4 (`v4.36.0`) source.
 2. Installs production `frontend/node_modules`.
 3. Installs **WiX Toolset v5** (`dotnet tool install --global wix --version 5.0.2`).
-4. Runs `python installer/build_msi.py --version 1.1.0 --output-dir dist/msi --skip-lean-build --skip-npm-install` to build, ICE-validate, manifest, and Authenticode-sign `BuilderCostStudio-1.1.0-x64.msi`.
-5. Uploads `.msi`, `.msi.sha256`, `.manifest.json`, and `BuilderCostStudio-CodeSigning.cer` as a downloadable **GitHub Actions Build Artifact** (`BuilderCostStudio-Windows-MSI`).
+4. Runs `python installer/build_msi.py --version 1.2.0 --output-dir dist/msi --skip-lean-build --skip-npm-install` to compile `BuilderCostService.exe`, build, ICE-validate, manifest, and Authenticode-sign `BuilderCostStudio-1.2.0-x64.msi`.
+5. Executes a live elevated Windows Service E2E test (`msiexec /i ... /qn`, verifies `BuilderCostStudio` service `Running`, hits `/healthz` + `/api/health`, and verifies clean `msiexec /x` removal).
+6. Uploads `.msi`, `.msi.sha256`, `.manifest.json`, and `BuilderCostStudio-CodeSigning.cer` as a downloadable **GitHub Actions Build Artifact** (`BuilderCostStudio-Windows-MSI`).
