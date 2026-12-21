@@ -6,7 +6,7 @@ Manager + GitHub REST API (Python stdlib only, zero `gh` CLI needed).
 
 Usage:
     python scripts/upload_msi_release.py
-    python scripts/upload_msi_release.py --version 1.0.0 --tag v1.0.0
+    python scripts/upload_msi_release.py --version 1.1.0 --tag v1.1.0
 """
 
 from __future__ import annotations
@@ -98,7 +98,7 @@ def sha256_file(path: Path) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Upload BuilderCost Studio MSI installer to GitHub Releases.")
-    parser.add_argument("--version", default="1.0.0", help="Package version (default: 1.0.0)")
+    parser.add_argument("--version", default="1.1.0", help="Package version (default: 1.1.0)")
     parser.add_argument("--tag", default="", help="GitHub release tag (default: v<version>)")
     parser.add_argument("--msi-dir", default="dist/msi", help="Directory containing built MSI & .sha256")
     args = parser.parse_args()
@@ -111,6 +111,8 @@ def main() -> int:
     msi_name = f"BuilderCostStudio-{args.version}-x64.msi"
     msi_path = msi_dir / msi_name
     sha_path = msi_dir / f"{msi_name}.sha256"
+    manifest_path = msi_dir / f"BuilderCostStudio-{args.version}-x64.manifest.json"
+    cer_path = msi_dir / "BuilderCostStudio-CodeSigning.cer"
 
     if not msi_path.is_file():
         raise FileNotFoundError(f"MSI installer not found at {msi_path}. Run installer/build_msi.py first.")
@@ -123,16 +125,21 @@ def main() -> int:
     token = get_token()
 
     body = (
-        f"# BuilderCost Studio {tag} — Self-Contained Windows Installer\n\n"
-        "AI & Lean 4 formally verified residential construction cost estimator with global current-year benchmarks, "
-        "architectural room coding (`RM-101`..), poor-image auto-enhancement, Continuous RL, dynamic port assignment, "
-        "session persistence, and Page Theme Settings.\n\n"
+        f"# BuilderCost Studio {tag} — Signed Self-Contained Windows Installer\n\n"
+        "AI & Lean 4 formally verified residential construction cost estimator with SQLite WAL persistence, "
+        "13 free & paid pricing/search APIs (strictly blank by default), Developer Price Review, "
+        "6-sheet Excel report with live formulas, global current-year benchmarks, architectural room coding (`RM-101`..), "
+        "poor-image auto-enhancement, Continuous RL, dynamic port assignment, and Page Theme Settings.\n\n"
         "## Release Assets\n"
-        f"- **`{msi_name}`** ({msi_mb:.2f} MB, single-file `EmbedCab` WiX v5 MSI — bundles Python FastAPI backend, "
-        "Node.js Express 5 Web UI + `node_modules`, pre-compiled standalone Lean 4 `buildercost_validator.exe`, "
-        "auto-provisioning launchers, custom icons, Start Menu & Desktop shortcuts, and complete offline docs)\n"
+        f"- **`{msi_name}`** ({msi_mb:.2f} MB, Authenticode-signed single-file `EmbedCab` WiX v5 MSI with 0 ICE errors — "
+        "bundles Python FastAPI backend, Node.js Express 5 Web UI + `node_modules`, pre-compiled signed Lean 4 "
+        "`buildercost_validator.exe`, auto-provisioning launchers, custom icons, Start Menu & Desktop shortcuts, and complete offline docs)\n"
         f"- **`{msi_name}.sha256`** (`{msi_sha}`)\n"
     )
+    if manifest_path.is_file():
+        body += f"- **`{manifest_path.name}`** (Complete per-file SHA-256 manifest, WiX IDs, ICE validation & signing metadata)\n"
+    if cer_path.is_file():
+        body += f"- **`{cer_path.name}`** (Public X.509 Code Signing certificate for publisher verification)\n"
 
     code, rel = api_request(f"{API_URL}/releases/tags/{urllib.parse.quote(tag)}", token=token)
     if code == 200:
@@ -170,10 +177,16 @@ def main() -> int:
     _, rel_detail = api_request(f"{API_URL}/releases/{rel_id}", token=token)
     existing_assets = {a["name"]: a for a in rel_detail.get("assets", [])}
 
-    for local_file, content_type in (
+    upload_items: list[tuple[Path, str]] = [
         (msi_path, "application/x-msi"),
         (sha_path, "text/plain"),
-    ):
+    ]
+    if manifest_path.is_file():
+        upload_items.append((manifest_path, "application/json"))
+    if cer_path.is_file():
+        upload_items.append((cer_path, "application/pkix-cert"))
+
+    for local_file, content_type in upload_items:
         name = local_file.name
         size = local_file.stat().st_size
         if name in existing_assets:

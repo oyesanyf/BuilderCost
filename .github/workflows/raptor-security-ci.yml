@@ -55,18 +55,10 @@ jobs:
         run: |
           python - <<'PY'
           import sys
-          sys.path.insert(0, "backend")
-          from app.config import Settings
-          s = Settings(_env_file=None)
-          secret_fields = [
-              "paid_ai_provider", "gemini_api_key", "gemini_model", "gemini_base_url",
-              "openai_api_key", "openai_model", "openai_base_url",
-              "anthropic_api_key", "anthropic_model", "anthropic_base_url",
-              "brave_search_api_key", "serper_api_key", "tavily_api_key", "bls_api_key",
-          ]
-          bad = [f for f in secret_fields if getattr(s, f, "") != ""]
-          assert not bad, f"Non-blank default settings detected: {bad}"
-          print("OK: All paid provider & search API defaults are strictly blank.")
+          sys.path.insert(0, "installer")
+          import build_msi
+          build_msi.verify_blank_secret_defaults()
+          print("OK: All 24+ paid provider & pricing API defaults are strictly blank in config.py and .env.example.")
           PY
 
       - name: Run Semgrep SAST (RAPTOR Ruleset -> SARIF)
@@ -161,7 +153,7 @@ jobs:
 
       - name: Verify Zero 'sorry' in Lean 4 Formal Proofs
         run: |
-          if grep -rnE '\bsorry\b' lean_validator/BuilderCost lean_validator/Main.lean; then
+          if grep -rnE '\bsorry\b' lean_validator/BuilderCost lean_validator/BuilderCost.lean lean_validator/Main.lean; then
             echo "ERROR: Unproved 'sorry' found in Lean 4 validator!"
             exit 1
           fi
@@ -239,9 +231,12 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Build Self-Contained BuilderCost Studio MSI
+      - name: Build, ICE-Validate & Sign Self-Contained BuilderCost Studio MSI
         shell: pwsh
-        run: python installer/build_msi.py --version 1.0.0 --output-dir dist/msi --skip-lean-build --skip-npm-install
+        env:
+          MSI_SIGN_PFX_BASE64: ${{ secrets.MSI_SIGN_PFX_BASE64 }}
+          MSI_SIGN_PFX_PASSWORD: ${{ secrets.MSI_SIGN_PFX_PASSWORD }}
+        run: python installer/build_msi.py --version 1.1.0 --output-dir dist/msi --skip-lean-build --skip-npm-install
 
       - name: Upload Windows MSI Installer Artifact
         uses: actions/upload-artifact@v4
@@ -250,4 +245,6 @@ jobs:
           path: |
             dist/msi/BuilderCostStudio-*.msi
             dist/msi/BuilderCostStudio-*.msi.sha256
+            dist/msi/BuilderCostStudio-*.manifest.json
+            dist/msi/BuilderCostStudio-CodeSigning.cer
           if-no-files-found: error
