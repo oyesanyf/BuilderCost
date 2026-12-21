@@ -243,13 +243,13 @@ jobs:
         env:
           MSI_SIGN_PFX_BASE64: ${{ secrets.MSI_SIGN_PFX_BASE64 }}
           MSI_SIGN_PFX_PASSWORD: ${{ secrets.MSI_SIGN_PFX_PASSWORD }}
-        run: python installer/build_msi.py --version 1.2.1 --output-dir dist/msi --skip-lean-build --skip-npm-install
+        run: python installer/build_msi.py --version 1.2.2 --output-dir dist/msi --skip-lean-build --skip-npm-install
 
       - name: Live Windows Service MSI Install, Upgrade Over Running Service, Health Check & Clean Uninstall E2E
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $msi = (Resolve-Path 'dist/msi/BuilderCostStudio-1.2.1-x64.msi').Path
+          $msi = (Resolve-Path 'dist/msi/BuilderCostStudio-1.2.2-x64.msi').Path
           # Ensure LocalSystem finds the runner's setup-python 3.12 interpreter if not installed globally
           $ciPy = (Get-Command python).Source
           New-Item -Path 'HKLM:\SOFTWARE\BuilderCostStudio' -Force | Out-Null
@@ -297,7 +297,7 @@ jobs:
             throw "Timed out waiting for prior BuilderCostStudio Windows Service HTTP health endpoints."
           }
 
-          # 2. Install signed v1.2.1 MSI DIRECTLY OVER THE RUNNING v1.2.0 SERVICE (auto-uninstall old + cleanly restart service!)
+          # 2. Install signed v1.2.2 MSI DIRECTLY OVER THE RUNNING v1.2.0 SERVICE (auto-uninstall old + cleanly restart service!)
           Write-Host "Upgrading directly to signed $msi over running BuilderCostStudio service..."
           $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', 'LAUNCH_BROWSER_ON_INSTALL=0', '/l*v', 'dist/msi/ci-upgrade.log') -Wait -PassThru
           if ($p.ExitCode -ne 0) {
@@ -305,10 +305,10 @@ jobs:
             throw "Upgrade MSI install failed with exit code $($p.ExitCode)"
           }
 
-          # Verify ONLY ONE BuilderCost Studio ARP entry exists and it is v1.2.1!
+          # Verify ONLY ONE BuilderCost Studio ARP entry exists and it is v1.2.2!
           $arpEntries = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'BuilderCost Studio' })
-          if ($arpEntries.Count -ne 1 -or $arpEntries[0].DisplayVersion -ne '1.2.1') {
-            throw "Expected exactly 1 ARP entry at version 1.2.1 after upgrade, got count=$($arpEntries.Count) versions=$($arpEntries.DisplayVersion -join ',')"
+          if ($arpEntries.Count -ne 1 -or $arpEntries[0].DisplayVersion -ne '1.2.2') {
+            throw "Expected exactly 1 ARP entry at version 1.2.2 after upgrade, got count=$($arpEntries.Count) versions=$($arpEntries.DisplayVersion -join ',')"
           }
           Write-Host "Verified auto-uninstall of prior MSI: single ARP entry at version $($arpEntries[0].DisplayVersion)"
 
