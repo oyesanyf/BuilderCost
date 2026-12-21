@@ -282,7 +282,7 @@ async def check_ollama_reachable(
     cfg = settings or get_settings()
     base_url = cfg.ollama_base_url.rstrip("/")
     owns_client = client is None
-    http = client or httpx.AsyncClient(timeout=3.0)
+    http = client or httpx.AsyncClient(timeout=httpx.Timeout(connect=0.8, read=1.2, write=1.0, pool=1.0))
     try:
         resp = await http.get(f"{base_url}/api/tags")
         return resp.status_code == 200

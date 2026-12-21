@@ -176,7 +176,7 @@ def wait_endpoint_ready(
             rc = proc.poll()
             if rc is not None:
                 raise RuntimeError(f"{label} exited prematurely with code {rc}.")
-        if http_get_ok(url, timeout=2.0):
+        if http_get_ok(url, timeout=5.0):
             return
         time.sleep(0.4)
     raise TimeoutError(f"Timed out waiting for {label} at {url}")
