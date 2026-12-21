@@ -8,3 +8,4 @@ name = "BuilderCost"
 [[lean_exe]]
 name = "buildercost_validator"
 root = "Main"
+moreLinkArgs = ["-s"]

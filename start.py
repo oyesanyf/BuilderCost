@@ -21,6 +21,10 @@ import argparse
 import json
 import os
 import platform
+
+if os.name == "nt" and hasattr(platform, "_wmi"):
+    # Prevent stalled Windows WMI RPC from hanging platform.system() during service/launcher startup.
+    platform._wmi = None  # type: ignore[attr-defined]
 import shutil
 import signal
 import socket

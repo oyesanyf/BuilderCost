@@ -972,6 +972,13 @@
     if (ollamaSelectedSearch) {
       ollamaSelectedSearch.textContent = ollama.selected_search_model || ollama.selected_reasoning_model || 'None (auto-pull ready)';
     }
+    if (ollama.reachable && ollama.runner_healthy === false) {
+      setStatusPill(pillOllama, 'Ollama: Runner Error', 'err');
+      if (ollamaProvisionStatus) {
+        ollamaProvisionStatus.hidden = false;
+        ollamaProvisionStatus.textContent = ollama.runner_error || 'Ollama inference runner failed live health check.';
+      }
+    }
 
     ollamaInstalledList.textContent = '';
     const models = Array.isArray(ollama.installed_models) ? ollama.installed_models : [];
@@ -1028,8 +1035,17 @@
 
     const ollamaSvc = toolsData.ollama_service || {};
     const ollamaModels = toolsData.ollama_models || {};
-    if (ollamaSvc.ready && ollamaModels.ready) {
+    const runnerHealthy = ollamaSvc.runner_healthy !== false;
+    if (ollamaSvc.ready && ollamaModels.ready && runnerHealthy) {
       setStatusPill(toolPillOllama, 'Ollama Service & Models: Ready', 'ok');
+      setStatusPill(pillOllama, 'Ollama: Ready', 'ok');
+    } else if (ollamaSvc.reachable && !runnerHealthy) {
+      setStatusPill(toolPillOllama, 'Ollama Service: Runner Error', 'err');
+      setStatusPill(pillOllama, 'Ollama: Runner Error', 'err');
+      if (toolsProvisionFeedback && ollamaSvc.runner_error) {
+        toolsProvisionFeedback.hidden = false;
+        toolsProvisionFeedback.textContent = `Ollama Runner Error: ${ollamaSvc.runner_error}`;
+      }
     } else if (ollamaSvc.reachable) {
       const missing = Array.isArray(ollamaModels.missing_required_roles) && ollamaModels.missing_required_roles.length
         ? ` (Missing: ${ollamaModels.missing_required_roles.join(', ')})`
@@ -1037,6 +1053,7 @@
       setStatusPill(toolPillOllama, `Ollama Service: Ready · Models Needed${missing}`, 'warn');
     } else {
       setStatusPill(toolPillOllama, 'Ollama Service & Models: Offline', 'warn');
+      setStatusPill(pillOllama, 'Ollama: Offline', 'warn');
     }
 
     const pyEnv = toolsData.python_env || {};
@@ -1078,8 +1095,12 @@
         setStatusPill(pillBackend, 'Backend: Ready', 'ok');
         setStatusPill(
           pillOllama,
-          healthData.ollama_reachable ? 'Ollama: Ready' : 'Ollama: Offline',
-          healthData.ollama_reachable ? 'ok' : 'warn'
+          !healthData.ollama_reachable
+            ? 'Ollama: Offline'
+            : (healthData.ollama_runner_healthy === false ? 'Ollama: Runner Error' : 'Ollama: Ready'),
+          !healthData.ollama_reachable
+            ? 'warn'
+            : (healthData.ollama_runner_healthy === false ? 'err' : 'ok')
         );
         setStatusPill(
           pillLean,
@@ -1154,14 +1175,21 @@
         renderToolsStatus(data.tools_status);
       }
 
-      const actions = Array.isArray(data.actions_taken) && data.actions_taken.length
+      const hasActions = Array.isArray(data.actions_taken) && data.actions_taken.length > 0;
+      const hasErrors = Array.isArray(data.errors) && data.errors.length > 0;
+      const isFullyReady = Boolean(data.tools_status && data.tools_status.overall_ready) && !hasErrors;
+      const actions = hasActions
         ? `Actions: ${data.actions_taken.join('; ')}.`
-        : 'All runtimes and tools already provisioned.';
-      const errs = Array.isArray(data.errors) && data.errors.length
-        ? ` Warnings: ${data.errors.join('; ')}.`
+        : (isFullyReady ? 'All runtimes and tools verified ready.' : 'Runtime check completed with issues.');
+      const errs = hasErrors
+        ? ` Errors: ${data.errors.join('; ')}`
         : '';
-      toolsProvisionFeedback.textContent = `Status: ${data.status || 'ready'} — ${actions}${errs}`;
+      toolsProvisionFeedback.textContent = `Status: ${data.status || (isFullyReady ? 'ready' : 'partial')} — ${actions}${errs}`;
       await refreshSystemStatus();
+      if (hasErrors) {
+        toolsProvisionFeedback.hidden = false;
+        toolsProvisionFeedback.textContent = `Status: ${data.status || 'partial'} — ${actions}${errs}`;
+      }
     } catch (err) {
       toolsProvisionFeedback.textContent = `Tool provisioning error: ${err.message}`;
     } finally {
@@ -1191,8 +1219,15 @@
       const pulled = Array.isArray(data.pulled_models) && data.pulled_models.length
         ? ` Pulled: ${data.pulled_models.join(', ')}.`
         : '';
-      ollamaProvisionStatus.textContent = `Status: ${data.status || 'ready'} — Vision: ${data.selected_vision_model || 'none'}, Reasoning: ${data.selected_reasoning_model || 'none'}.${pulled}`;
+      const runnerErr = data.runner_healthy === false && data.runner_error
+        ? ` Runner Error: ${data.runner_error}`
+        : '';
+      ollamaProvisionStatus.textContent = `Status: ${data.status || 'ready'} — Vision: ${data.selected_vision_model || 'none'}, Reasoning: ${data.selected_reasoning_model || 'none'}.${pulled}${runnerErr}`;
       await refreshSystemStatus();
+      if (runnerErr) {
+        ollamaProvisionStatus.hidden = false;
+        ollamaProvisionStatus.textContent = `Status: ${data.status || 'runner_error'} —${runnerErr}`;
+      }
     } catch (err) {
       ollamaProvisionStatus.textContent = `Provisioning request error: ${err.message}`;
     } finally {

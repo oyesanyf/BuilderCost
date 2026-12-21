@@ -411,3 +411,82 @@ def test_frontend_server_dynamic_port_fallback_when_port_in_use() -> None:
             except Exception:
                 proc.kill()
         blocker.close()
+
+
+def test_tools_status_and_provision_never_lie_ready_when_ollama_runner_returns_500(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    broken_err = (
+        "error starting llama-server: llama-server binary not found "
+        "(checked: C:\\Users\\demo\\AppData\\Local\\Programs\\Ollama\\llama-server.exe)"
+    )
+    with MockAIHTTPServer(models=STANDARD_HARDWARE_OLLAMA_MODELS) as mock:
+        mock.state.force_ollama_runner_500 = broken_err
+        client = make_backend_client(monkeypatch, ollama_url=mock.base_url)
+
+        # GET /api/tools/status must detect HTTP 500 runner failure and mark overall_ready=False
+        st = client.get("/api/tools/status")
+        assert st.status_code == 200, st.text
+        st_data = st.json()
+        assert st_data["ollama_service"]["reachable"] is True
+        assert st_data["ollama_service"]["runner_healthy"] is False
+        assert st_data["ollama_service"]["ready"] is False
+        assert "llama-server binary not found" in st_data["ollama_service"]["runner_error"]
+        assert st_data["ollama_models"]["ready"] is False
+        assert st_data["overall_ready"] is False
+
+        # POST /api/tools/provision must report status='partial' with explicit errors (never 'ready')
+        pr = client.post(
+            "/api/tools/provision",
+            json={
+                "auto_install": False,
+                "auto_start_ollama": False,
+                "auto_pull_models": False,
+                "build_lean": False,
+            },
+        )
+        assert pr.status_code == 200, pr.text
+        pr_data = pr.json()
+        assert pr_data["status"] == "partial"
+        assert pr_data["tools_status"]["overall_ready"] is False
+        assert pr_data["tools_status"]["ollama_service"]["runner_healthy"] is False
+        assert any("llama-server binary not found" in e for e in pr_data["errors"])
+
+        # Once Ollama runner is repaired, POST /api/tools/provision forces a fresh live probe and recovers to 'ready'
+        mock.state.force_ollama_runner_500 = None
+        pr_ok = client.post(
+            "/api/tools/provision",
+            json={
+                "auto_install": False,
+                "auto_start_ollama": False,
+                "auto_pull_models": False,
+                "build_lean": False,
+            },
+        )
+        assert pr_ok.status_code == 200, pr_ok.text
+        ok_data = pr_ok.json()
+        assert ok_data["status"] == "ready"
+        assert ok_data["errors"] == []
+        assert ok_data["tools_status"]["overall_ready"] is True
+        assert ok_data["tools_status"]["ollama_service"]["ready"] is True
+        assert ok_data["tools_status"]["ollama_service"]["runner_healthy"] is True
+
+
+def test_frontend_app_js_surfaces_ollama_runner_error_and_never_lies_ready() -> None:
+    from conftest import FRONTEND_DIR
+
+    app_js = (FRONTEND_DIR / "public" / "app.js").read_text(encoding="utf-8")
+    assert "Ollama: Runner Error" in app_js
+    assert "Ollama Service: Runner Error" in app_js
+    assert "ollamaSvc.runner_healthy" in app_js
+    assert "healthData.ollama_runner_healthy === false" in app_js
+    assert "data.runner_healthy === false" in app_js
+
+
+def test_windows_wmi_hang_guard_active_on_backend_import() -> None:
+    import platform
+    import app  # noqa: F401
+
+    if os.name == "nt" and hasattr(platform, "_wmi"):
+        assert getattr(platform, "_wmi") is None
+    assert platform.system() in ("Windows", "Linux", "Darwin")

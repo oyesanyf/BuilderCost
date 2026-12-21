@@ -13,7 +13,13 @@ import httpx
 from app.build_spec import format_build_spec_prompt_notes
 from app.config import Settings, get_settings
 from app.diagram_loader import LoadedDiagram
-from app.ollama_provisioner import provision_ollama
+from app.ollama_provisioner import (
+    extract_ollama_error_detail,
+    format_ollama_runner_remediation,
+    is_deterministic_runner_failure,
+    provision_ollama,
+    record_ollama_runner_health,
+)
 from app.schemas import (
     AIProviderUsedInfo,
     BuildSpecOptions,
@@ -629,12 +635,22 @@ async def _run_ollama_extraction(
             try:
                 s1_timeout = httpx.Timeout(connect=10.0, read=45.0 if has_rich_pdf_text else min(stage_read_timeout, 110.0), write=30.0, pool=10.0)
                 r1 = await http.post(f"{validated_base}/api/chat", json=stage1_payload, timeout=s1_timeout)
+                if r1.status_code in (500, 503):
+                    raw_err_s1 = extract_ollama_error_detail(r1)
+                    if not is_deterministic_runner_failure(raw_err_s1):
+                        await asyncio.sleep(1.5)
+                        r1 = await http.post(f"{validated_base}/api/chat", json=stage1_payload, timeout=s1_timeout)
                 if r1.status_code >= 400:
+                    raw_err = extract_ollama_error_detail(r1)
+                    remediation = format_ollama_runner_remediation(raw_err, r1.status_code)
+                    if r1.status_code >= 500 or is_deterministic_runner_failure(raw_err):
+                        record_ollama_runner_health(validated_base, False, remediation)
                     raise AIProviderError(
-                        f"Ollama vision stage failed with HTTP {r1.status_code}.",
+                        f"Ollama vision stage failed: {remediation}",
                         error_code="PROVIDER_UPSTREAM_ERROR",
                         status_code=502,
                     )
+                record_ollama_runner_health(validated_base, True, "")
                 vision_notes = str(((r1.json().get("message") or {}).get("content")) or "").strip()
             except AIProviderError:
                 raise
@@ -707,14 +723,21 @@ async def _run_ollama_extraction(
                     stage2_payload["format"] = "json"
                     r2 = await http.post(f"{validated_base}/api/chat", json=stage2_payload)
                 if r2.status_code in (500, 503):
-                    await asyncio.sleep(1.5)
-                    r2 = await http.post(f"{validated_base}/api/chat", json=stage2_payload)
+                    raw_err_s2 = extract_ollama_error_detail(r2)
+                    if not is_deterministic_runner_failure(raw_err_s2):
+                        await asyncio.sleep(1.5)
+                        r2 = await http.post(f"{validated_base}/api/chat", json=stage2_payload)
                 if r2.status_code >= 400:
+                    raw_err = extract_ollama_error_detail(r2)
+                    remediation = format_ollama_runner_remediation(raw_err, r2.status_code)
+                    if r2.status_code >= 500 or is_deterministic_runner_failure(raw_err):
+                        record_ollama_runner_health(validated_base, False, remediation)
                     raise AIProviderError(
-                        f"Ollama reasoning stage failed with HTTP {r2.status_code}.",
+                        f"Ollama reasoning stage failed: {remediation}",
                         error_code="PROVIDER_UPSTREAM_ERROR",
                         status_code=502,
                     )
+                record_ollama_runner_health(validated_base, True, "")
                 msg_obj = r2.json().get("message") or {}
                 raw_content = str(msg_obj.get("content") or "").strip()
                 if not raw_content:

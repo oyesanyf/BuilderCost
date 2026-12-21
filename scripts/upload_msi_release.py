@@ -98,7 +98,7 @@ def sha256_file(path: Path) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Upload BuilderCost Studio MSI installer to GitHub Releases.")
-    parser.add_argument("--version", default="1.2.2", help="Package version (default: 1.2.2)")
+    parser.add_argument("--version", default="1.2.3", help="Package version (default: 1.2.3)")
     parser.add_argument("--tag", default="", help="GitHub release tag (default: v<version>)")
     parser.add_argument("--msi-dir", default="dist/msi", help="Directory containing built MSI & .sha256")
     args = parser.parse_args()

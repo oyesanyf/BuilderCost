@@ -87,6 +87,8 @@ class HealthResponse(BaseModel):
     status: str
     lean_validator_ready: bool
     ollama_reachable: bool
+    ollama_runner_healthy: bool = True
+    ollama_error: str = ""
     default_ai_provider: str = "ollama"
 
 
@@ -115,6 +117,8 @@ class OllamaModelInfo(BaseModel):
 class OllamaStatusInfo(BaseModel):
     base_url: str
     reachable: bool
+    runner_healthy: bool = True
+    runner_error: str = ""
     installed_models: list[OllamaModelInfo] = Field(default_factory=list)
     selected_vision_model: Optional[str] = None
     selected_reasoning_model: Optional[str] = None
@@ -152,7 +156,9 @@ class OllamaProvisionRequest(BaseModel):
 
 
 class OllamaProvisionResponse(BaseModel):
-    status: Literal["ready", "pulled", "unavailable"]
+    status: Literal["ready", "pulled", "unavailable", "runner_error"]
+    runner_healthy: bool = True
+    runner_error: str = ""
     selected_vision_model: Optional[str] = None
     selected_reasoning_model: Optional[str] = None
     selected_search_model: Optional[str] = None
@@ -191,6 +197,8 @@ class OllamaServiceToolStatus(BaseModel):
     binary_found: bool
     reachable: bool
     base_url: str
+    runner_healthy: bool = True
+    runner_error: str = ""
 
 
 class OllamaModelsToolStatus(BaseModel):
