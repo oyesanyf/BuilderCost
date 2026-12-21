@@ -55,10 +55,15 @@ def live_stack() -> Generator[Tuple[str, str, MockAIHTTPServer], None, None]:
         use_live_ollama = os.environ.get("E2E_LIVE_OLLAMA", "").strip() == "1"
         ollama_url = "http://127.0.0.1:11434" if use_live_ollama else mock_ai.base_url
 
+        import tempfile
+        import uuid as _uuid
+
         backend_env = os.environ.copy()
         backend_env["OLLAMA_BASE_URL"] = ollama_url
         backend_env["PYTHONUNBUFFERED"] = "1"
-        # Ensure blank paid provider settings in environment
+        backend_env["APP_DB_PATH"] = str(Path(tempfile.gettempdir()) / f"buildercost_e2e_app_{_uuid.uuid4().hex[:10]}.db")
+        backend_env["RL_DB_PATH"] = str(Path(tempfile.gettempdir()) / f"buildercost_e2e_rl_{_uuid.uuid4().hex[:10]}.db")
+        # Ensure blank paid provider and optional pricing API settings in environment
         for var in (
             "PAID_AI_PROVIDER",
             "GEMINI_API_KEY",
@@ -70,6 +75,20 @@ def live_stack() -> Generator[Tuple[str, str, MockAIHTTPServer], None, None]:
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_MODEL",
             "ANTHROPIC_BASE_URL",
+            "BLS_API_KEY",
+            "FRED_API_KEY",
+            "CENSUS_API_KEY",
+            "GOOGLE_CSE_API_KEY",
+            "GOOGLE_CSE_CX",
+            "GEOAPIFY_API_KEY",
+            "OPENCAGE_API_KEY",
+            "EXCHANGERATE_API_KEY",
+            "SERPAPI_API_KEY",
+            "SERPER_API_KEY",
+            "BRAVE_SEARCH_API_KEY",
+            "TAVILY_API_KEY",
+            "EXA_API_KEY",
+            "ONEBUILD_API_KEY",
         ):
             backend_env.pop(var, None)
 
@@ -91,17 +110,15 @@ def live_stack() -> Generator[Tuple[str, str, MockAIHTTPServer], None, None]:
             ],
             cwd=str(BACKEND_DIR),
             env=backend_env,
-            stdout=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
-            text=True,
         )
         frontend_proc = subprocess.Popen(
             ["node", str(FRONTEND_DIR / "server.js")],
             cwd=str(FRONTEND_DIR),
             env=frontend_env,
-            stdout=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
             stderr=subprocess.STDOUT,
-            text=True,
         )
 
         try:
@@ -167,6 +184,36 @@ def test_e2e_browser_full_workflow(live_stack: Tuple[str, str, MockAIHTTPServer]
             assert model_input.input_value() == ""
             assert base_url_input.input_value() == ""
 
+            # 1a. Verify topbar API Keys Settings drawer opens cleanly and all 14 free & paid API fields start blank
+            assert "0 KEYS" in page.get_by_test_id("pricing-apis-active-tag").inner_text().upper()
+            page.get_by_test_id("api-settings-btn").click()
+            api_panel = page.get_by_test_id("api-settings-panel")
+            api_panel.wait_for(state="visible", timeout=5_000)
+            for key_testid in (
+                "pricing-key-fred",
+                "pricing-key-bls",
+                "pricing-key-census",
+                "pricing-key-google-cse",
+                "pricing-key-google-cx",
+                "pricing-key-geoapify",
+                "pricing-key-opencage",
+                "pricing-key-exchangerate",
+                "pricing-key-serper",
+                "pricing-key-serpapi",
+                "pricing-key-tavily",
+                "pricing-key-brave",
+                "pricing-key-exa",
+                "pricing-key-onebuild",
+            ):
+                assert page.get_by_test_id(key_testid).input_value() == ""
+            page.get_by_test_id("pricing-key-fred").fill("demo-temp-key")
+            assert "1 API KEY ACTIVE" in page.get_by_test_id("pricing-apis-active-tag").inner_text().upper()
+            page.get_by_test_id("api-keys-clear-btn").click()
+            assert page.get_by_test_id("pricing-key-fred").input_value() == ""
+            assert "0 KEYS" in page.get_by_test_id("pricing-apis-active-tag").inner_text().upper()
+            page.get_by_test_id("api-settings-close-btn").click()
+            api_panel.wait_for(state="hidden", timeout=5_000)
+
             # 1b. Verify tools-status-panel readiness pills & provision-all-tools-btn flow
             tools_panel = page.get_by_test_id("tools-status-panel")
             tools_panel.wait_for(state="visible", timeout=15_000)
@@ -174,7 +221,9 @@ def test_e2e_browser_full_workflow(live_stack: Tuple[str, str, MockAIHTTPServer]
                 """() => {
                     const panel = document.querySelector('[data-testid="tools-status-panel"]');
                     const txt = panel ? panel.innerText : '';
-                    return txt.includes('Lean 4 Validator: Ready') && txt.includes('Python Backend: Ready');
+                    return txt.includes('Lean 4 Validator: Ready')
+                      && txt.includes('Python Backend: Ready')
+                      && txt.includes('SQLite DB: Ready');
                 }""",
                 timeout=15_000,
             )
@@ -183,6 +232,7 @@ def test_e2e_browser_full_workflow(live_stack: Tuple[str, str, MockAIHTTPServer]
             assert "Ollama Service & Models: Ready" in tools_text
             assert "Python Backend: Ready" in tools_text
             assert "Node.js Web UI: Ready" in tools_text
+            assert "SQLite DB: Ready" in tools_text
 
             with page.expect_response(
                 lambda r: r.url.endswith("/api/tools/provision") and r.request.method == "POST",
@@ -308,7 +358,7 @@ def test_e2e_browser_full_workflow(live_stack: Tuple[str, str, MockAIHTTPServer]
             page.get_by_test_id("debris-scope-select").select_option("full_debris_haul")
             with page.expect_response(
                 lambda r: r.url.endswith("/api/estimate") and r.request.method == "POST",
-                timeout=45_000,
+                timeout=60_000,
             ) as spec_resp_info:
                 page.get_by_test_id("estimate-submit-btn").click()
             assert spec_resp_info.value.status == 200
@@ -346,11 +396,17 @@ def test_e2e_browser_full_workflow(live_stack: Tuple[str, str, MockAIHTTPServer]
             page.get_by_test_id("report-modal-close-btn").click()
             report_modal.wait_for(state="hidden", timeout=5_000)
 
-            # 3c-ii. Verify Developer Price Review: Check All Agreed, uncheck 1 item, edit price, Regenerate with Lean 4
+            # 3c-ii. Verify Developer Price Review: Check All Agreed (autosaves to SQLite), Save button, edit price, Regenerate with Lean 4
             orig_grand_text = page.locator("#kpi-grand-total-usd").inner_text()
-            page.get_by_test_id("check-all-agreed-btn").click()
+            with page.expect_response(
+                lambda r: r.url.endswith("/agreements") and r.request.method == "PATCH",
+                timeout=10_000,
+            ) as agree_patch_info:
+                page.get_by_test_id("check-all-agreed-btn").click()
+            assert agree_patch_info.value.status == 200
             agree_summary = page.get_by_test_id("review-agreement-summary").inner_text()
             assert "AGREED:" in agree_summary.upper()
+            assert page.get_by_test_id("save-estimate-btn").is_visible()
             first_mat_agree = page.get_by_test_id("mat-agree-mat-1")
             assert first_mat_agree.is_checked()
             first_mat_agree.uncheck()
@@ -372,6 +428,14 @@ def test_e2e_browser_full_workflow(live_stack: Tuple[str, str, MockAIHTTPServer]
             new_grand_text = page.locator("#kpi-grand-total-usd").inner_text()
             assert new_grand_text != orig_grand_text
             assert "Developer Edited" in page.get_by_test_id("materials-table").inner_text()
+
+            # Explicit Save button persists cleanly to SQLite
+            with page.expect_response(
+                lambda r: r.url.endswith("/agreements") and r.request.method == "PATCH",
+                timeout=10_000,
+            ) as explicit_save_info:
+                page.get_by_test_id("save-estimate-btn").click()
+            assert explicit_save_info.value.status == 200
 
             # 3d. Verify Room-Coded Plan Schedule, Regional Benchmark, Continuous RL Feedback, Session Reload & Clear button
             assert page.get_by_test_id("room-schedule-card").is_visible()

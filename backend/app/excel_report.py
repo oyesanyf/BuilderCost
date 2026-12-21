@@ -589,7 +589,15 @@ def build_certified_excel_workbook(
     rec_grand_row = r + 4
 
     ovh_display = _to_display(active_totals.get("overhead_usd"), fx_rate)
-    ovh_pct_val = float(active_totals.get("overhead_percent") or 0.0)
+    if active_totals.get("overhead_bps") is not None:
+        ovh_pct_val = round(float(active_totals.get("overhead_bps") or 0) / 100.0, 2)
+    elif active_totals.get("overhead_percent") is not None:
+        ovh_pct_val = float(active_totals.get("overhead_percent") or 0.0)
+    else:
+        direct_base = float(active_totals.get("material_adjusted_total_usd") or 0.0) + float(
+            active_totals.get("labor_adjusted_total_usd") or 0.0
+        )
+        ovh_pct_val = round((float(active_totals.get("overhead_usd") or 0.0) / direct_base) * 100.0, 2) if direct_base > 0 else 0.0
 
     recon_spec = [
         (rec_mat_row, f"1. Total Itemized Materials, Systems, Permits & Debris ({len(mat_items)} items)", f"='Materials & Permits'!I{mat_total_row}", f"=IF(B{rec_grand_row}>0,B{rec_mat_row}/B{rec_grand_row},0)", "Linked to 'Materials & Permits' tab", False, False),

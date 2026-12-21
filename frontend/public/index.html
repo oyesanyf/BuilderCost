@@ -48,6 +48,9 @@
         <button id="theme-settings-btn" type="button" class="btn btn-topbar btn-sm" data-testid="theme-settings-btn" title="Customize page theme, accent color, density &amp; text scale" aria-expanded="false">
           Theme Settings
         </button>
+        <button id="api-settings-btn" type="button" class="btn btn-topbar btn-sm" data-testid="api-settings-btn" title="Configure free and optional paid API keys for live pricing, wages, geocoding &amp; FX" aria-expanded="false">
+          <span id="api-settings-btn-label">API Keys</span>
+        </button>
         <button id="refresh-status-btn" type="button" class="btn btn-topbar btn-sm" title="Refresh system readiness">Refresh</button>
       </div>
     </header>
@@ -115,6 +118,195 @@
       </div>
     </section>
 
+    <!-- API Keys & Live Pricing Data Sources Settings Drawer (All Keys Blank by Default, Memory-Only) -->
+    <section id="api-settings-panel" class="theme-panel api-settings-panel card" data-testid="api-settings-panel" aria-label="API keys and live pricing data sources settings" hidden>
+      <div class="theme-panel-header">
+        <div>
+          <strong>API Keys &amp; Live Data Sources Settings</strong>
+          <span class="muted"> — all keys are strictly blank by default, memory-only (never saved to browser storage or SQLite)</span>
+        </div>
+        <div class="theme-panel-actions">
+          <button id="api-keys-clear-btn" type="button" class="btn btn-ghost btn-sm" data-testid="api-keys-clear-btn">Clear Keys</button>
+          <button id="api-settings-close-btn" type="button" class="btn btn-secondary btn-sm" data-testid="api-settings-close-btn">Done</button>
+        </div>
+      </div>
+
+      <div class="free-sources-strip" aria-label="Free out-of-the-box data sources">
+        <span class="free-strip-title">Active Free (No Key Needed):</span>
+        <span class="free-source-chip">✓ Local Ollama AI</span>
+        <span class="free-source-chip">✓ FRED Public CSV (Wages &amp; PPI)</span>
+        <span class="free-source-chip">✓ US BLS v1 (25/day)</span>
+        <span class="free-source-chip">✓ DuckDuckGo Retail Search</span>
+        <span class="free-source-chip">✓ OSM Nominatim / Photon / Open-Meteo</span>
+        <span class="free-source-chip">✓ Open ER-API FX</span>
+        <span class="free-source-chip">✓ SQLite Local Cache</span>
+      </div>
+
+      <div class="api-settings-columns">
+        <!-- Column 1: 100% Free API Keys (High-Quota Upgrades) -->
+        <div class="api-settings-col">
+          <div class="pricing-api-group-label">100% Free API Keys (High-Quota Upgrades — $0 Forever)</div>
+          <div class="pricing-apis-grid">
+            <div class="pricing-api-row">
+              <div class="pricing-api-label-row">
+                <label for="pricing-key-fred">FRED Economic API <span class="muted">(Free · 120 req/min · Wages &amp; PPI)</span></label>
+                <div class="pricing-api-badges">
+                  <span class="api-env-badge mono" data-pricing-env="fred" hidden>Env Active</span>
+                  <a class="api-link-chip" href="https://fred.stlouisfed.org/docs/api/api_key.html" target="_blank" rel="noopener noreferrer">Free Key ↗</a>
+                </div>
+              </div>
+              <input id="pricing-key-fred" name="fred_api_key" type="password" value="" autocomplete="off" placeholder="Optional free St. Louis Fed FRED API key" data-testid="pricing-key-fred" />
+            </div>
+
+            <div class="pricing-api-row">
+              <div class="pricing-api-label-row">
+                <label for="pricing-key-bls">US BLS API v2 <span class="muted">(Free · 500 req/day · Wages &amp; PPI)</span></label>
+                <div class="pricing-api-badges">
+                  <span class="api-env-badge mono" data-pricing-env="bls" hidden>Env Active</span>
+                  <a class="api-link-chip" href="https://data.bls.gov/registrationEngine/" target="_blank" rel="noopener noreferrer">Free Key ↗</a>
+                </div>
+              </div>
+              <input id="pricing-key-bls" name="bls_api_key" type="password" value="" autocomplete="off" placeholder="Optional free BLS v2 registration key" data-testid="pricing-key-bls" />
+            </div>
+
+            <div class="pricing-api-row">
+              <div class="pricing-api-label-row">
+                <label for="pricing-key-census">US Census Bureau API <span class="muted">(Free · Unlimited · ResConst Permits)</span></label>
+                <div class="pricing-api-badges">
+                  <span class="api-env-badge mono" data-pricing-env="census" hidden>Env Active</span>
+                  <a class="api-link-chip" href="https://api.census.gov/data/key_signup.html" target="_blank" rel="noopener noreferrer">Free Key ↗</a>
+                </div>
+              </div>
+              <input id="pricing-key-census" name="census_api_key" type="password" value="" autocomplete="off" placeholder="Optional free US Census Bureau API key" data-testid="pricing-key-census" />
+            </div>
+
+            <div class="pricing-api-row">
+              <div class="pricing-api-label-row">
+                <label for="pricing-key-google-cse">Google Programmable Search <span class="muted">(Free · 100/day · Store Prices)</span></label>
+                <div class="pricing-api-badges">
+                  <span class="api-env-badge mono" data-pricing-env="google_cse" hidden>Env Active</span>
+                  <a class="api-link-chip" href="https://programmablesearchengine.google.com/" target="_blank" rel="noopener noreferrer">Free Key ↗</a>
+                </div>
+              </div>
+              <div class="api-dual-inputs">
+                <input id="pricing-key-google-cse" name="google_cse_api_key" type="password" value="" autocomplete="off" placeholder="Google CSE API key" data-testid="pricing-key-google-cse" />
+                <input id="pricing-key-google-cx" name="google_cse_cx" type="text" value="" autocomplete="off" placeholder="Search Engine ID (cx)" data-testid="pricing-key-google-cx" />
+              </div>
+            </div>
+
+            <div class="pricing-api-row">
+              <div class="pricing-api-label-row">
+                <label for="pricing-key-geoapify">Geoapify Geocoding <span class="muted">(Free · 3,000/day · Global Addresses)</span></label>
+                <div class="pricing-api-badges">
+                  <span class="api-env-badge mono" data-pricing-env="geoapify" hidden>Env Active</span>
+                  <a class="api-link-chip" href="https://www.geoapify.com/" target="_blank" rel="noopener noreferrer">Free Key ↗</a>
+                </div>
+              </div>
+              <input id="pricing-key-geoapify" name="geoapify_api_key" type="password" value="" autocomplete="off" placeholder="Optional free Geoapify geocoding key" data-testid="pricing-key-geoapify" />
+            </div>
+
+            <div class="pricing-api-row">
+              <div class="pricing-api-label-row">
+                <label for="pricing-key-opencage">OpenCage Geocoding <span class="muted">(Free · 2,500/day · Global Addresses)</span></label>
+                <div class="pricing-api-badges">
+                  <span class="api-env-badge mono" data-pricing-env="opencage" hidden>Env Active</span>
+                  <a class="api-link-chip" href="https://opencagedata.com/api" target="_blank" rel="noopener noreferrer">Free Key ↗</a>
+                </div>
+              </div>
+              <input id="pricing-key-opencage" name="opencage_api_key" type="password" value="" autocomplete="off" placeholder="Optional free OpenCage API key" data-testid="pricing-key-opencage" />
+            </div>
+
+            <div class="pricing-api-row">
+              <div class="pricing-api-label-row">
+                <label for="pricing-key-exchangerate">ExchangeRate-API <span class="muted">(Free · 1,500/mo · 160+ Currencies)</span></label>
+                <div class="pricing-api-badges">
+                  <span class="api-env-badge mono" data-pricing-env="exchangerate" hidden>Env Active</span>
+                  <a class="api-link-chip" href="https://www.exchangerate-api.com/" target="_blank" rel="noopener noreferrer">Free Key ↗</a>
+                </div>
+              </div>
+              <input id="pricing-key-exchangerate" name="exchangerate_api_key" type="password" value="" autocomplete="off" placeholder="Optional free ExchangeRate-API key" data-testid="pricing-key-exchangerate" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Column 2: Free-Tier / Paid Retailer & Construction Cost APIs -->
+        <div class="api-settings-col">
+          <div class="pricing-api-group-label">Retailer Search, Shopping &amp; Construction Cost APIs (Free Tiers + Paid)</div>
+          <div class="pricing-apis-grid">
+            <div class="pricing-api-row">
+              <div class="pricing-api-label-row">
+                <label for="pricing-key-serper">Serper.dev <span class="muted">(2,500 Free · Google Search &amp; Shopping)</span></label>
+                <div class="pricing-api-badges">
+                  <span class="api-env-badge mono" data-pricing-env="serper" hidden>Env Active</span>
+                  <a class="api-link-chip" href="https://serper.dev/" target="_blank" rel="noopener noreferrer">Get Key ↗</a>
+                </div>
+              </div>
+              <input id="pricing-key-serper" name="serper_api_key" type="password" value="" autocomplete="off" placeholder="Optional Serper key (2,500 free credits)" data-testid="pricing-key-serper" />
+            </div>
+
+            <div class="pricing-api-row">
+              <div class="pricing-api-label-row">
+                <label for="pricing-key-serpapi">SerpApi <span class="muted">(100 Free/mo · Home Depot &amp; Shopping SKUs)</span></label>
+                <div class="pricing-api-badges">
+                  <span class="api-env-badge mono" data-pricing-env="serpapi" hidden>Env Active</span>
+                  <a class="api-link-chip" href="https://serpapi.com/" target="_blank" rel="noopener noreferrer">Get Key ↗</a>
+                </div>
+              </div>
+              <input id="pricing-key-serpapi" name="serpapi_api_key" type="password" value="" autocomplete="off" placeholder="Optional SerpApi key (Home Depot engine)" data-testid="pricing-key-serpapi" />
+            </div>
+
+            <div class="pricing-api-row">
+              <div class="pricing-api-label-row">
+                <label for="pricing-key-tavily">Tavily Search <span class="muted">(1,000 Free/mo · AI Web Pricing)</span></label>
+                <div class="pricing-api-badges">
+                  <span class="api-env-badge mono" data-pricing-env="tavily" hidden>Env Active</span>
+                  <a class="api-link-chip" href="https://tavily.com/" target="_blank" rel="noopener noreferrer">Get Key ↗</a>
+                </div>
+              </div>
+              <input id="pricing-key-tavily" name="tavily_api_key" type="password" value="" autocomplete="off" placeholder="Optional Tavily key (1,000 free/mo)" data-testid="pricing-key-tavily" />
+            </div>
+
+            <div class="pricing-api-row">
+              <div class="pricing-api-label-row">
+                <label for="pricing-key-brave">Brave Search <span class="muted">(Live Independent Web Search)</span></label>
+                <div class="pricing-api-badges">
+                  <span class="api-env-badge mono" data-pricing-env="brave_search" hidden>Env Active</span>
+                  <a class="api-link-chip" href="https://api.search.brave.com/" target="_blank" rel="noopener noreferrer">Get Key ↗</a>
+                </div>
+              </div>
+              <input id="pricing-key-brave" name="brave_search_api_key" type="password" value="" autocomplete="off" placeholder="Optional Brave Search API token" data-testid="pricing-key-brave" />
+            </div>
+
+            <div class="pricing-api-row">
+              <div class="pricing-api-label-row">
+                <label for="pricing-key-exa">Exa Search <span class="muted">(Free Credits · Semantic Supplier Search)</span></label>
+                <div class="pricing-api-badges">
+                  <span class="api-env-badge mono" data-pricing-env="exa" hidden>Env Active</span>
+                  <a class="api-link-chip" href="https://exa.ai/" target="_blank" rel="noopener noreferrer">Get Key ↗</a>
+                </div>
+              </div>
+              <input id="pricing-key-exa" name="exa_api_key" type="password" value="" autocomplete="off" placeholder="Optional Exa API key" data-testid="pricing-key-exa" />
+            </div>
+
+            <div class="pricing-api-row">
+              <div class="pricing-api-label-row">
+                <label for="pricing-key-onebuild">1Build Cost API <span class="muted">(County Material &amp; Labor Unit Rates)</span></label>
+                <div class="pricing-api-badges">
+                  <span class="api-env-badge mono" data-pricing-env="onebuild" hidden>Env Active</span>
+                  <a class="api-link-chip" href="https://www.1build.com/api" target="_blank" rel="noopener noreferrer">Get Key ↗</a>
+                </div>
+              </div>
+              <input id="pricing-key-onebuild" name="onebuild_api_key" type="password" value="" autocomplete="off" placeholder="Optional 1Build GraphQL API key" data-testid="pricing-key-onebuild" />
+            </div>
+
+            <p class="security-note" style="margin-top:6px;">
+              Tip: Cloud Vision AI keys (Gemini, OpenAI, Anthropic) can also be set in <strong>Step 4: AI Provider</strong>, or saved locally in your gitignored <code>backend/.env</code> for automatic loading on startup.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- Interactive Workflow Breadcrumbs & Session History Bar -->
     <nav id="workflow-breadcrumbs" class="breadcrumb-bar card" data-testid="workflow-breadcrumbs" aria-label="Estimation workflow steps">
       <ol class="breadcrumb-list">
@@ -130,9 +322,11 @@
       </ol>
       <div class="session-toolbar">
         <span id="session-status-badge" class="session-badge mono" data-testid="session-status-badge" hidden>Session Restored</span>
-        <select id="recent-sessions-select" class="session-select" aria-label="Switch recent estimate session" hidden>
-          <option value="">Recent Estimates...</option>
+        <button id="save-estimate-btn" type="button" class="btn btn-accent-teal btn-sm" data-testid="save-estimate-btn" title="Save current prices, checkmarks, and Lean 4 verified estimate to SQLite database" hidden>Save</button>
+        <select id="recent-sessions-select" class="session-select" data-testid="recent-sessions-select" aria-label="Switch saved estimate from SQLite history" hidden>
+          <option value="">Saved Estimates (SQLite)...</option>
         </select>
+        <button id="delete-saved-estimate-btn" type="button" class="btn btn-ghost btn-sm" data-testid="delete-saved-estimate-btn" title="Delete currently loaded estimate from SQLite" hidden>Delete Saved</button>
         <button id="clear-session-bar-btn" type="button" class="btn btn-ghost btn-sm" title="Clear session and start a new estimate">Reset Form</button>
       </div>
     </nav>
@@ -152,6 +346,7 @@
             <span id="tool-pill-ollama" class="status-pill status-pending">Ollama Service &amp; Models: Checking...</span>
             <span id="tool-pill-python" class="status-pill status-pending">Python Backend: Checking...</span>
             <span id="tool-pill-node" class="status-pill status-pending">Node.js Web UI: Checking...</span>
+            <span id="tool-pill-sqlite" class="status-pill status-pending" data-testid="tool-pill-sqlite">SQLite Persistence: Checking...</span>
           </div>
         </div>
         <button
@@ -603,6 +798,23 @@
             </div>
           </div>
 
+          <!-- 5. Quick Shortcut to API Keys Settings Drawer -->
+          <div id="pricing-apis-card" class="card card-accent-teal advanced-panel" data-testid="pricing-apis-card">
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="step-badge step-teal" aria-hidden="true">05</span>
+                <h2>5. Live Pricing &amp; Data APIs</h2>
+              </div>
+              <span id="pricing-apis-active-tag" class="tag tag-teal mono" data-testid="pricing-apis-active-tag">Free Mode · 0 Keys</span>
+            </div>
+            <p class="muted" style="font-size:12px;margin:0 0 10px 0;">
+              Free FRED, BLS, DuckDuckGo, OSM &amp; SQLite caching are active out of the box. Add optional free or paid API keys in Settings to boost live Home Depot, wage, geocoding &amp; FX coverage.
+            </p>
+            <button id="open-api-settings-card-btn" type="button" class="btn btn-secondary btn-sm btn-block" data-testid="open-api-settings-card-btn">
+              Open API Keys Settings (13 Free &amp; Paid APIs)
+            </button>
+          </div>
+
           <div id="form-error-banner" class="alert alert-error" role="alert" hidden></div>
 
           <button
@@ -927,6 +1139,7 @@
               <div class="price-review-left">
                 <span class="price-review-title">Developer Price Review</span>
                 <span id="review-agreement-summary" class="tag tag-blue mono" data-testid="review-agreement-summary">Agreed: 0/0</span>
+                <span id="agreements-autosave-badge" class="tag tag-emerald mono" data-testid="agreements-autosave-badge" hidden>Autosaved ✓</span>
                 <span id="pending-edits-badge" class="tag tag-amber mono" data-testid="pending-edits-badge" hidden>0 edits pending</span>
               </div>
               <div class="price-review-actions">
@@ -937,7 +1150,7 @@
                   <input id="recalc-teach-rl-checkbox" type="checkbox" checked />
                   <span>Teach RL</span>
                 </label>
-                <button id="regenerate-estimate-btn" type="button" class="btn btn-primary btn-sm" data-testid="regenerate-estimate-btn">Regenerate Estimate (Lean 4)</button>
+                <button id="regenerate-estimate-btn" type="button" class="btn btn-primary btn-sm" data-testid="regenerate-estimate-btn">Save &amp; Regenerate (Lean 4)</button>
               </div>
             </div>
             <div id="recalc-status-banner" class="recalc-status-banner" data-testid="recalc-status-banner" hidden></div>
@@ -975,7 +1188,7 @@
               </div>
               <div class="action-toolbar">
                 <button id="labor-check-all-btn" type="button" class="btn btn-ghost btn-sm" data-testid="labor-check-all-btn">Check All Trades</button>
-                <button id="regenerate-estimate-labor-btn" type="button" class="btn btn-primary btn-sm" data-testid="regenerate-estimate-labor-btn">Regenerate Estimate (Lean 4)</button>
+                <button id="regenerate-estimate-labor-btn" type="button" class="btn btn-primary btn-sm" data-testid="regenerate-estimate-labor-btn">Save &amp; Regenerate (Lean 4)</button>
               </div>
             </div>
             <div class="table-scroll">

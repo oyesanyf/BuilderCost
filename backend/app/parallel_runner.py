@@ -15,6 +15,7 @@ _MAX_IO_WORKERS = max(4, min(16, (os.cpu_count() or 4) * 2))
 
 _PROCESS_POOL: ProcessPoolExecutor | None = None
 _THREAD_POOL: ThreadPoolExecutor | None = None
+_SEARCH_POOL: ThreadPoolExecutor | None = None
 
 
 def get_worker_counts() -> dict[str, int]:
@@ -35,24 +36,29 @@ def get_process_pool() -> ProcessPoolExecutor:
 def get_thread_pool() -> ThreadPoolExecutor:
     global _THREAD_POOL
     if _THREAD_POOL is None:
-        _THREAD_POOL = ThreadPoolExecutor(max_workers=_MAX_IO_WORKERS)
+        _THREAD_POOL = ThreadPoolExecutor(max_workers=_MAX_IO_WORKERS, thread_name_prefix="bc-io")
     return _THREAD_POOL
 
 
+def get_search_pool() -> ThreadPoolExecutor:
+    """Dedicated pool for blocking external web searches so slow scrapers never starve diagram/room I/O."""
+    global _SEARCH_POOL
+    if _SEARCH_POOL is None:
+        _SEARCH_POOL = ThreadPoolExecutor(max_workers=12, thread_name_prefix="bc-search")
+    return _SEARCH_POOL
+
+
 def _shutdown_pools() -> None:
-    global _PROCESS_POOL, _THREAD_POOL
-    if _PROCESS_POOL is not None:
-        try:
-            _PROCESS_POOL.shutdown(wait=False, cancel_futures=True)
-        except Exception:
-            pass
-        _PROCESS_POOL = None
-    if _THREAD_POOL is not None:
-        try:
-            _THREAD_POOL.shutdown(wait=False, cancel_futures=True)
-        except Exception:
-            pass
-        _THREAD_POOL = None
+    global _PROCESS_POOL, _THREAD_POOL, _SEARCH_POOL
+    for pool in (_PROCESS_POOL, _THREAD_POOL, _SEARCH_POOL):
+        if pool is not None:
+            try:
+                pool.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+    _PROCESS_POOL = None
+    _THREAD_POOL = None
+    _SEARCH_POOL = None
 
 
 atexit.register(_shutdown_pools)
@@ -84,7 +90,14 @@ async def run_in_process_pool(fn: Callable[..., R], *args: Any) -> R:
 
 
 async def run_in_io_pool(fn: Callable[..., R], *args: Any, **kwargs: Any) -> R:
-    """Run blocking network/search I/O in the high-concurrency ThreadPoolExecutor."""
+    """Run diagram/room/file I/O in the dedicated internal ThreadPoolExecutor."""
     loop = asyncio.get_running_loop()
     call = functools.partial(fn, *args, **kwargs) if kwargs else functools.partial(fn, *args)
     return await loop.run_in_executor(get_thread_pool(), call)
+
+
+async def run_in_search_pool(fn: Callable[..., R], *args: Any, **kwargs: Any) -> R:
+    """Run blocking third-party search SDKs in an isolated pool so slow scrapers cannot starve internal I/O."""
+    loop = asyncio.get_running_loop()
+    call = functools.partial(fn, *args, **kwargs) if kwargs else functools.partial(fn, *args)
+    return await loop.run_in_executor(get_search_pool(), call)

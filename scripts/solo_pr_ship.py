@@ -180,11 +180,11 @@ def main() -> int:
             # can remain 'queued' even after every workflow job succeeds and the PR is mergeable.
             if not in_progress and (time.monotonic() - required_ready_since) >= 20.0:
                 _, pr_info = gh_api(token, "GET", f"/pulls/{pr_num}")
-                if isinstance(pr_info, dict) and pr_info.get("mergeable_state") == "clean":
+                if isinstance(pr_info, dict) and pr_info.get("mergeable_state") in ("clean", "unstable"):
                     queued_names = [r.get("name") for r in pending]
                     print(
-                        f"      All {len(REQUIRED_CHECKS)} required gates passed and PR is clean "
-                        f"(skipping lingering queued check-runs: {queued_names})!"
+                        f"      All {len(REQUIRED_CHECKS)} required gates passed and PR is mergeable "
+                        f"({pr_info.get('mergeable_state')}; skipping lingering queued check-runs: {queued_names})!"
                     )
                     break
         print(

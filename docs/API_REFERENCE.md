@@ -129,7 +129,36 @@ Re-verifies the estimate payload through Lean 4 (failing closed with HTTP `422` 
 
 ---
 
-## 5. Continuous Reinforcement Learning Endpoints
+## 5. SQLite Persistence & Optional Pricing APIs
+
+| Endpoint | Method | Purpose |
+| --- | --- | --- |
+| `/api/persistence/status` | `GET` | Inspect SQLite WAL database path, size, saved estimates count, cached BLS/FRED macro series count, cached retailer quote count, and cached geocode count |
+| `/api/estimates` | `GET` | List recent Lean 4 verified saved estimates persisted in SQLite (`?limit=30`) |
+| `/api/estimates/{estimate_id}` | `GET` | Restore a full saved estimate snapshot (including developer price overrides, room codes, 5-phase breakdown, and Lean 4 certificate) |
+| `/api/estimates/{estimate_id}` | `DELETE` | Delete a saved estimate from SQLite |
+
+### Optional Free & Paid Pricing, Geocoding, FX & Market Data API Keys (Strictly Blank by Default)
+Pass any combination via `backend/.env` or the top-bar **API Keys** Settings drawer (in-memory per request, never persisted to browser storage or SQLite, never logged):
+- **100% Free High-Quota APIs (\$0 Forever):**
+  - `fred_api_key` — St. Louis Fed FRED API (120 req/min for live construction wages & material PPIs; keyless FRED CSV fallback also runs automatically)
+  - `bls_api_key` — US BLS Public API v2 registration key (500 req/day vs 25/day unauthenticated)
+  - `census_api_key` — US Census Bureau New Residential Construction API (unlimited)
+  - `google_cse_api_key` + `google_cse_cx` — Google Programmable Search JSON API (100 queries/day free)
+  - `geoapify_api_key` — Geoapify Global Street Geocoding API (3,000 req/day free)
+  - `opencage_api_key` — OpenCage Global Geocoding API (2,500 req/day free)
+  - `exchangerate_api_key` — ExchangeRate-API Live FX for 160+ world currencies (1,500 req/mo free)
+- **Free-Tier / Paid Retailer & Construction Cost APIs:**
+  - `serper_api_key` — Serper.dev Google Shopping + Google Organic Search JSON (2,500 free credits)
+  - `serpapi_api_key` — SerpApi direct Home Depot & Google Shopping shelf SKUs (100 free/mo)
+  - `tavily_api_key` — Tavily AI Web Pricing Search API (1,000 free/mo)
+  - `brave_search_api_key` — Brave Web Search API
+  - `exa_api_key` — Exa Semantic Supplier Search API
+  - `onebuild_api_key` — 1Build GraphQL construction cost API for county-level US material & labor rates
+
+---
+
+## 6. Continuous Reinforcement Learning Endpoints
 
 | Endpoint | Method | Purpose |
 | --- | --- | --- |

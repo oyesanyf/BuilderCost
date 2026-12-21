@@ -40,16 +40,29 @@ class Settings(BaseSettings):
     lean_validator_exe: str = ""
     lean_project_dir: str = ""
 
-    # Continuous RL Memory (SQLite trajectory & online policy calibration store)
+    # Continuous RL Memory & Application SQLite Persistence
     rl_db_path: str = ""
+    app_db_path: str = ""
     enable_continuous_rl: bool = True
 
-    # Geocoding & Live Pricing (optional search API keys strictly blank by default)
+    # Geocoding, FX & Live Pricing (all optional keys strictly blank by default)
     nominatim_user_agent: str = "BuilderCostEstimator/1.0"
+    # 100% Free APIs (high daily/monthly quotas)
     bls_api_key: str = ""
-    brave_search_api_key: str = ""
+    fred_api_key: str = ""
+    census_api_key: str = ""
+    google_cse_api_key: str = ""
+    google_cse_cx: str = ""
+    geoapify_api_key: str = ""
+    opencage_api_key: str = ""
+    exchangerate_api_key: str = ""
+    # Free-Tier / Paid Retailer & Construction Cost APIs
+    serpapi_api_key: str = ""
     serper_api_key: str = ""
+    brave_search_api_key: str = ""
     tavily_api_key: str = ""
+    exa_api_key: str = ""
+    onebuild_api_key: str = ""
     cors_origins: str = "http://127.0.0.1:3000,http://localhost:3000"
 
     def resolved_lean_project_dir(self) -> Path:
@@ -74,6 +87,11 @@ class Settings(BaseSettings):
             return Path(self.rl_db_path.strip())
         return BACKEND_DIR / "data" / "rl_memory.db"
 
+    def resolved_app_db_path(self) -> Path:
+        if self.app_db_path.strip():
+            return Path(self.app_db_path.strip())
+        return BACKEND_DIR / "data" / "buildercost.db"
+
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
@@ -97,6 +115,89 @@ class Settings(BaseSettings):
                 "api_key_configured": bool(self.anthropic_api_key.strip()),
                 "model": self.anthropic_model.strip(),
                 "base_url": self.anthropic_base_url.strip(),
+            },
+        }
+
+    def pricing_api_public_status(self) -> dict[str, dict[str, object]]:
+        """Return public boolean status for optional pricing/search APIs without exposing secrets."""
+        return {
+            "serpapi": {
+                "configured": bool(self.serpapi_api_key.strip()),
+                "label": "SerpApi (Home Depot & Google Shopping)",
+                "tier": "Paid / 100 free/mo",
+                "signup_url": "https://serpapi.com/",
+            },
+            "serper": {
+                "configured": bool(self.serper_api_key.strip()),
+                "label": "Serper.dev (Google Search & Shopping)",
+                "tier": "Paid / 2,500 free credits",
+                "signup_url": "https://serper.dev/",
+            },
+            "brave_search": {
+                "configured": bool(self.brave_search_api_key.strip()),
+                "label": "Brave Web Search API",
+                "tier": "Paid / Free tier available",
+                "signup_url": "https://api.search.brave.com/",
+            },
+            "tavily": {
+                "configured": bool(self.tavily_api_key.strip()),
+                "label": "Tavily AI Search API",
+                "tier": "Paid / 1,000 free/mo",
+                "signup_url": "https://tavily.com/",
+            },
+            "exa": {
+                "configured": bool(self.exa_api_key.strip()),
+                "label": "Exa Semantic Search API",
+                "tier": "Paid / Free credits",
+                "signup_url": "https://exa.ai/",
+            },
+            "bls": {
+                "configured": bool(self.bls_api_key.strip()),
+                "label": "US BLS Public API v2 (Wages & PPI)",
+                "tier": "100% Free (500 req/day)",
+                "signup_url": "https://data.bls.gov/registrationEngine/",
+            },
+            "fred": {
+                "configured": bool(self.fred_api_key.strip()),
+                "label": "FRED Economic Data API (Wages & PPI)",
+                "tier": "100% Free (120 req/min)",
+                "signup_url": "https://fred.stlouisfed.org/docs/api/api_key.html",
+            },
+            "census": {
+                "configured": bool(self.census_api_key.strip()),
+                "label": "US Census Bureau Construction API",
+                "tier": "100% Free (Unlimited)",
+                "signup_url": "https://api.census.gov/data/key_signup.html",
+            },
+            "google_cse": {
+                "configured": bool(self.google_cse_api_key.strip() and self.google_cse_cx.strip()),
+                "label": "Google Programmable Search JSON",
+                "tier": "Free (100 req/day)",
+                "signup_url": "https://programmablesearchengine.google.com/",
+            },
+            "geoapify": {
+                "configured": bool(self.geoapify_api_key.strip()),
+                "label": "Geoapify Global Geocoding API",
+                "tier": "Free (3,000 req/day)",
+                "signup_url": "https://www.geoapify.com/",
+            },
+            "opencage": {
+                "configured": bool(self.opencage_api_key.strip()),
+                "label": "OpenCage Global Geocoding API",
+                "tier": "Free (2,500 req/day)",
+                "signup_url": "https://opencagedata.com/api",
+            },
+            "exchangerate": {
+                "configured": bool(self.exchangerate_api_key.strip()),
+                "label": "ExchangeRate-API Live FX",
+                "tier": "Free (1,500 req/mo)",
+                "signup_url": "https://www.exchangerate-api.com/",
+            },
+            "onebuild": {
+                "configured": bool(self.onebuild_api_key.strip()),
+                "label": "1Build Construction Cost API",
+                "tier": "Commercial Construction API",
+                "signup_url": "https://www.1build.com/api",
             },
         }
 
