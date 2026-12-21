@@ -220,6 +220,82 @@ namespace BuilderCostStudio.ServiceHost
             "\"frontend_url\"\\s*:\\s*\"([^\"]+)\"",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+        private static readonly Regex ProductCodeGuidRegex = new Regex(
+            "^\\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\\}$",
+            RegexOptions.Compiled);
+
+        public static int UninstallLegacyPerUserInstallations()
+        {
+            HashSet<string> productCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            RegistryView[] views = new[] { RegistryView.Registry64, RegistryView.Registry32 };
+            foreach (RegistryView view in views)
+            {
+                try
+                {
+                    using (RegistryKey root = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, view))
+                    using (RegistryKey uninstall = root.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"))
+                    {
+                        if (uninstall == null)
+                        {
+                            continue;
+                        }
+                        foreach (string subName in uninstall.GetSubKeyNames())
+                        {
+                            if (!ProductCodeGuidRegex.IsMatch(subName))
+                            {
+                                continue;
+                            }
+                            using (RegistryKey entry = uninstall.OpenSubKey(subName))
+                            {
+                                if (entry == null)
+                                {
+                                    continue;
+                                }
+                                string displayName = entry.GetValue("DisplayName") as string;
+                                object winInstObj = entry.GetValue("WindowsInstaller");
+                                int winInst = 0;
+                                if (winInstObj != null)
+                                {
+                                    int.TryParse(winInstObj.ToString(), out winInst);
+                                }
+                                if (winInst == 1 &&
+                                    string.Equals(displayName, "BuilderCost Studio", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    productCodes.Add(subName);
+                                }
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            foreach (string code in productCodes)
+            {
+                try
+                {
+                    Console.WriteLine("Uninstalling legacy per-user BuilderCost Studio MSI: " + code);
+                    ProcessStartInfo psi = new ProcessStartInfo("msiexec.exe", string.Format("/x {0} /qn /norestart", code));
+                    psi.UseShellExecute = false;
+                    psi.CreateNoWindow = true;
+                    using (Process p = Process.Start(psi))
+                    {
+                        if (p != null)
+                        {
+                            p.WaitForExit(120000);
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            return 0;
+        }
+
         public static string ResolveInstallDir()
         {
             string envDir = Environment.GetEnvironmentVariable("BUILDERCOST_INSTALL_DIR");
@@ -1105,6 +1181,7 @@ namespace BuilderCostStudio.ServiceHost
                 bool checkOnly = false;
                 bool consoleMode = false;
                 bool serviceStatus = false;
+                bool uninstallLegacyPerUser = false;
                 bool noWaitIfStopped = false;
                 int waitSeconds = 180;
                 int exitAfterSeconds = 0;
@@ -1128,6 +1205,10 @@ namespace BuilderCostStudio.ServiceHost
                     else if (string.Equals(a, "--service-status", StringComparison.OrdinalIgnoreCase))
                     {
                         serviceStatus = true;
+                    }
+                    else if (string.Equals(a, "--uninstall-legacy-per-user", StringComparison.OrdinalIgnoreCase))
+                    {
+                        uninstallLegacyPerUser = true;
                     }
                     else if (string.Equals(a, "--no-wait-if-stopped", StringComparison.OrdinalIgnoreCase))
                     {
@@ -1163,6 +1244,10 @@ namespace BuilderCostStudio.ServiceHost
                 {
                     Console.WriteLine(RuntimeDiscovery.GetWindowsServiceStatus());
                     return 0;
+                }
+                if (uninstallLegacyPerUser)
+                {
+                    return RuntimeDiscovery.UninstallLegacyPerUserInstallations();
                 }
                 if (openBrowser)
                 {

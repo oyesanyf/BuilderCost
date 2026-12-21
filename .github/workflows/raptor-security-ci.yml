@@ -226,11 +226,12 @@ jobs:
           lake build
           Pop-Location
 
-      - name: Install WiX Toolset v5
+      - name: Install WiX Toolset v5 & UI Extension
         shell: pwsh
         run: |
           dotnet tool install --global wix --version 5.0.2
           "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add -g WixToolset.UI.wixext/5.0.2
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -242,59 +243,92 @@ jobs:
         env:
           MSI_SIGN_PFX_BASE64: ${{ secrets.MSI_SIGN_PFX_BASE64 }}
           MSI_SIGN_PFX_PASSWORD: ${{ secrets.MSI_SIGN_PFX_PASSWORD }}
-        run: python installer/build_msi.py --version 1.2.0 --output-dir dist/msi --skip-lean-build --skip-npm-install
+        run: python installer/build_msi.py --version 1.2.1 --output-dir dist/msi --skip-lean-build --skip-npm-install
 
-      - name: Live Windows Service MSI Install, Health Check & Clean Uninstall E2E
+      - name: Live Windows Service MSI Install, Upgrade Over Running Service, Health Check & Clean Uninstall E2E
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $msi = (Resolve-Path 'dist/msi/BuilderCostStudio-1.2.0-x64.msi').Path
+          $msi = (Resolve-Path 'dist/msi/BuilderCostStudio-1.2.1-x64.msi').Path
           # Ensure LocalSystem finds the runner's setup-python 3.12 interpreter if not installed globally
           $ciPy = (Get-Command python).Source
           New-Item -Path 'HKLM:\SOFTWARE\BuilderCostStudio' -Force | Out-Null
           Set-ItemProperty -Path 'HKLM:\SOFTWARE\BuilderCostStudio' -Name 'PythonExe' -Value $ciPy
-          Write-Host "Installing $msi silently (perMachine Windows Service)..."
-          $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', 'LAUNCH_BROWSER_ON_INSTALL=0', '/l*v', 'dist/msi/ci-install.log') -Wait -PassThru
-          if ($p.ExitCode -ne 0) {
-            Get-Content dist/msi/ci-install.log -Tail 80
-            throw "MSI install failed with exit code $($p.ExitCode)"
+
+          # 1. Build a prior v1.2.0 MSI and install it first so we prove auto-uninstall + clean service upgrade!
+          Write-Host "Building prior v1.2.0 MSI to test auto-uninstall & upgrade over running service..."
+          python installer/build_msi.py --version 1.2.0 --output-dir dist/msi-prev --skip-lean-build --skip-npm-install --allow-unsigned --skip-ice-validation
+          $prevMsi = (Resolve-Path 'dist/msi-prev/BuilderCostStudio-1.2.0-x64.msi').Path
+
+          Write-Host "Installing prior v1.2.0 MSI silently..."
+          $p0 = Start-Process msiexec.exe -ArgumentList @('/i', "`"$prevMsi`"", '/qn', 'LAUNCH_BROWSER_ON_INSTALL=0', '/l*v', 'dist/msi/ci-install-prev.log') -Wait -PassThru
+          if ($p0.ExitCode -ne 0) {
+            Get-Content dist/msi/ci-install-prev.log -Tail 80
+            throw "Prior v1.2.0 MSI install failed with exit code $($p0.ExitCode)"
           }
+          $svc0 = Get-Service -Name 'BuilderCostStudio'
+          if ($svc0.Status -ne 'Running') { throw "Expected prior BuilderCostStudio service Running, got $($svc0.Status)" }
+
+          # Wait for prior service to become fully healthy (provisions venv + binds ports)
+          $runtimeFile = 'C:\ProgramData\BuilderCostStudio\runtime.json'
+          function Wait-ServiceHealthy([int]$timeoutSec) {
+            $deadline = (Get-Date).AddSeconds($timeoutSec)
+            while ((Get-Date) -lt $deadline) {
+              if (Test-Path $runtimeFile) {
+                $rt = Get-Content $runtimeFile -Raw | ConvertFrom-Json
+                try {
+                  $fe = Invoke-WebRequest -Uri "$($rt.frontend_url)/healthz" -UseBasicParsing -TimeoutSec 5
+                  $be = Invoke-WebRequest -Uri "$($rt.backend_url)/api/health" -UseBasicParsing -TimeoutSec 5
+                  if ($fe.StatusCode -eq 200 -and $be.StatusCode -eq 200) {
+                    Write-Host "Live Windows Service Web UI healthy at $($rt.frontend_url) and API at $($rt.backend_url)!"
+                    return $true
+                  }
+                } catch {}
+              }
+              Start-Sleep -Seconds 3
+            }
+            return $false
+          }
+
+          if (-not (Wait-ServiceHealthy 240)) {
+            if (Test-Path 'C:\ProgramData\BuilderCostStudio\logs\service.log') {
+              Get-Content 'C:\ProgramData\BuilderCostStudio\logs\service.log' -Tail 100
+            }
+            throw "Timed out waiting for prior BuilderCostStudio Windows Service HTTP health endpoints."
+          }
+
+          # 2. Install signed v1.2.1 MSI DIRECTLY OVER THE RUNNING v1.2.0 SERVICE (auto-uninstall old + cleanly restart service!)
+          Write-Host "Upgrading directly to signed $msi over running BuilderCostStudio service..."
+          $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', 'LAUNCH_BROWSER_ON_INSTALL=0', '/l*v', 'dist/msi/ci-upgrade.log') -Wait -PassThru
+          if ($p.ExitCode -ne 0) {
+            Get-Content dist/msi/ci-upgrade.log -Tail 100
+            throw "Upgrade MSI install failed with exit code $($p.ExitCode)"
+          }
+
+          # Verify ONLY ONE BuilderCost Studio ARP entry exists and it is v1.2.1!
+          $arpEntries = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'BuilderCost Studio' })
+          if ($arpEntries.Count -ne 1 -or $arpEntries[0].DisplayVersion -ne '1.2.1') {
+            throw "Expected exactly 1 ARP entry at version 1.2.1 after upgrade, got count=$($arpEntries.Count) versions=$($arpEntries.DisplayVersion -join ',')"
+          }
+          Write-Host "Verified auto-uninstall of prior MSI: single ARP entry at version $($arpEntries[0].DisplayVersion)"
 
           $svc = Get-Service -Name 'BuilderCostStudio'
           if ($svc.DisplayName -ne 'BuilderCost Studio') { throw "Unexpected DisplayName: $($svc.DisplayName)" }
-          if ($svc.Status -ne 'Running') { throw "Expected BuilderCostStudio service Running, got $($svc.Status)" }
-          Write-Host "Verified Windows Service registered and Running: $($svc.Name) ($($svc.DisplayName))"
+          if ($svc.Status -ne 'Running') { throw "Expected BuilderCostStudio service Running after upgrade, got $($svc.Status)" }
+          Write-Host "Verified Windows Service cleanly upgraded and Running: $($svc.Name) ($($svc.DisplayName))"
 
           $svcExe = 'C:\Program Files\BuilderCost Studio\BuilderCostService.exe'
           if (-not (Test-Path $svcExe)) { throw "Missing installed service executable: $svcExe" }
           & $svcExe --check-only
 
-          # Wait for first-time Python venv provisioning & live Web UI / Backend health endpoints
-          $runtimeFile = 'C:\ProgramData\BuilderCostStudio\runtime.json'
-          $deadline = (Get-Date).AddSeconds(240)
-          $ready = $false
-          while ((Get-Date) -lt $deadline) {
-            if (Test-Path $runtimeFile) {
-              $rt = Get-Content $runtimeFile -Raw | ConvertFrom-Json
-              try {
-                $fe = Invoke-WebRequest -Uri "$($rt.frontend_url)/healthz" -UseBasicParsing -TimeoutSec 5
-                $be = Invoke-WebRequest -Uri "$($rt.backend_url)/api/health" -UseBasicParsing -TimeoutSec 5
-                if ($fe.StatusCode -eq 200 -and $be.StatusCode -eq 200) {
-                  Write-Host "Live Windows Service Web UI healthy at $($rt.frontend_url) and API at $($rt.backend_url)!"
-                  $ready = $true
-                  break
-                }
-              } catch {}
-            }
-            Start-Sleep -Seconds 3
-          }
-          if (-not $ready) {
+          if (-not (Wait-ServiceHealthy 90)) {
             if (Test-Path 'C:\ProgramData\BuilderCostStudio\logs\service.log') {
               Get-Content 'C:\ProgramData\BuilderCostStudio\logs\service.log' -Tail 100
             }
-            throw "Timed out waiting for BuilderCostStudio Windows Service HTTP health endpoints."
+            throw "Timed out waiting for upgraded v1.2.1 BuilderCostStudio Windows Service HTTP health endpoints."
           }
 
+          # 3. Clean uninstall of v1.2.1
           Write-Host "Uninstalling $msi cleanly..."
           $u = Start-Process msiexec.exe -ArgumentList @('/x', "`"$msi`"", '/qn', '/l*v', 'dist/msi/ci-uninstall.log') -Wait -PassThru
           if ($u.ExitCode -ne 0) {
@@ -305,7 +339,7 @@ jobs:
           $after = Get-Service -Name 'BuilderCostStudio' -ErrorAction SilentlyContinue
           if ($null -ne $after) { throw "BuilderCostStudio service was not removed on uninstall!" }
           if (Test-Path 'C:\Program Files\BuilderCost Studio') { throw "Install directory was not removed cleanly on uninstall!" }
-          Write-Host "Verified clean Windows Service stop, removal, and file cleanup!"
+          Write-Host "Verified clean Windows Service upgrade, stop, removal, and zero-leftover file cleanup!"
 
       - name: Upload Windows MSI Installer Artifact
         uses: actions/upload-artifact@v4

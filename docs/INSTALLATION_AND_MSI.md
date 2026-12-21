@@ -4,7 +4,7 @@ This guide explains how to install and run BuilderCost Studio via the **self-con
 
 ---
 
-## 1. Self-Contained Signed Windows Service MSI Installer (`BuilderCostStudio-1.2.0-x64.msi`)
+## 1. Self-Contained Signed Windows Service MSI Installer (`BuilderCostStudio-1.2.1-x64.msi`)
 
 ### What Is Packaged Inside the MSI?
 
@@ -34,8 +34,8 @@ The Windows Installer (`.msi`) is built with **WiX Toolset v5** (`Scope="perMach
 
 ### Installing & Running from the MSI
 
-1. Download **`BuilderCostStudio-1.2.0-x64.msi`** from GitHub Releases (or locate it in `dist/msi/` after building locally).
-2. Double-click **`BuilderCostStudio-1.2.0-x64.msi`** and approve the Windows Administrator UAC prompt (or from an elevated terminal run silent install: `msiexec /i BuilderCostStudio-1.2.0-x64.msi /qn`).
+1. Download **`BuilderCostStudio-1.2.1-x64.msi`** from GitHub Releases (or locate it in `dist/msi/` after building locally).
+2. Double-click **`BuilderCostStudio-1.2.1-x64.msi`**, check **I accept**, and click **Install** (which carries the Windows UAC Shield icon) — Windows **automatically triggers the Administrator UAC prompt** so you simply click **Yes** (no manual "Run as administrator" or elevated terminal needed!). For silent IT deployments, run `msiexec /i BuilderCostStudio-1.2.1-x64.msi /qn`.
 3. The MSI automatically installs and starts the **`BuilderCostStudio`** Windows Service (`services.msc`) and automatically opens the **BuilderCost Studio** Web UI in your default browser once startup completes (first startup creates `C:\ProgramData\BuilderCostStudio\venv` and takes ~1–2 minutes; subsequent restarts take seconds).
 4. Anytime later, double-click the **BuilderCost Studio** Desktop or Start Menu shortcut — it immediately connects to the running `BuilderCostStudio` service and opens your browser.
 5. Manage the service anytime via `services.msc` or PowerShell (`Get-Service BuilderCostStudio`, `Restart-Service BuilderCostStudio`, `Stop-Service BuilderCostStudio`).
@@ -44,7 +44,7 @@ The Windows Installer (`.msi`) is built with **WiX Toolset v5** (`Scope="perMach
 
 ```powershell
 # Verify Authenticode digital signature & RFC 3161 timestamp
-Get-AuthenticodeSignature dist\msi\BuilderCostStudio-1.2.0-x64.msi | Format-List
+Get-AuthenticodeSignature dist\msi\BuilderCostStudio-1.2.1-x64.msi | Format-List
 
 # Optional: trust the local self-signed publisher cert on this machine (removes self-signed root warning)
 Import-Certificate -FilePath dist\msi\BuilderCostStudio-CodeSigning.cer -CertStoreLocation Cert:\CurrentUser\Root
@@ -54,7 +54,7 @@ Import-Certificate -FilePath dist\msi\BuilderCostStudio-CodeSigning.cer -CertSto
 
 Open **Windows Settings → Apps → Installed apps → BuilderCost Studio → Uninstall**, or from an elevated prompt run:
 ```powershell
-msiexec /x BuilderCostStudio-1.2.0-x64.msi
+msiexec /x BuilderCostStudio-1.2.1-x64.msi
 ```
 Uninstall automatically stops and removes the `BuilderCostStudio` Windows Service and removes `C:\Program Files\BuilderCost Studio` cleanly.
 
@@ -97,13 +97,13 @@ If another application (or another BuilderCost Studio window) is already occupyi
 
 ```powershell
 # Recommended (Python stdlib — works with any PowerShell execution policy)
-python installer/build_msi.py --version 1.2.0 --output-dir dist/msi
+python installer/build_msi.py --version 1.2.1 --output-dir dist/msi
 
 # Or PowerShell wrapper (delegates directly to installer/build_msi.py)
-.\installer\build-msi.ps1 -Version 1.2.0 -OutputDir dist\msi
+.\installer\build-msi.ps1 -Version 1.2.1 -OutputDir dist\msi
 
 # Commercial CA / PFX signing (optional; auto-creates local 4096-bit RSA cert in Cert:\CurrentUser\My if omitted)
-python installer/build_msi.py --version 1.2.0 --sign-pfx C:\secure\codesign.pfx --sign-pfx-password $env:MSI_SIGN_PFX_PASSWORD
+python installer/build_msi.py --version 1.2.1 --sign-pfx C:\secure\codesign.pfx --sign-pfx-password $env:MSI_SIGN_PFX_PASSWORD
 ```
 
 The build script:
@@ -121,6 +121,6 @@ Every push to `main` (and manual `workflow_dispatch`) runs the **`build-windows-
 1. Builds `lean_validator/.lake/build/bin/buildercost_validator.exe` from Lean 4 (`v4.36.0`) source.
 2. Installs production `frontend/node_modules`.
 3. Installs **WiX Toolset v5** (`dotnet tool install --global wix --version 5.0.2`).
-4. Runs `python installer/build_msi.py --version 1.2.0 --output-dir dist/msi --skip-lean-build --skip-npm-install` to compile `BuilderCostService.exe`, build, ICE-validate, manifest, and Authenticode-sign `BuilderCostStudio-1.2.0-x64.msi`.
+4. Runs `python installer/build_msi.py --version 1.2.1 --output-dir dist/msi --skip-lean-build --skip-npm-install` to compile `BuilderCostService.exe`, build, ICE-validate, manifest, and Authenticode-sign `BuilderCostStudio-1.2.1-x64.msi`.
 5. Executes a live elevated Windows Service E2E test (`msiexec /i ... /qn`, verifies `BuilderCostStudio` service `Running`, hits `/healthz` + `/api/health`, and verifies clean `msiexec /x` removal).
 6. Uploads `.msi`, `.msi.sha256`, `.manifest.json`, and `BuilderCostStudio-CodeSigning.cer` as a downloadable **GitHub Actions Build Artifact** (`BuilderCostStudio-Windows-MSI`).
