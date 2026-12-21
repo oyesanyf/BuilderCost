@@ -98,7 +98,7 @@ def sha256_file(path: Path) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Upload BuilderCost Studio MSI installer to GitHub Releases.")
-    parser.add_argument("--version", default="1.1.0", help="Package version (default: 1.1.0)")
+    parser.add_argument("--version", default="1.2.0", help="Package version (default: 1.2.0)")
     parser.add_argument("--tag", default="", help="GitHub release tag (default: v<version>)")
     parser.add_argument("--msi-dir", default="dist/msi", help="Directory containing built MSI & .sha256")
     args = parser.parse_args()
@@ -125,15 +125,23 @@ def main() -> int:
     token = get_token()
 
     body = (
-        f"# BuilderCost Studio {tag} — Signed Self-Contained Windows Installer\n\n"
-        "AI & Lean 4 formally verified residential construction cost estimator with SQLite WAL persistence, "
-        "13 free & paid pricing/search APIs (strictly blank by default), Developer Price Review, "
-        "6-sheet Excel report with live formulas, global current-year benchmarks, architectural room coding (`RM-101`..), "
-        "poor-image auto-enhancement, Continuous RL, dynamic port assignment, and Page Theme Settings.\n\n"
+        f"# BuilderCost Studio {tag} — Signed Windows Service Installer\n\n"
+        "AI & Lean 4 formally verified residential construction cost estimator packaged as a native **Windows Service** "
+        "(`BuilderCostStudio` / display name `BuilderCost Studio`, Automatic startup) that automatically launches the Web UI "
+        "in your default browser on interactive installation and connects instantly from the Desktop / Start Menu shortcuts.\n\n"
+        "Includes SQLite WAL persistence (`C:\\ProgramData\\BuilderCostStudio\\data`), 13 free & paid pricing/search APIs "
+        "(strictly blank by default), Developer Price Review, 6-sheet Excel report with live formulas, global current-year "
+        "benchmarks, architectural room coding (`RM-101`..), poor-image auto-enhancement, Continuous RL, dynamic port "
+        "assignment, and Page Theme Settings.\n\n"
+        "## Windows Service Details\n"
+        "- **Service Name (`services.msc`):** `BuilderCostStudio` (`DisplayName`: `BuilderCost Studio`)\n"
+        "- **Install Path:** `C:\\Program Files\\BuilderCost Studio`\n"
+        "- **Persistent Data, Logs & Venv:** `C:\\ProgramData\\BuilderCostStudio` (`logs\\service.log`, `data\\buildercost.db`, `runtime.json`)\n"
+        "- **Auto-Open Browser:** Automatically opens the live Web UI in your browser after interactive install and on every Desktop/Start Menu shortcut click.\n\n"
         "## Release Assets\n"
         f"- **`{msi_name}`** ({msi_mb:.2f} MB, Authenticode-signed single-file `EmbedCab` WiX v5 MSI with 0 ICE errors — "
-        "bundles Python FastAPI backend, Node.js Express 5 Web UI + `node_modules`, pre-compiled signed Lean 4 "
-        "`buildercost_validator.exe`, auto-provisioning launchers, custom icons, Start Menu & Desktop shortcuts, and complete offline docs)\n"
+        "bundles signed native `BuilderCostService.exe`, Python FastAPI backend, Node.js Express 5 Web UI + `node_modules`, "
+        "pre-compiled signed Lean 4 `buildercost_validator.exe`, auto-provisioning launchers, custom icons, Start Menu & Desktop shortcuts, and complete offline docs)\n"
         f"- **`{msi_name}.sha256`** (`{msi_sha}`)\n"
     )
     if manifest_path.is_file():

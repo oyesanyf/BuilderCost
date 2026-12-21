@@ -45,11 +45,11 @@ flowchart LR
 
 ## Quick Start
 
-### Option 1: Windows MSI Installer (Recommended for Windows)
+### Option 1: Signed Windows Service MSI Installer (Recommended for Windows)
 
-1. Download **`BuilderCostStudio-1.0.0-x64.msi`** from GitHub Actions artifacts (or build it locally via `.\installer\build-msi.ps1`).
-2. Double-click the `.msi` to install cleanly per-user into `%LocalAppData%\Programs\BuilderCost Studio` (no UAC friction, clean Start Menu + Desktop shortcuts, clean uninstall from Windows Settings).
-3. Launch **BuilderCost Studio** from your Desktop or Start Menu — it auto-provisions any missing Python virtual environment or local Ollama runtime, assigns free local ports automatically if `8000`/`3000` are busy, and opens the Web UI in your browser.
+1. Download **`BuilderCostStudio-1.2.0-x64.msi`** from [GitHub Releases](https://github.com/oyesanyf/BuilderCost/releases/latest) (or build it locally via `python installer/build_msi.py`).
+2. Double-click the `.msi` and approve the Administrator UAC prompt. It installs into `C:\Program Files\BuilderCost Studio`, registers and automatically starts the **`BuilderCostStudio`** Windows Service (`services.msc`), stores persistent SQLite data/logs in `C:\ProgramData\BuilderCostStudio`, and **automatically opens the Web UI in your default browser** once startup finishes.
+3. Anytime later, double-click the **BuilderCost Studio** Desktop or Start Menu shortcut to connect immediately to the running `BuilderCostStudio` Windows Service in your browser. Manage the service via `services.msc` or uninstall cleanly from Windows Settings.
 
 ### Option 2: Run Directly from Source
 

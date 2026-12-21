@@ -27,11 +27,13 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
 import webbrowser
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -41,7 +43,8 @@ LEAN_DIR = ROOT_DIR / "lean_validator"
 LEAN_BIN_NAME = "buildercost_validator.exe" if IS_WINDOWS else "buildercost_validator"
 LEAN_EXE = LEAN_DIR / ".lake" / "build" / "bin" / LEAN_BIN_NAME
 BACKEND_DIR = ROOT_DIR / "backend"
-VENV_DIR = BACKEND_DIR / ".venv"
+_VENV_ENV = os.environ.get("BUILDERCOST_VENV_DIR", "").strip()
+VENV_DIR = Path(_VENV_ENV) if _VENV_ENV else (BACKEND_DIR / ".venv")
 VENV_PYTHON = VENV_DIR / ("Scripts/python.exe" if IS_WINDOWS else "bin/python")
 REQUIREMENTS_TXT = BACKEND_DIR / "requirements.txt"
 FRONTEND_DIR = ROOT_DIR / "frontend"
@@ -49,8 +52,7 @@ EXPRESS_DIR = FRONTEND_DIR / "node_modules" / "express"
 
 LEAN_TOOLCHAIN = "leanprover/lean4:v4.36.0"
 ELAN_WINDOWS_URLS = (
-    "https://win.elan.run/elan-init.exe",
-    "https://github.com/leanprover/elan/releases/latest/download/elan-init-x86_64-pc-windows-msvc.exe",
+    "https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-pc-windows-msvc.zip",
     "https://raw.githubusercontent.com/leanprover/elan/master/elan-init.exe",
 )
 ELAN_POSIX_URL = "https://elan.lean-lang.org/elan-init.sh"
@@ -174,7 +176,7 @@ def wait_endpoint_ready(
             rc = proc.poll()
             if rc is not None:
                 raise RuntimeError(f"{label} exited prematurely with code {rc}.")
-        if http_get_ok(url, timeout=2.0):
+        if http_get_ok(url, timeout=5.0):
             return
         time.sleep(0.4)
     raise TimeoutError(f"Timed out waiting for {label} at {url}")
@@ -196,6 +198,15 @@ def find_ollama_exe(path_env: Optional[str] = None) -> Optional[str]:
                 ]
             )
         candidates.append(Path(prog_files) / "Ollama" / "ollama.exe")
+        users_root = Path(os.environ.get("SystemDrive", "C:") + "\\Users")
+        if users_root.is_dir():
+            for user_dir in sorted(users_root.iterdir()):
+                if not user_dir.is_dir():
+                    continue
+                for rel in ("AppData/Local/Programs/Ollama/ollama.exe", "AppData/Local/Ollama/ollama.exe"):
+                    cand = user_dir / rel
+                    if cand.is_file():
+                        candidates.append(cand)
     elif platform.system() == "Darwin":
         candidates.extend(
             [
@@ -312,10 +323,21 @@ def ensure_lean_validator(env: dict[str, str]) -> Path:
                 downloaded = False
                 for url in ELAN_WINDOWS_URLS:
                     try:
-                        download_file(url, installer, timeout=60.0)
-                        if installer.is_file() and installer.stat().st_size > 0:
-                            downloaded = True
-                            break
+                        if url.lower().endswith(".zip"):
+                            zip_dest = tmp_path / "elan-win.zip"
+                            download_file(url, zip_dest, timeout=60.0)
+                            with zipfile.ZipFile(zip_dest, "r") as zf:
+                                zf.extractall(tmp_path / "elan-win")
+                            found_inits = list((tmp_path / "elan-win").rglob("elan-init.exe"))
+                            if found_inits and found_inits[0].stat().st_size > 0:
+                                installer = found_inits[0]
+                                downloaded = True
+                                break
+                        else:
+                            download_file(url, installer, timeout=60.0)
+                            if installer.is_file() and installer.stat().st_size > 0:
+                                downloaded = True
+                                break
                     except Exception as exc:
                         log(f"Download attempt failed from {url}: {exc}", level="WARN")
                 if not downloaded:
@@ -361,6 +383,8 @@ def ensure_lean_validator(env: dict[str, str]) -> Path:
 def ensure_ollama_service(
     ollama_url: str,
     env: dict[str, str],
+    *,
+    service_mode: bool = False,
 ) -> Optional[subprocess.Popen[bytes]]:
     log("Step 4/5: Checking local Ollama service...")
     tags_url = f"{ollama_url.rstrip('/')}/api/tags"
@@ -369,6 +393,13 @@ def ensure_ollama_service(
         return None
 
     ollama_exe = find_ollama_exe(env.get("PATH"))
+    if not ollama_exe and service_mode:
+        log(
+            "Running in Windows Service mode and Ollama is not installed yet; "
+            "skipping interactive installer so Web UI starts immediately (install Ollama or configure an API key in Settings).",
+            level="WARN",
+        )
+        return None
     if not ollama_exe:
         log("Ollama not found on this computer; installing Ollama automatically...")
         sys_name = platform.system()
@@ -614,7 +645,66 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Auto-provision/verify all local tools (Python, Node, Lean 4, Ollama) and exit without starting servers.",
     )
+    parser.add_argument(
+        "--service",
+        action="store_true",
+        help="Run in non-interactive Windows Service mode (no Session-0 browser popups, non-blocking model provisioning, writes runtime.json).",
+    )
+    parser.add_argument(
+        "--runtime-file",
+        default=os.environ.get("BUILDERCOST_RUNTIME_FILE", ""),
+        help="Optional JSON file path updated with live Web UI and Backend URLs while running.",
+    )
     return parser.parse_args(argv)
+
+
+def _resolve_runtime_file(explicit: str) -> Optional[Path]:
+    if explicit.strip():
+        return Path(explicit.strip())
+    data_dir = os.environ.get("BUILDERCOST_DATA_DIR", "").strip()
+    if data_dir:
+        return Path(data_dir) / "runtime.json"
+    return None
+
+
+def write_runtime_state(
+    runtime_file: Optional[Path],
+    *,
+    frontend_url: str,
+    backend_url: str,
+    frontend_port: int,
+    backend_port: int,
+    service_mode: bool,
+) -> None:
+    if runtime_file is None:
+        return
+    try:
+        runtime_file.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "service_name": "BuilderCostStudio",
+            "mode": "service" if service_mode else "desktop",
+            "frontend_url": frontend_url,
+            "backend_url": backend_url,
+            "frontend_port": frontend_port,
+            "backend_port": backend_port,
+            "pid": os.getpid(),
+            "started_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        tmp = runtime_file.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(runtime_file)
+    except OSError as exc:
+        log(f"Could not write runtime state file {runtime_file}: {exc}", level="WARN")
+
+
+def clear_runtime_state(runtime_file: Optional[Path]) -> None:
+    if runtime_file is None:
+        return
+    try:
+        if runtime_file.is_file():
+            runtime_file.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def ensure_git_hooks_configured() -> None:
@@ -633,13 +723,16 @@ def ensure_git_hooks_configured() -> None:
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = parse_args(argv)
+    if args.service:
+        args.open_browser = False
+    runtime_file = _resolve_runtime_file(args.runtime_file)
     ensure_git_hooks_configured()
     env = os.environ.copy()
 
     venv_python = ensure_python_venv()
     node_exe = ensure_node_frontend(env)
     ensure_lean_validator(env)
-    ollama_proc = ensure_ollama_service(args.ollama_url, env)
+    ollama_proc = ensure_ollama_service(args.ollama_url, env, service_mode=args.service)
 
     if args.check_only:
         log("All local tools verified and ready (--check-only).")
@@ -691,6 +784,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     child_env["BACKEND_URL"] = backend_url
     child_env["CORS_ORIGINS"] = cors_origins
     child_env["OLLAMA_BASE_URL"] = args.ollama_url
+    if args.service:
+        child_env["PYTHONDONTWRITEBYTECODE"] = "1"
     if args.strict_ports:
         child_env["STRICT_PORT"] = "1"
 
@@ -705,6 +800,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     signal.signal(signal.SIGINT, _handle_signal)
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, _handle_signal)
+    if hasattr(signal, "SIGBREAK"):
+        signal.signal(signal.SIGBREAK, _handle_signal)
 
     try:
         log(f"Step 5/5: Starting FastAPI backend on {backend_url} ...")
@@ -733,8 +830,27 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         wait_endpoint_ready(f"{frontend_url}/healthz", frontend_proc, "Node.js Web UI")
 
+        write_runtime_state(
+            runtime_file,
+            frontend_url=frontend_url,
+            backend_url=backend_url,
+            frontend_port=frontend_port,
+            backend_port=backend_port,
+            service_mode=args.service,
+        )
+
         if not args.no_provision_models:
-            trigger_backend_provisioning(backend_url)
+            if args.service:
+                # In Windows Service mode, run model provisioning asynchronously so the Web UI
+                # is immediately available to the auto-opened browser while models warm up.
+                prov_thread = threading.Thread(
+                    target=trigger_backend_provisioning,
+                    args=(backend_url,),
+                    daemon=True,
+                )
+                prov_thread.start()
+            else:
+                trigger_backend_provisioning(backend_url)
 
         print("", flush=True)
         print("============================================================", flush=True)
@@ -760,6 +876,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         return 0
     finally:
+        clear_runtime_state(runtime_file)
         log("Shutting down child processes...")
         for proc in (frontend_proc, backend_proc, ollama_proc):
             terminate_process_tree(proc)

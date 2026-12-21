@@ -1,25 +1,27 @@
 #!/usr/bin/env python3
 """Build, ICE-validate, manifest, and Authenticode-sign the Windows MSI installer.
 
-Produces a self-contained, single-file per-user WiX v5 MSI:
+Produces a self-contained, single-file per-machine WiX v5 MSI that registers
+and starts the `BuilderCostStudio` Windows Service and opens the browser:
     BuilderCostStudio-<version>-x64.msi
 
 Key guarantees:
-  1. Explicitly enumerates & counts every staged file and directory (zero wildcards).
-  2. Generates a deterministic WiX v5 payload fragment (GeneratedPayload.wxs) with:
-       - One Component per file, each with a deterministic UUIDv5 GUID and HKCU
-         RegistryValue KeyPath (eliminates all ICE38 per-user errors).
+  1. Compiles the zero-dependency native Windows Service host (`BuilderCostService.exe`)
+     from `installer/service/BuilderCostService.cs` (C#/.NET Framework 4.x).
+  2. Explicitly enumerates & counts every staged file and directory (zero wildcards).
+  3. Generates a deterministic WiX v5 payload fragment (GeneratedPayload.wxs) with:
+       - One Component per file, each with a deterministic UUIDv5 GUID and KeyPath="yes".
        - Explicit nested <Directory> declarations and <RemoveFolder On="uninstall" />
-         for ProgramsLocalFolder, INSTALLFOLDER, and every staged subdirectory
-         (eliminates all ICE64 per-user errors).
-  3. Enforces fail-closed security gates:
+         for INSTALLFOLDER and every staged subdirectory.
+       - Dedicated `BuilderCostServiceComponent` in Product.wxs registering Windows Service
+         `BuilderCostStudio` (Delayed Auto-Start) + post-install browser launch CustomAction.
+  4. Enforces fail-closed security gates:
        - Zero .env, *.db*, *.pfx, *.p12, *.key, *.pem, *.pyc, or *.log files staged.
        - All 24 paid/optional AI and pricing API keys strictly blank by default.
        - Exact 1:1 count match across source modules, staged files, manifest, and MSI File table.
-  4. Runs WiX v5 ICE validation (`wix msi validate`) and fails on any ICE error.
-  5. Authenticode-signs both the bundled Lean 4 native validator (`buildercost_validator.exe`)
-     and the final `.msi` with SHA-256 + RFC 3161 SHA-256 timestamping via `signtool.exe`,
-     and verifies the resulting Authenticode signature before writing `.sha256`.
+  5. Runs WiX v5 ICE validation (`wix msi validate`) and fails on any ICE error.
+  6. Authenticode-signs `BuilderCostService.exe`, `buildercost_validator.exe`, and the final
+     `.msi` with SHA-256 + RFC 3161 SHA-256 timestamping via `signtool.exe`.
 """
 
 from __future__ import annotations
@@ -48,9 +50,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 INSTALLER_DIR = Path(__file__).resolve().parent
 WXS_PATH = INSTALLER_DIR / "Product.wxs"
 LAUNCH_CMD = INSTALLER_DIR / "Launch-BuilderCost.cmd"
+SERVICE_SOURCE_CS = INSTALLER_DIR / "service" / "BuilderCostService.cs"
+SERVICE_EXE_NAME = "BuilderCostService.exe"
+WINDOWS_SERVICE_NAME = "BuilderCostStudio"
+WINDOWS_SERVICE_DISPLAY_NAME = "BuilderCost Studio"
+SERVICE_COMPONENT_ID = "BuilderCostServiceComponent"
+SERVICE_COMPONENT_GUID = "F2E4D6C8-1A3B-4C5D-8E7F-9A0B1C2D3E4F"
+SERVICE_FILE_ID = "Fil_BuilderCostServiceExe"
 LEAN_BIN = REPO_ROOT / "lean_validator" / ".lake" / "build" / "bin" / "buildercost_validator.exe"
 
-DEFAULT_VERSION = "1.1.0"
+DEFAULT_VERSION = "1.2.0"
 DEFAULT_SIGN_SUBJECT = "CN=BuilderCost Studio (oyesanyf), O=BuilderCost Studio, C=US"
 DEFAULT_SIGN_FRIENDLY_NAME = "BuilderCost Studio Code Signing"
 DEFAULT_DESCRIPTION = "BuilderCost Studio - AI & Lean 4 Construction Cost Estimator"
@@ -216,6 +225,60 @@ def resolve_wix_exe() -> Path:
     raise RuntimeError(
         "WiX Toolset v5 ('wix.exe') not found. Install via: dotnet tool install --global wix --version 5.0.2"
     )
+
+
+def resolve_csc_exe() -> Path:
+    """Locate built-in Windows .NET Framework 4.x C# compiler (`csc.exe`)."""
+    win_dir = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    candidates = [
+        win_dir / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe",
+        win_dir / "Microsoft.NET" / "Framework" / "v4.0.30319" / "csc.exe",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    found = shutil.which("csc.exe") or shutil.which("csc")
+    if found:
+        return Path(found)
+    raise RuntimeError(
+        "C# compiler ('csc.exe') not found under Windows\\Microsoft.NET\\Framework64\\v4.0.30319 or PATH."
+    )
+
+
+def compile_service_host(
+    *,
+    output_exe: Path,
+    repo_root: Path = REPO_ROOT,
+) -> Path:
+    """Compile native x64 BuilderCostService.exe directly from installer/service/BuilderCostService.cs."""
+    source_cs = repo_root / "installer" / "service" / "BuilderCostService.cs"
+    if not source_cs.is_file():
+        raise FileNotFoundError(f"Required Windows Service host source missing: {source_cs}")
+
+    csc_exe = resolve_csc_exe()
+    output_exe.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        str(csc_exe),
+        "/nologo",
+        "/target:exe",
+        "/platform:x64",
+        "/optimize+",
+        "/warn:4",
+        "/warnaserror+",
+        "/r:System.dll",
+        "/r:System.ServiceProcess.dll",
+        f"/out:{output_exe}",
+    ]
+    icon_path = repo_root / "frontend" / "public" / "favicon.ico"
+    if icon_path.is_file():
+        cmd.append(f"/win32icon:{icon_path}")
+    cmd.append(str(source_cs))
+
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if res.returncode != 0 or not output_exe.is_file():
+        detail = (res.stderr or res.stdout or "").strip()
+        raise RuntimeError(f"Failed compiling {SERVICE_EXE_NAME} (exit {res.returncode}): {detail}")
+    return output_exe
 
 
 def resolve_signtool_exe() -> Path:
@@ -405,7 +468,9 @@ def stage_payload(
     repo_root: Path = REPO_ROOT,
     stage_dir: Optional[Path] = None,
     lean_bin: Optional[Path] = None,
+    service_bin: Optional[Path] = None,
     require_lean_bin: bool = True,
+    require_service_bin: bool = True,
     require_node_modules: bool = True,
 ) -> Path:
     """Stage every single runtime file into a clean directory tree."""
@@ -414,7 +479,7 @@ def stage_payload(
         shutil.rmtree(dst)
     dst.mkdir(parents=True, exist_ok=True)
 
-    # Top-level launchers & docs
+    # Top-level launchers, Windows Service host & docs
     for top in ("start.py", "start.ps1", "README.md", "SECURITY.md"):
         src_top = repo_root / top
         if not src_top.is_file():
@@ -424,6 +489,12 @@ def stage_payload(
     if not launch_src.is_file():
         raise FileNotFoundError(f"Required launcher missing: {launch_src}")
     shutil.copy2(launch_src, dst / "Launch-BuilderCost.cmd")
+
+    resolved_service_bin = service_bin or (repo_root / "dist" / "service-bin" / SERVICE_EXE_NAME)
+    if resolved_service_bin.is_file():
+        shutil.copy2(resolved_service_bin, dst / SERVICE_EXE_NAME)
+    elif require_service_bin:
+        raise FileNotFoundError(f"Required compiled Windows Service binary missing: {resolved_service_bin}")
 
     # Documentation suite
     copy_tree_clean(repo_root / "docs", dst / "docs")
@@ -483,6 +554,7 @@ def verify_staged_payload(
     *,
     repo_root: Path = REPO_ROOT,
     require_lean_bin: bool = True,
+    require_service_bin: bool = True,
     require_node_modules: bool = True,
 ) -> dict[str, int]:
     """Audit every staged file and directory; fail closed on any missing, empty, or forbidden entry."""
@@ -580,6 +652,8 @@ def verify_staged_payload(
         required_exact.append("frontend/node_modules/express/package.json")
     if require_lean_bin:
         required_exact.append("lean_validator/.lake/build/bin/buildercost_validator.exe")
+    if require_service_bin:
+        required_exact.append(SERVICE_EXE_NAME)
 
     missing_required = [rel for rel in required_exact if not (stage_dir / rel).is_file()]
     if missing_required:
@@ -627,7 +701,13 @@ def enumerate_staged_tree(stage_dir: Path) -> tuple[list[str], list[StagedFileEn
     dir_rel_list: list[str] = []
     file_entries: list[StagedFileEntry] = []
 
-    seen_ids: set[str] = {"INSTALLFOLDER", "ProgramsLocalFolder", "ApplicationProgramsFolder"}
+    seen_ids: set[str] = {
+        "INSTALLFOLDER",
+        "ProgramDataAppFolder",
+        "ApplicationProgramsFolder",
+        SERVICE_COMPONENT_ID,
+        SERVICE_FILE_ID,
+    }
     seen_case_insensitive_paths: set[str] = set()
 
     for root, dirs, files in os.walk(stage_dir):
@@ -653,15 +733,22 @@ def enumerate_staged_tree(stage_dir: Path) -> tuple[list[str], list[StagedFileEn
                 raise RuntimeError(f"Case-insensitive duplicate file path in staging tree: {rel_posix}")
             seen_case_insensitive_paths.add(ci_key)
 
-            comp_id = deterministic_id("Cmp", rel_posix)
-            file_id = deterministic_id("Fil", rel_posix)
-            reg_name = deterministic_id("f", rel_posix)
-            for ident in (comp_id, file_id):
-                if len(ident) > 72:
-                    raise RuntimeError(f"MSI Identifier exceeds 72 chars: {ident}")
-                if ident in seen_ids:
-                    raise RuntimeError(f"Deterministic MSI Identifier collision for {rel_posix}: {ident}")
-                seen_ids.add(ident)
+            if ci_key == SERVICE_EXE_NAME.lower():
+                comp_id = SERVICE_COMPONENT_ID
+                comp_guid = SERVICE_COMPONENT_GUID
+                file_id = SERVICE_FILE_ID
+                reg_name = "service_host_exe"
+            else:
+                comp_id = deterministic_id("Cmp", rel_posix)
+                comp_guid = deterministic_guid(rel_posix)
+                file_id = deterministic_id("Fil", rel_posix)
+                reg_name = deterministic_id("f", rel_posix)
+                for ident in (comp_id, file_id):
+                    if len(ident) > 72:
+                        raise RuntimeError(f"MSI Identifier exceeds 72 chars: {ident}")
+                    if ident in seen_ids:
+                        raise RuntimeError(f"Deterministic MSI Identifier collision for {rel_posix}: {ident}")
+                    seen_ids.add(ident)
 
             file_entries.append(
                 StagedFileEntry(
@@ -670,7 +757,7 @@ def enumerate_staged_tree(stage_dir: Path) -> tuple[list[str], list[StagedFileEn
                     sha256=sha256_file(fpath),
                     dir_id=dir_id,
                     component_id=comp_id,
-                    component_guid=deterministic_guid(rel_posix),
+                    component_guid=comp_guid,
                     file_id=file_id,
                     registry_name=reg_name,
                 )
@@ -713,11 +800,14 @@ def generate_wix_payload_fragment(
         dir_nodes[rel_dir] = d_el
         dir_ids[rel_dir] = d_id
 
-    # 2. Explicit one-Component-per-file group with HKCU RegistryValue KeyPath (zero ICE38 errors)
+    # 2. Explicit one-Component-per-file group with native per-machine File KeyPath="yes"
+    #    (BuilderCostService.exe is owned by BuilderCostServiceComponent in Product.wxs with ServiceInstall/ServiceControl)
     cg_files = _el("ComponentGroup", {"Id": "StagedApplicationFiles"})
     fragment.append(cg_files)
 
     for entry in file_entries:
+        if entry.rel_posix.lower() == SERVICE_EXE_NAME.lower():
+            continue
         rel_win = entry.rel_posix.replace("/", "\\")
         comp = _el(
             "Component",
@@ -733,26 +823,13 @@ def generate_wix_payload_fragment(
                 {
                     "Id": entry.file_id,
                     "Source": f"!(bindpath.StageDir)\\{rel_win}",
-                    "KeyPath": "no",
-                },
-            )
-        )
-        comp.append(
-            _el(
-                "RegistryValue",
-                {
-                    "Root": "HKCU",
-                    "Key": r"Software\BuilderCostStudio\Files",
-                    "Name": entry.registry_name,
-                    "Type": "integer",
-                    "Value": "1",
                     "KeyPath": "yes",
                 },
             )
         )
         cg_files.append(comp)
 
-    # 3. Explicit RemoveFolder cleanup for every user-profile directory (zero ICE64 errors)
+    # 3. Explicit RemoveFolder cleanup for INSTALLFOLDER and every staged subdirectory
     cg_cleanup = _el("ComponentGroup", {"Id": "StagedDirectoryCleanup"})
     fragment.append(cg_cleanup)
 
@@ -763,16 +840,6 @@ def generate_wix_payload_fragment(
             "Directory": "INSTALLFOLDER",
             "Guid": DIRECTORY_CLEANUP_GUID,
         },
-    )
-    cleanup_comp.append(
-        _el(
-            "RemoveFolder",
-            {
-                "Id": "Rem_ProgramsLocalFolder",
-                "Directory": "ProgramsLocalFolder",
-                "On": "uninstall",
-            },
-        )
     )
     cleanup_comp.append(
         _el(
@@ -800,7 +867,7 @@ def generate_wix_payload_fragment(
         _el(
             "RegistryValue",
             {
-                "Root": "HKCU",
+                "Root": "HKLM",
                 "Key": r"Software\BuilderCostStudio",
                 "Name": "DirectoriesInstalled",
                 "Type": "integer",
@@ -820,7 +887,7 @@ def generate_wix_payload_fragment(
 
 
 def _run_powershell(script: str, extra_env: Optional[dict[str, str]] = None, timeout: float = 120.0) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
+    env = {k: v for k, v in os.environ.items() if k.lower() != "psmodulepath"}
     if extra_env:
         env.update(extra_env)
     return subprocess.run(
@@ -855,6 +922,8 @@ def ensure_local_codesign_cert(
     public_cer_out.parent.mkdir(parents=True, exist_ok=True)
     ps_script = r"""
 $ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Security -ErrorAction SilentlyContinue
+Import-Module PKI -ErrorAction SilentlyContinue
 $subj = $env:BUILDERCOST_CERT_SUBJECT
 $friendly = $env:BUILDERCOST_CERT_FRIENDLY
 $cerOut = $env:BUILDERCOST_CER_OUT
@@ -1118,6 +1187,118 @@ Write-Output $count
     return actual
 
 
+def verify_msi_service_tables(msi_path: Path) -> dict[str, object]:
+    """Verify ServiceInstall, ServiceControl, and post-install browser launch rows in the MSI DB."""
+    ps_script = r"""
+$ErrorActionPreference = 'Stop'
+$wi = New-Object -ComObject WindowsInstaller.Installer
+$db = $wi.OpenDatabase($env:BUILDERCOST_MSI_PATH, 0)
+
+function Get-MsiString($rec, [int]$idx) {
+    $v = $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, @($idx))
+    if ($null -eq $v) { return '' }
+    return [string]$v
+}
+
+$svcInstall = @()
+$v1 = $db.OpenView("SELECT Name, DisplayName, ServiceType, StartType, Component_ FROM ServiceInstall")
+$v1.Execute()
+while ($null -ne ($r = $v1.Fetch())) {
+    $svcInstall += [PSCustomObject]@{
+        name = (Get-MsiString $r 1)
+        display_name = (Get-MsiString $r 2)
+        service_type = (Get-MsiString $r 3)
+        start_type = (Get-MsiString $r 4)
+        component = (Get-MsiString $r 5)
+    }
+}
+$v1.Close()
+
+$svcControl = @()
+$v2 = $db.OpenView("SELECT Name, Event, Wait FROM ServiceControl")
+$v2.Execute()
+while ($null -ne ($r = $v2.Fetch())) {
+    $svcControl += [PSCustomObject]@{
+        name = (Get-MsiString $r 1)
+        event = (Get-MsiString $r 2)
+        wait = (Get-MsiString $r 3)
+    }
+}
+$v2.Close()
+
+$browserAction = @()
+$v3 = $db.OpenView("SELECT Action, Condition, Sequence FROM InstallExecuteSequence WHERE Action='LaunchBrowserAfterInstall'")
+$v3.Execute()
+while ($null -ne ($r = $v3.Fetch())) {
+    $browserAction += [PSCustomObject]@{
+        action = (Get-MsiString $r 1)
+        condition = (Get-MsiString $r 2)
+        sequence = (Get-MsiString $r 3)
+    }
+}
+$v3.Close()
+
+[System.Runtime.InteropServices.Marshal]::ReleaseComObject($v1) | Out-Null
+[System.Runtime.InteropServices.Marshal]::ReleaseComObject($v2) | Out-Null
+[System.Runtime.InteropServices.Marshal]::ReleaseComObject($v3) | Out-Null
+[System.Runtime.InteropServices.Marshal]::ReleaseComObject($db) | Out-Null
+[System.Runtime.InteropServices.Marshal]::ReleaseComObject($wi) | Out-Null
+
+@{
+    service_install = $svcInstall
+    service_control = $svcControl
+    browser_action = $browserAction
+} | ConvertTo-Json -Depth 4 -Compress
+"""
+    res = _run_powershell(ps_script, extra_env={"BUILDERCOST_MSI_PATH": str(msi_path)})
+    if res.returncode != 0:
+        raise RuntimeError(f"Failed inspecting MSI service tables: {res.stderr.strip() or res.stdout.strip()}")
+    data = json.loads(res.stdout.strip().splitlines()[-1])
+
+    def _norm_objs(val: object) -> list[dict[str, object]]:
+        if not val:
+            return []
+        if isinstance(val, dict):
+            return [val]
+        if isinstance(val, list):
+            return [item for item in val if isinstance(item, dict)]
+        return []
+
+    install_rows = _norm_objs(data.get("service_install"))
+    control_rows = _norm_objs(data.get("service_control"))
+    browser_rows = _norm_objs(data.get("browser_action"))
+
+    matching_install = [
+        r
+        for r in install_rows
+        if r.get("name") == WINDOWS_SERVICE_NAME and r.get("display_name") == WINDOWS_SERVICE_DISPLAY_NAME
+    ]
+    if not matching_install:
+        raise RuntimeError(f"MSI ServiceInstall table missing '{WINDOWS_SERVICE_NAME}': {install_rows}")
+    if str(matching_install[0].get("service_type")) != "16" or str(matching_install[0].get("start_type")) != "2":
+        raise RuntimeError(
+            f"MSI ServiceInstall expected ownProcess (16) & auto-start (2), got: {matching_install[0]}"
+        )
+
+    matching_control = [r for r in control_rows if r.get("name") == WINDOWS_SERVICE_NAME]
+    if not matching_control:
+        raise RuntimeError(f"MSI ServiceControl table missing '{WINDOWS_SERVICE_NAME}': {control_rows}")
+
+    if not browser_rows or browser_rows[0].get("action") != "LaunchBrowserAfterInstall":
+        raise RuntimeError(f"MSI InstallExecuteSequence missing LaunchBrowserAfterInstall action: {browser_rows}")
+
+    return {
+        "service_name": WINDOWS_SERVICE_NAME,
+        "display_name": WINDOWS_SERVICE_DISPLAY_NAME,
+        "service_type": int(str(matching_install[0]["service_type"])),
+        "start_type": int(str(matching_install[0]["start_type"])),
+        "startup_type": "auto",
+        "service_control_event": int(str(matching_control[0]["event"])),
+        "auto_open_browser_on_install": True,
+        "browser_launch_condition": str(browser_rows[0].get("condition", "")),
+    }
+
+
 def parse_wix_ice_output(returncode: int, stdout: str, stderr: str) -> tuple[int, list[str]]:
     """Fail-closed parser for `wix msi validate` output and exit status."""
     combined = "\n".join(part for part in (stdout, stderr) if part).splitlines()
@@ -1178,12 +1359,16 @@ def build_msi(
         repo_root=REPO_ROOT,
     )
 
+    service_bin = REPO_ROOT / "dist" / "service-bin" / SERVICE_EXE_NAME
+    print(f"[MSI] Compiling native Windows Service host ({SERVICE_EXE_NAME})...", flush=True)
+    compile_service_host(output_exe=service_bin, repo_root=REPO_ROOT)
+
     stage_dir = REPO_ROOT / "dist" / "msi-stage"
     gen_wxs = REPO_ROOT / "dist" / "msi-gen" / "GeneratedPayload.wxs"
     output_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"[MSI] Staging self-contained payload into {stage_dir} ...", flush=True)
-    stage_payload(repo_root=REPO_ROOT, stage_dir=stage_dir, lean_bin=lean_bin)
+    stage_payload(repo_root=REPO_ROOT, stage_dir=stage_dir, lean_bin=lean_bin, service_bin=service_bin)
 
     area_counts = verify_staged_payload(stage_dir, repo_root=REPO_ROOT)
     print(
@@ -1231,25 +1416,31 @@ def build_msi(
                     flush=True,
                 )
 
-            # Sign the staged native Lean 4 executable BEFORE hashing/packing
-            staged_lean_exe = stage_dir / "lean_validator" / ".lake" / "build" / "bin" / "buildercost_validator.exe"
-            exe_tsa = sign_file_with_signtool(
-                staged_lean_exe,
-                signtool_exe=signtool_exe,
-                thumbprint=resolved_thumbprint or None,
-                pfx_path=resolved_pfx,
-                pfx_unlock=resolved_pfx_unlock or None,
-                description="BuilderCost Studio Lean 4 Formal Validator",
-            )
-            exe_sig_info = verify_authenticode_signature(
-                staged_lean_exe,
-                expected_thumbprint=resolved_thumbprint or None,
-            )
-            print(
-                f"[MSI] Signed staged Lean 4 binary: status={exe_sig_info['status']}, "
-                f"tsa={exe_tsa or 'none'}, thumbprint={exe_sig_info['signer_thumbprint']}",
-                flush=True,
-            )
+            # Sign BOTH staged native executables BEFORE hashing/packing
+            for exe_path, exe_desc in (
+                (stage_dir / SERVICE_EXE_NAME, "BuilderCost Studio Windows Service Host"),
+                (
+                    stage_dir / "lean_validator" / ".lake" / "build" / "bin" / "buildercost_validator.exe",
+                    "BuilderCost Studio Lean 4 Formal Validator",
+                ),
+            ):
+                exe_tsa = sign_file_with_signtool(
+                    exe_path,
+                    signtool_exe=signtool_exe,
+                    thumbprint=resolved_thumbprint or None,
+                    pfx_path=resolved_pfx,
+                    pfx_unlock=resolved_pfx_unlock or None,
+                    description=exe_desc,
+                )
+                exe_sig_info = verify_authenticode_signature(
+                    exe_path,
+                    expected_thumbprint=resolved_thumbprint or None,
+                )
+                print(
+                    f"[MSI] Signed staged executable {exe_path.name}: status={exe_sig_info['status']}, "
+                    f"tsa={exe_tsa or 'none'}, thumbprint={exe_sig_info['signer_thumbprint']}",
+                    flush=True,
+                )
 
         # Explicitly enumerate every single directory & file and generate GeneratedPayload.wxs
         dir_rel_list, file_entries = generate_wix_payload_fragment(stage_dir=stage_dir, output_wxs=gen_wxs)
@@ -1291,6 +1482,14 @@ def build_msi(
         # Verify MSI File table contains the EXACT counted number of files
         msi_file_count = verify_msi_file_table_count(msi_path, len(file_entries))
         print(f"[MSI] Verified MSI File table count == {msi_file_count} (exact 1:1 match).", flush=True)
+
+        # Verify MSI Windows Service registration + post-install browser auto-open rows
+        service_table_info = verify_msi_service_tables(msi_path)
+        print(
+            f"[MSI] Verified Windows Service MSI tables: ServiceName={service_table_info['service_name']}, "
+            f"DisplayName='{service_table_info['display_name']}', AutoOpenBrowser=True.",
+            flush=True,
+        )
 
         # Mandatory ICE Validation gate (zero ICE errors allowed!)
         ice_errors = 0
@@ -1359,6 +1558,8 @@ def build_msi(
         manifest = {
             "product_name": "BuilderCost Studio",
             "version": version,
+            "install_scope": "perMachine",
+            "windows_service": service_table_info,
             "msi_filename": msi_name,
             "msi_size_bytes": msi_path.stat().st_size,
             "msi_sha256": sha_hex,

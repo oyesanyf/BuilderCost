@@ -5,12 +5,12 @@
     Version="$(var.ProductVersion)"
     Language="1033"
     UpgradeCode="A7D8E9C1-4B2F-4E9A-9C3E-5B8D2F1E6A4C"
-    Scope="perUser"
+    Scope="perMachine"
     InstallerVersion="500"
     Compressed="yes">
 
     <SummaryInformation
-      Description="AI &amp; Lean 4 Construction Cost Estimator — Signed Self-Contained Package"
+      Description="AI &amp; Lean 4 Construction Cost Estimator — Signed Windows Service Package"
       Manufacturer="BuilderCost Studio (oyesanyf)" />
 
     <MajorUpgrade
@@ -24,11 +24,13 @@
     <Property Id="ARPPRODUCTICON" Value="BuilderCostIcon.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/oyesanyf/BuilderCost" />
     <Property Id="ARPHELPLINK" Value="https://github.com/oyesanyf/BuilderCost/blob/main/README.md" />
-    <Property Id="ARPCOMMENTS" Value="AI &amp; Lean 4 formally verified building construction cost estimator with SQLite persistence, 13 free &amp; paid APIs, Developer Price Review, 6-sheet Excel report, room coding, and Continuous RL." />
+    <Property Id="ARPCOMMENTS" Value="AI &amp; Lean 4 formally verified building construction cost estimator with BuilderCostStudio Windows Service, SQLite persistence, 13 free &amp; paid APIs, Developer Price Review, 6-sheet Excel report, room coding, and Continuous RL." />
+    <Property Id="LAUNCH_BROWSER_ON_INSTALL" Value="1" Secure="yes" />
+
     <Property Id="REMEMBERED_INSTALLFOLDER" Secure="yes">
       <RegistrySearch
         Id="FindRememberedInstallFolder"
-        Root="HKCU"
+        Root="HKLM"
         Key="Software\BuilderCostStudio"
         Name="InstallFolder"
         Type="raw" />
@@ -41,10 +43,12 @@
       Condition="REMEMBERED_INSTALLFOLDER AND NOT INSTALLFOLDER" />
     <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" />
 
-    <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="ProgramsLocalFolder" Name="Programs">
-        <Directory Id="INSTALLFOLDER" Name="BuilderCost Studio" />
-      </Directory>
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="BuilderCost Studio" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="ProgramDataAppFolder" Name="BuilderCostStudio" />
     </StandardDirectory>
 
     <StandardDirectory Id="ProgramMenuFolder">
@@ -53,20 +57,73 @@
 
     <StandardDirectory Id="DesktopFolder" />
 
-    <Feature Id="MainApplication" Title="BuilderCost Studio (Complete Suite)" Level="1" ConfigurableDirectory="INSTALLFOLDER">
+    <Feature Id="MainApplication" Title="BuilderCost Studio (Windows Service &amp; Complete Suite)" Level="1" ConfigurableDirectory="INSTALLFOLDER">
+      <ComponentGroupRef Id="BuilderCostWindowsServiceGroup" />
       <ComponentGroupRef Id="StagedApplicationFiles" />
       <ComponentGroupRef Id="StagedDirectoryCleanup" />
       <ComponentGroupRef Id="ApplicationShortcuts" />
     </Feature>
+
+    <CustomAction
+      Id="LaunchBrowserAfterInstall"
+      FileRef="Fil_BuilderCostServiceExe"
+      ExeCommand="--open-browser --wait-seconds 180"
+      Execute="immediate"
+      Impersonate="yes"
+      Return="asyncNoWait" />
+
+    <InstallExecuteSequence>
+      <Custom
+        Action="LaunchBrowserAfterInstall"
+        After="InstallFinalize"
+        Condition="NOT Installed AND LAUNCH_BROWSER_ON_INSTALL = &quot;1&quot; AND UILevel &gt;= 3" />
+    </InstallExecuteSequence>
   </Package>
 
   <Fragment>
+    <ComponentGroup Id="BuilderCostWindowsServiceGroup">
+      <Component Id="BuilderCostServiceComponent" Directory="INSTALLFOLDER" Guid="F2E4D6C8-1A3B-4C5D-8E7F-9A0B1C2D3E4F">
+        <File
+          Id="Fil_BuilderCostServiceExe"
+          Source="!(bindpath.StageDir)\BuilderCostService.exe"
+          KeyPath="yes" />
+        <ServiceInstall
+          Id="InstallBuilderCostStudioService"
+          Name="BuilderCostStudio"
+          DisplayName="BuilderCost Studio"
+          Description="BuilderCost Studio — AI &amp; Lean 4 Construction Cost Estimator Web Service (automatically runs the local Web UI and FastAPI estimation backend)."
+          Type="ownProcess"
+          Start="auto"
+          ErrorControl="normal"
+          Vital="yes"
+          Interactive="no" />
+        <ServiceControl
+          Id="ControlBuilderCostStudioService"
+          Name="BuilderCostStudio"
+          Start="install"
+          Stop="both"
+          Remove="uninstall"
+          Wait="yes" />
+      </Component>
+
+      <Component Id="ProgramDataFolderComponent" Directory="ProgramDataAppFolder" Guid="D1C2B3A4-5E6F-4789-9A0B-1C2D3E4F5A6B">
+        <CreateFolder />
+        <RegistryValue
+          Root="HKLM"
+          Key="Software\BuilderCostStudio"
+          Name="ProgramDataDir"
+          Type="string"
+          Value="[ProgramDataAppFolder]"
+          KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
     <ComponentGroup Id="ApplicationShortcuts">
       <Component Id="StartMenuShortcutsComponent" Directory="ApplicationProgramsFolder" Guid="B8C1F4A2-7D3E-4C1B-8E9F-2A6D5C1B4E7A">
         <Shortcut
           Id="StartMenuLaunchShortcut"
           Name="BuilderCost Studio"
-          Description="Launch BuilderCost Studio (AI &amp; Lean 4 Construction Cost Estimator)"
+          Description="Open BuilderCost Studio in Browser (connects to BuilderCostStudio Windows Service)"
           Target="[INSTALLFOLDER]Launch-BuilderCost.cmd"
           WorkingDirectory="INSTALLFOLDER"
           Icon="BuilderCostIcon.ico" />
@@ -90,7 +147,7 @@
         <Shortcut
           Id="DesktopLaunchShortcut"
           Name="BuilderCost Studio"
-          Description="Launch BuilderCost Studio (AI &amp; Lean 4 Construction Cost Estimator)"
+          Description="Open BuilderCost Studio in Browser (connects to BuilderCostStudio Windows Service)"
           Target="[INSTALLFOLDER]Launch-BuilderCost.cmd"
           WorkingDirectory="INSTALLFOLDER"
           Icon="BuilderCostIcon.ico" />
@@ -99,12 +156,18 @@
 
       <Component Id="InstallLocationRegistryComponent" Directory="INSTALLFOLDER" Guid="E1F2A3B4-5C6D-4E7F-8A9B-0C1D2E3F4A5B">
         <RegistryValue
-          Root="HKCU"
+          Root="HKLM"
           Key="Software\BuilderCostStudio"
           Name="InstallFolder"
           Type="string"
           Value="[INSTALLFOLDER]"
           KeyPath="yes" />
+        <RegistryValue
+          Root="HKLM"
+          Key="Software\BuilderCostStudio"
+          Name="ServiceName"
+          Type="string"
+          Value="BuilderCostStudio" />
       </Component>
     </ComponentGroup>
   </Fragment>
