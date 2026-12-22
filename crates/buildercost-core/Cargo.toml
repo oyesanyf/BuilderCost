@@ -26,7 +26,7 @@ regex = "1"
 chrono = { version = "0.4", features = ["serde", "clock"] }
 uuid = { version = "1", features = ["v4"] }
 url = "2"
-rand = "0.9"
+rand = "0.10"
 rayon = "1"
 sysinfo = "0.35"
 tracing = "0.1"

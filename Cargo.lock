@@ -426,7 +426,7 @@ dependencies = [
  "imageproc",
  "lopdf",
  "pdf-extract",
- "rand 0.9.5",
+ "rand 0.10.5",
  "rayon",
  "regex",
  "reqwest",
