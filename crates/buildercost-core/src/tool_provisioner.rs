@@ -9,9 +9,13 @@ use std::time::Duration;
 
 use regex::Regex;
 use reqwest::Client;
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, RefreshKind, Signal, System};
 
 use crate::config::{Settings, detect_workspace_dir as default_workspace_dir, get_settings};
-use crate::ollama_provisioner::{check_ollama_reachable, inspect_ollama, provision_ollama};
+use crate::ollama_provisioner::{
+    check_ollama_reachable, clear_ollama_runner_health_cache, inspect_ollama,
+    is_deterministic_runner_failure, provision_ollama,
+};
 use crate::process::tokio_command as spawn_hidden_tokio_cmd;
 use crate::schemas::{
     Lean4ToolStatus, NodeFrontendToolStatus, OllamaModelsToolStatus, OllamaServiceToolStatus,
@@ -81,11 +85,22 @@ pub async fn run_cmd(
 }
 
 pub fn spawn_detached(program: &str, args: &[&str]) -> anyhow::Result<()> {
+    spawn_detached_with_env(program, args, &[])
+}
+
+pub fn spawn_detached_with_env(
+    program: &str,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+) -> anyhow::Result<()> {
     let mut cmd = crate::process::command(program);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -94,6 +109,198 @@ pub fn spawn_detached(program: &str, args: &[&str]) -> anyhow::Result<()> {
     }
     let _child = cmd.spawn()?;
     Ok(())
+}
+
+/// True only when `base_url` targets local loopback (`127.0.0.1`, `localhost`, or `[::1]`).
+pub fn is_local_ollama_base_url(base_url: &str) -> bool {
+    let trimmed = base_url.trim();
+    let rest = if let Some(r) = trimmed.strip_prefix("http://") {
+        r
+    } else if let Some(r) = trimmed.strip_prefix("https://") {
+        r
+    } else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if let Some(stripped) = authority.strip_prefix('[') {
+        match stripped.find(']') {
+            Some(end) => &stripped[..end],
+            None => return false,
+        }
+    } else if let Some((h, _)) = authority.rsplit_once(':') {
+        h
+    } else {
+        authority
+    };
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    )
+}
+
+/// Infer the owning user's `.ollama/models` directory from `ollama_exe` so a Windows Service
+/// (`LocalSystem`) restarting `ollama serve` preserves access to per-user downloaded models.
+pub fn infer_ollama_models_dir(ollama_exe: &Path) -> Option<PathBuf> {
+    if let Ok(env_models) = std::env::var("OLLAMA_MODELS") {
+        let trimmed = env_models.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    for ancestor in ollama_exe.ancestors() {
+        let is_app_data = ancestor
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("AppData"));
+        if is_app_data {
+            if let Some(user_home) = ancestor.parent() {
+                let models_dir = user_home.join(".ollama").join("models");
+                if models_dir.is_dir() {
+                    return Some(models_dir);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Check whether a target executable path is unlocked for writing (or absent).
+pub fn is_file_unlocked_for_write(path: &Path) -> bool {
+    if !path.exists() {
+        return true;
+    }
+    std::fs::OpenOptions::new().write(true).open(path).is_ok()
+}
+
+/// Build the official silent Inno Setup arguments for `OllamaSetup.exe`.
+pub fn build_ollama_setup_silent_args(install_dir: Option<&Path>) -> Vec<String> {
+    let mut args = vec![
+        "/CLOSEAPPLICATIONS".to_string(),
+        "/FORCECLOSEAPPLICATIONS".to_string(),
+        "/SP".to_string(),
+        "/NOCANCEL".to_string(),
+        "/VERYSILENT".to_string(),
+        "/SUPPRESSMSGBOXES".to_string(),
+        "/NORESTART".to_string(),
+    ];
+    if let Some(dir) = install_dir {
+        args.push(format!("/DIR={}", dir.display()));
+    }
+    args
+}
+
+fn is_ollama_process_name(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    matches!(
+        low.as_str(),
+        "ollama"
+            | "ollama.exe"
+            | "ollama app.exe"
+            | "ollama_llama_server"
+            | "ollama_llama_server.exe"
+            | "llama-server"
+            | "llama-server.exe"
+    )
+}
+
+fn count_running_ollama_processes() -> usize {
+    let mut sys = System::new_with_specifics(
+        RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing()),
+    );
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    sys.processes()
+        .values()
+        .filter(|p| is_ollama_process_name(&p.name().to_string_lossy()))
+        .count()
+}
+
+fn signal_ollama_processes(graceful: bool) -> usize {
+    let mut sys = System::new_with_specifics(
+        RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing()),
+    );
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    let mut matched = 0usize;
+    for proc in sys.processes().values() {
+        if is_ollama_process_name(&proc.name().to_string_lossy()) {
+            matched += 1;
+            if graceful {
+                let _ = proc.kill_with(Signal::Term);
+            } else {
+                let _ = proc.kill();
+            }
+        }
+    }
+    matched
+}
+
+/// Gracefully stop running Ollama processes first, then force-unlock any remaining file locks
+/// (`ollama app.exe`, `ollama.exe`, `llama-server.exe`, `ollama_llama_server.exe`) using native
+/// Rust `sysinfo` process handles so `OllamaSetup.exe` never hits RestartManager file locks.
+pub async fn gracefully_stop_and_unlock_ollama(existing_exe: Option<&Path>) -> bool {
+    if cfg!(windows) {
+        // Phase 1: Graceful stop via SCM (if registered as a service) + SIGTERM/WM_CLOSE signal.
+        let _ = run_cmd("sc", &["stop", "Ollama"], None, None, 10.0).await;
+    }
+    let _ = signal_ollama_processes(true);
+    for _ in 0..6 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let unlocked = existing_exe.is_none_or(is_file_unlocked_for_write);
+        if unlocked && count_running_ollama_processes() == 0 {
+            return true;
+        }
+    }
+
+    // Phase 2: Force-unlock any lingering locked processes holding executable/DLL handles.
+    let _ = signal_ollama_processes(false);
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let unlocked = existing_exe.is_none_or(is_file_unlocked_for_write);
+        if unlocked && count_running_ollama_processes() == 0 {
+            return true;
+        }
+    }
+    existing_exe.is_none_or(is_file_unlocked_for_write)
+}
+
+/// Find a valid cached `OllamaSetup.exe` (>1 MB) alongside an existing Windows Ollama install.
+pub fn find_cached_ollama_setup_exe(ollama_exe: Option<&Path>) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(exe) = ollama_exe {
+        for ancestor in exe.ancestors() {
+            let is_local = ancestor
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("Local"));
+            if is_local {
+                candidates.push(ancestor.join("Ollama").join("OllamaSetup.exe"));
+                break;
+            }
+        }
+    }
+    if cfg!(windows) {
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            if !local_app.trim().is_empty() {
+                candidates.push(Path::new(&local_app).join("Ollama").join("OllamaSetup.exe"));
+            }
+        }
+        let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
+        let users_root = PathBuf::from(format!(r"{sys_drive}\Users"));
+        if let Ok(entries) = std::fs::read_dir(&users_root) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    candidates.push(p.join("AppData").join("Local").join("Ollama").join("OllamaSetup.exe"));
+                }
+            }
+        }
+    }
+    candidates.into_iter().find(|p| {
+        p.is_file()
+            && std::fs::metadata(p)
+                .map(|m| m.len() >= 1_000_000)
+                .unwrap_or(false)
+    })
 }
 
 pub fn default_which(name: &str, path_env: Option<&str>) -> Option<PathBuf> {
@@ -468,18 +675,42 @@ pub async fn ensure_ollama_service_running(
                 }
             }
             if !installed_ok {
-                let tmp_dir = std::env::temp_dir().join(format!("buildercost_ollama_{}", uuid::Uuid::new_v4()));
-                let setup_exe = tmp_dir.join("OllamaSetup.exe");
-                match download_file(OLLAMA_SETUP_URL, &setup_exe).await {
-                    Ok(()) => {
-                        let res = run_cmd(
-                            &setup_exe.to_string_lossy(),
-                            &["/VERYSILENT", "/NORESTART"],
-                            None,
-                            None,
-                            420.0,
-                        )
-                        .await;
+                let mut temp_dir_to_clean: Option<PathBuf> = None;
+                let setup_exe_res: anyhow::Result<PathBuf> =
+                    if let Some(cached) = find_cached_ollama_setup_exe(None) {
+                        Ok(cached)
+                    } else {
+                        let tmp_dir = std::env::temp_dir()
+                            .join(format!("buildercost_ollama_{}", uuid::Uuid::new_v4()));
+                        let dest = tmp_dir.join("OllamaSetup.exe");
+                        match download_file(OLLAMA_SETUP_URL, &dest).await {
+                            Ok(()) => {
+                                temp_dir_to_clean = Some(tmp_dir);
+                                Ok(dest)
+                            }
+                            Err(e) => {
+                                let _ = std::fs::remove_dir_all(&tmp_dir);
+                                Err(e)
+                            }
+                        }
+                    };
+                match setup_exe_res {
+                    Ok(setup_exe) => {
+                        let running_as_system = std::env::var("USERPROFILE")
+                            .map(|p| p.to_ascii_lowercase().contains("systemprofile"))
+                            .unwrap_or(false);
+                        let target_dir = if running_as_system {
+                            let pf = std::env::var("ProgramFiles")
+                                .unwrap_or_else(|_| r"C:\Program Files".to_string());
+                            Some(PathBuf::from(pf).join("Ollama"))
+                        } else {
+                            None
+                        };
+                        let args = build_ollama_setup_silent_args(target_dir.as_deref());
+                        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                        let res =
+                            run_cmd(&setup_exe.to_string_lossy(), &arg_refs, None, None, 420.0)
+                                .await;
                         if res.returncode == 0 {
                             actions.push("Installed Ollama via OllamaSetup.exe".to_string());
                         } else {
@@ -491,7 +722,9 @@ pub async fn ensure_ollama_service_running(
                         errors.push(format!("Failed to download/install Ollama: {e}"));
                     }
                 }
-                let _ = std::fs::remove_dir_all(&tmp_dir);
+                if let Some(ref tmp) = temp_dir_to_clean {
+                    let _ = std::fs::remove_dir_all(tmp);
+                }
             }
         } else {
             let tmp_dir = std::env::temp_dir().join(format!("buildercost_ollama_{}", uuid::Uuid::new_v4()));
@@ -545,7 +778,12 @@ pub async fn ensure_ollama_service_running(
     };
 
     if auto_start {
-        match spawn_detached(&exe.to_string_lossy(), &["serve"]) {
+        let models_env_val = infer_ollama_models_dir(&exe).map(|p| p.to_string_lossy().into_owned());
+        let extra_env: Vec<(&str, &str)> = models_env_val
+            .as_deref()
+            .map(|v| vec![("OLLAMA_MODELS", v)])
+            .unwrap_or_default();
+        match spawn_detached_with_env(&exe.to_string_lossy(), &["serve"], &extra_env) {
             Ok(()) => {
                 actions.push("Started local Ollama server (ollama serve)".to_string());
             }
@@ -564,6 +802,144 @@ pub async fn ensure_ollama_service_running(
             "Ollama service did not become reachable at {} after startup.",
             cfg.ollama_base_url
         ));
+    }
+
+    (false, actions, errors)
+}
+
+/// Self-heal a deterministically damaged local Ollama runner (for example, `llama-server binary
+/// not found` after an interrupted Inno Setup auto-update while `ollama.exe` was locked).
+/// Invoked ONLY when the user explicitly requests `Auto-Provision All Tools` (`auto_install=true`).
+pub async fn repair_ollama_runner(
+    settings: Option<&Settings>,
+    ollama_client: Option<&Client>,
+    poll_attempts: usize,
+    poll_interval_seconds: f64,
+) -> (bool, Vec<String>, Vec<String>) {
+    let cfg = match settings {
+        Some(s) => s,
+        None => get_settings(),
+    };
+    let mut actions = Vec::new();
+    let mut errors = Vec::new();
+
+    if !is_local_ollama_base_url(&cfg.ollama_base_url) {
+        return (false, actions, errors);
+    }
+
+    if cfg!(windows) {
+        let existing_exe = default_which("ollama", None);
+        let install_dir = existing_exe
+            .as_ref()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        let models_dir = existing_exe.as_deref().and_then(infer_ollama_models_dir);
+
+        // 1. Gracefully stop and unlock all Ollama processes/handles before running Inno Setup.
+        let unlocked = gracefully_stop_and_unlock_ollama(existing_exe.as_deref()).await;
+        if unlocked {
+            actions.push("Gracefully stopped and unlocked Ollama processes".to_string());
+        }
+
+        // 2. Reuse cached OllamaSetup.exe if available, otherwise download official installer.
+        let mut temp_dir_to_clean: Option<PathBuf> = None;
+        let setup_exe = if let Some(cached) = find_cached_ollama_setup_exe(existing_exe.as_deref())
+        {
+            cached
+        } else {
+            let tmp_dir = std::env::temp_dir()
+                .join(format!("buildercost_ollama_repair_{}", uuid::Uuid::new_v4()));
+            let dest = tmp_dir.join("OllamaSetup.exe");
+            match download_file(OLLAMA_SETUP_URL, &dest).await {
+                Ok(()) => {
+                    temp_dir_to_clean = Some(tmp_dir);
+                    dest
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
+                    errors.push(format!("Failed downloading OllamaSetup.exe to repair runner: {e}"));
+                    return (false, actions, errors);
+                }
+            }
+        };
+
+        // 3. Reinstall into the exact existing install directory so lib\ollama\llama-server.exe
+        // is restored even when running under the BuilderCostStudio LocalSystem Windows Service.
+        let args = build_ollama_setup_silent_args(install_dir.as_deref());
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let res = run_cmd(&setup_exe.to_string_lossy(), &arg_refs, None, None, 420.0).await;
+        if let Some(ref tmp) = temp_dir_to_clean {
+            let _ = std::fs::remove_dir_all(tmp);
+        }
+        if res.returncode != 0 {
+            let detail = if !res.stderr.is_empty() {
+                res.stderr
+            } else {
+                res.stdout
+            };
+            errors.push(format!(
+                "Ollama runner repair via OllamaSetup.exe failed (exit {}): {detail}",
+                res.returncode
+            ));
+            return (false, actions, errors);
+        }
+
+        clear_ollama_runner_health_cache(Some(&cfg.ollama_base_url));
+
+        // 4. Restart ollama serve detached (preserving OLLAMA_MODELS) if not already listening.
+        let mut reachable = false;
+        for _ in 0..4 {
+            if check_ollama_reachable(Some(cfg), ollama_client).await {
+                reachable = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        if !reachable {
+            let repaired_exe = install_dir
+                .as_ref()
+                .map(|d| d.join("ollama.exe"))
+                .filter(|p| p.is_file())
+                .or_else(|| default_which("ollama", None));
+            if let Some(exe) = repaired_exe {
+                let models_env_val = models_dir
+                    .or_else(|| infer_ollama_models_dir(&exe))
+                    .map(|p| p.to_string_lossy().into_owned());
+                let extra_env: Vec<(&str, &str)> = models_env_val
+                    .as_deref()
+                    .map(|v| vec![("OLLAMA_MODELS", v)])
+                    .unwrap_or_default();
+                if let Err(e) =
+                    spawn_detached_with_env(&exe.to_string_lossy(), &["serve"], &extra_env)
+                {
+                    errors.push(format!("Repaired Ollama installer, but failed restarting ollama serve: {e}"));
+                    return (false, actions, errors);
+                }
+                for _ in 0..poll_attempts.max(1) {
+                    if check_ollama_reachable(Some(cfg), ollama_client).await {
+                        reachable = true;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_secs_f64(poll_interval_seconds)).await;
+                }
+            }
+        }
+
+        if reachable {
+            let dir_note = install_dir
+                .as_ref()
+                .map(|d| format!(" in {}", d.display()))
+                .unwrap_or_default();
+            actions.push(format!(
+                "Repaired damaged Ollama inference runner via OllamaSetup.exe{dir_note} and restarted ollama serve"
+            ));
+            return (true, actions, errors);
+        }
+
+        errors.push(format!(
+            "OllamaSetup.exe completed, but Ollama did not become reachable at {} afterward.",
+            cfg.ollama_base_url
+        ));
+        return (false, actions, errors);
     }
 
     (false, actions, errors)
@@ -626,7 +1002,24 @@ pub async fn provision_all_tools(
         }
     }
 
-    let refreshed = inspect_all_tools(Some(cfg), ollama_client, Some(&ws), true, true).await;
+    let mut refreshed = inspect_all_tools(Some(cfg), ollama_client, Some(&ws), true, true).await;
+
+    // Self-heal deterministically broken local Ollama runner (e.g. missing llama-server.exe)
+    // when the user explicitly invokes Auto-Provision All Tools (auto_install=true).
+    if auto_install
+        && refreshed.ollama_service.reachable
+        && !refreshed.ollama_service.runner_healthy
+        && is_deterministic_runner_failure(&refreshed.ollama_service.runner_error)
+        && is_local_ollama_base_url(&cfg.ollama_base_url)
+    {
+        let (_repaired, repair_actions, repair_errors) =
+            repair_ollama_runner(Some(cfg), ollama_client, poll_attempts, poll_interval_seconds)
+                .await;
+        actions_taken.extend(repair_actions);
+        errors.extend(repair_errors);
+        refreshed = inspect_all_tools(Some(cfg), ollama_client, Some(&ws), true, true).await;
+    }
+
     if refreshed.ollama_service.reachable && !refreshed.ollama_service.runner_healthy {
         let err_msg = if refreshed.ollama_service.runner_error.is_empty() {
             "Ollama inference runner failed live health probe.".to_string()
@@ -669,5 +1062,61 @@ mod tests {
         let ws = default_workspace_dir();
         let node = native_node_frontend_descriptor(&ws);
         assert!(node.ready);
+    }
+
+    #[test]
+    fn local_ollama_url_and_models_dir_and_cached_setup_helpers() {
+        assert!(is_local_ollama_base_url("http://127.0.0.1:11434"));
+        assert!(is_local_ollama_base_url("http://localhost:11434/"));
+        assert!(is_local_ollama_base_url("http://[::1]:11434"));
+        assert!(!is_local_ollama_base_url("https://ollama.example.com:11434"));
+        assert!(!is_local_ollama_base_url("http://10.0.0.5:11434"));
+
+        let tmp = std::env::temp_dir().join(format!(
+            "bc_ollama_repair_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let user_root = tmp.join("Users").join("tester");
+        let ollama_exe = user_root
+            .join("AppData")
+            .join("Local")
+            .join("Programs")
+            .join("Ollama")
+            .join("ollama.exe");
+        let models_dir = user_root.join(".ollama").join("models");
+        let setup_exe = user_root
+            .join("AppData")
+            .join("Local")
+            .join("Ollama")
+            .join("OllamaSetup.exe");
+        std::fs::create_dir_all(ollama_exe.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&models_dir).unwrap();
+        std::fs::create_dir_all(setup_exe.parent().unwrap()).unwrap();
+        std::fs::write(&ollama_exe, b"stub").unwrap();
+        std::fs::write(&setup_exe, vec![0_u8; 1_050_000]).unwrap();
+
+        if std::env::var("OLLAMA_MODELS")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .is_none()
+        {
+            assert_eq!(infer_ollama_models_dir(&ollama_exe), Some(models_dir));
+        }
+        assert_eq!(find_cached_ollama_setup_exe(Some(&ollama_exe)), Some(setup_exe));
+        assert!(is_file_unlocked_for_write(&ollama_exe));
+        assert!(is_file_unlocked_for_write(&user_root.join("nonexistent.exe")));
+        assert!(is_ollama_process_name("ollama.exe"));
+        assert!(is_ollama_process_name("Ollama App.exe"));
+        assert!(is_ollama_process_name("llama-server.exe"));
+        assert!(!is_ollama_process_name("explorer.exe"));
+
+        let args = build_ollama_setup_silent_args(Some(ollama_exe.parent().unwrap()));
+        assert!(args.iter().any(|a| a == "/VERYSILENT"));
+        assert!(args.iter().any(|a| a == "/NORESTART"));
+        assert!(args.iter().any(|a| a == "/CLOSEAPPLICATIONS"));
+        assert!(args.iter().any(|a| a == "/FORCECLOSEAPPLICATIONS"));
+        assert!(args.iter().any(|a| a.starts_with("/DIR=")));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

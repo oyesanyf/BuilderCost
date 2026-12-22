@@ -683,7 +683,7 @@ fn product_wxs_registers_windows_service_shortcuts_and_fast_install_invariants()
         .expect("Missing UninstallLegacyPerUserMsi in InstallUISequence");
     assert_eq!(
         legacy_ui.get("After").map(String::as_str),
-        Some("FindRelatedProducts")
+        Some("AppSearch")
     );
     assert!(legacy_ui
         .get("Condition")
@@ -697,7 +697,7 @@ fn product_wxs_registers_windows_service_shortcuts_and_fast_install_invariants()
         .expect("Missing UninstallLegacyPerUserMsi in InstallExecuteSequence");
     assert_eq!(
         legacy_exec.get("After").map(String::as_str),
-        Some("FindRelatedProducts")
+        Some("AppSearch")
     );
     assert!(legacy_exec
         .get("Condition")
@@ -780,6 +780,24 @@ fn product_wxs_registers_windows_service_shortcuts_and_fast_install_invariants()
     assert!(inst_sp
         .get("Condition")
         .is_some_and(|c| c.contains("NOT INSTALLFOLDER")));
+
+    let rd_sp = set_props
+        .iter()
+        .find(|a| a.get("Id").map(String::as_str) == Some("ROOTDRIVE"))
+        .expect("Missing ROOTDRIVE SetProperty (prevents CostInitialize drive-enumeration stall)");
+    assert_eq!(
+        rd_sp.get("Value").map(String::as_str),
+        Some("[WindowsVolume]")
+    );
+    assert_eq!(
+        rd_sp.get("Before").map(String::as_str),
+        Some("CostInitialize")
+    );
+    assert_eq!(rd_sp.get("Sequence").map(String::as_str), Some("both"));
+    assert_eq!(
+        rd_sp.get("Condition").map(String::as_str),
+        Some("NOT ROOTDRIVE")
+    );
 
     let shortcuts_sec = extract_xml_section(&wxs, "ComponentGroup", Some("ApplicationShortcuts"));
     let reg_vals: BTreeMap<String, BTreeMap<String, String>> =

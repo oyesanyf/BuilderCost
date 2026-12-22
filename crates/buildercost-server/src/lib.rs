@@ -38,8 +38,8 @@ use buildercost_core::excel_report::build_certified_excel_workbook;
 use buildercost_core::geocoder::{geocode_location, list_supported_currencies};
 use buildercost_core::lean_bridge::{is_lean_validator_ready, validate_with_lean};
 use buildercost_core::ollama_provisioner::{
-    check_ollama_reachable, detect_host_hardware_async, get_cached_ollama_runner_health,
-    inspect_ollama, provision_ollama,
+    check_ollama_reachable, detect_host_hardware_async, inspect_ollama,
+    probe_ollama_reachability_and_runner, provision_ollama,
 };
 use buildercost_core::parallel::{get_worker_counts, run_in_io_pool};
 use buildercost_core::persistence::{get_store, is_valid_estimate_id};
@@ -334,15 +334,8 @@ async fn healthz_handler(State(state): State<Arc<AppState>>) -> impl IntoRespons
 
 async fn api_health_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let cfg = &state.settings;
-    let ollama_ok = check_ollama_reachable(Some(cfg), None).await;
-    let mut ollama_runner_healthy = ollama_ok;
-    let mut ollama_error = String::new();
-    if ollama_ok {
-        if let Some((healthy, err)) = get_cached_ollama_runner_health(&cfg.ollama_base_url) {
-            ollama_runner_healthy = healthy;
-            ollama_error = err;
-        }
-    }
+    let (ollama_ok, ollama_runner_healthy, ollama_error) =
+        probe_ollama_reachability_and_runner(Some(cfg), None).await;
     let default_provider = if cfg.paid_ai_provider.trim().is_empty() {
         "ollama".to_string()
     } else {
@@ -3030,6 +3023,91 @@ mod tests {
             let bad_j = read_body_json(r_bad).await;
             assert_eq!(bad_j["error"], "VALIDATION_ERROR");
         }
+
+        mock_task.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn api_health_detects_broken_ollama_runner_on_cold_cache() {
+        let broken_ollama = Router::new()
+            .route(
+                "/api/tags",
+                get(|| async {
+                    Json(json!({
+                        "models": [
+                            {"name": "moondream:latest", "size": 1_000_000_000_u64}
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/api/chat",
+                post(|| async {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({
+                            "error": "error starting llama-server: llama-server binary not found"
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/api/generate",
+                post(|| async {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({
+                            "error": "error starting llama-server: llama-server binary not found"
+                        })),
+                    )
+                }),
+            );
+
+        let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_port = mock_listener.local_addr().unwrap().port();
+        let mock_task = tokio::spawn(async move {
+            let _ = axum::serve(mock_listener, broken_ollama).await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!("bc_srv_health_{}", generate_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut settings = test_settings(&tmp);
+        settings.ollama_base_url = format!("http://127.0.0.1:{mock_port}");
+        buildercost_core::ollama_provisioner::clear_ollama_runner_health_cache(Some(
+            &settings.ollama_base_url,
+        ));
+        let frontend_dir = resolve_frontend_dir(&settings);
+        let state = Arc::new(AppState::new(
+            settings,
+            frontend_dir,
+            3000,
+            8000,
+            "http://127.0.0.1:8000".to_string(),
+        ));
+        let app = build_backend_router(state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let j = read_body_json(resp).await;
+        assert_eq!(j["ollama_reachable"], true);
+        assert_eq!(
+            j["ollama_runner_healthy"], false,
+            "GET /api/health must never return false-green ollama_runner_healthy=true on cold cache"
+        );
+        let err = j["ollama_error"].as_str().unwrap_or("");
+        assert!(
+            err.contains("llama-server binary not found") && err.contains("OllamaSetup.exe"),
+            "Expected actionable Ollama remediation in /api/health ollama_error, got: {err}"
+        );
 
         mock_task.abort();
         let _ = std::fs::remove_dir_all(&tmp);

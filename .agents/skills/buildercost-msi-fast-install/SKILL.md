@@ -28,8 +28,11 @@ Follow these invariants and steps whenever modifying or verifying the all-Rust W
    - `crates/buildercost-launcher/src/main.rs` MUST start with `#![cfg_attr(windows, windows_subsystem = "windows")]` (`IMAGE_SUBSYSTEM_WINDOWS_GUI == 2`).
    - Desktop and Start Menu shortcuts in `installer/Product.wxs` MUST invoke `[INSTALLFOLDER]BuilderCostService.exe --launch-shortcut` directly (never `.cmd`, `.bat`, or `.ps1` wrappers), and subprocesses MUST use `buildercost_core::process::command` (`CREATE_NO_WINDOW`).
 6. **Never Delay Wizard Launch with Unconditional Legacy Cleanup**:
-   - `UninstallLegacyPerUserMsi` MUST be gated by `<Property Id="LEGACY_PER_USER_INSTALLFOLDER">` (`HKCU\Software\BuilderCostStudio\InstallFolder` `RegistrySearch`) and run `BuilderCostService.exe --uninstall-legacy-per-user`.
-7. **Zero-Touch PATH & Secrets**:
+   - `UninstallLegacyPerUserMsi` MUST be gated by `<Property Id="LEGACY_PER_USER_INSTALLFOLDER">` (`HKCU\Software\BuilderCostStudio\InstallFolder` `RegistrySearch`), scheduled `After="AppSearch"` in both `InstallUISequence` and `InstallExecuteSequence` (so `AppSearch` populates the property first), and run `BuilderCostService.exe --uninstall-legacy-per-user`.
+7. **Pre-Set `ROOTDRIVE=[WindowsVolume]` Before `CostInitialize` (Zero Drive-Scan Stalls)**:
+   - `installer/Product.wxs` MUST declare `<SetProperty Id="ROOTDRIVE" Value="[WindowsVolume]" Before="CostInitialize" Sequence="both" Condition="NOT ROOTDRIVE" />`.
+   - Windows Installer runs `CostInitialize` single-threaded inside `msiexec.exe`; if `ROOTDRIVE` is unset, `msiexec` sequentially probes every mapped/cloud drive letter and can stall for 2-3+ minutes on disconnected drives (e.g., MSI `Note: 1: 1336 2: 2 3: G:\`) during `"Computing space requirements"`. Pre-setting `ROOTDRIVE` eliminates this stall on fresh installs, silent installs, upgrades, and uninstalls, and `verify_msi_service_tables` MUST fail closed if `SetROOTDRIVE` is missing or not ordered before `CostInitialize`.
+8. **Zero-Touch PATH & Secrets**:
    - Never add `<Environment Id="PATH" ...>` to WiX XML.
    - Verify all 24+ secret defaults are strictly blank before staging (`verify_blank_secret_defaults`).
 

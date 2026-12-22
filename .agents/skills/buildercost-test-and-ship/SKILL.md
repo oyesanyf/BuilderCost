@@ -37,7 +37,7 @@ description: >-
    ```powershell
    cargo run -q -p buildercost-cli -- ship --title "<conventional commit title>" --body "<concise summary>"
    # Optional release & governance commands:
-   # cargo run -q -p buildercost-cli -- release-msi --version 1.2.4 --msi-dir dist/msi
+   # cargo run -q -p buildercost-cli -- release-msi --version 1.2.5 --msi-dir dist/msi
    # cargo run -q -p buildercost-cli -- setup-branch-protection --verify-only
    ```
 6. **Confirm ALL GitHub Actions Workflows Succeed**:

@@ -1167,7 +1167,35 @@ while ($null -ne ($r = $v4.Fetch())) {
 }
 $v4.Close()
 
-foreach ($obj in @($vp, $vlc, $vctrl, $v1, $v2, $v3, $v4, $si, $db, $wi)) {
+$rootDriveAction = @()
+$v5 = $db.OpenView("SELECT Action, Source, Target FROM CustomAction WHERE Action='SetROOTDRIVE'")
+$v5.Execute()
+while ($null -ne ($r = $v5.Fetch())) {
+    $rootDriveAction += [PSCustomObject]@{
+        action = (Get-MsiString $r 1)
+        source = (Get-MsiString $r 2)
+        target = (Get-MsiString $r 3)
+    }
+}
+$v5.Close()
+
+$uiSeqMap = @{}
+$v6 = $db.OpenView("SELECT Action, Sequence FROM InstallUISequence WHERE Action='SetROOTDRIVE' OR Action='CostInitialize' OR Action='AppSearch' OR Action='UninstallLegacyPerUserMsi'")
+$v6.Execute()
+while ($null -ne ($r = $v6.Fetch())) {
+    $uiSeqMap[(Get-MsiString $r 1)] = [int](Get-MsiString $r 2)
+}
+$v6.Close()
+
+$execSeqMap = @{}
+$v7 = $db.OpenView("SELECT Action, Sequence FROM InstallExecuteSequence WHERE Action='SetROOTDRIVE' OR Action='CostInitialize' OR Action='AppSearch' OR Action='UninstallLegacyPerUserMsi'")
+$v7.Execute()
+while ($null -ne ($r = $v7.Fetch())) {
+    $execSeqMap[(Get-MsiString $r 1)] = [int](Get-MsiString $r 2)
+}
+$v7.Close()
+
+foreach ($obj in @($vp, $vlc, $vctrl, $v1, $v2, $v3, $v4, $v5, $v6, $v7, $si, $db, $wi)) {
     [System.Runtime.InteropServices.Marshal]::ReleaseComObject($obj) | Out-Null
 }
 
@@ -1180,6 +1208,9 @@ foreach ($obj in @($vp, $vlc, $vctrl, $v1, $v2, $v3, $v4, $si, $db, $wi)) {
     service_control = $svcControl
     browser_exec_action = $browserExec
     browser_ui_action = $browserUi
+    rootdrive_action = $rootDriveAction
+    ui_sequences = $uiSeqMap
+    exec_sequences = $execSeqMap
 } | ConvertTo-Json -Depth 4 -Compress
 "#;
     let msi_str = msi_path.to_string_lossy().into_owned();
@@ -1295,6 +1326,38 @@ foreach ($obj in @($vp, $vlc, $vctrl, $v1, $v2, $v3, $v4, $si, $db, $wi)) {
         );
     }
 
+    let rootdrive_rows = value_as_vec_objects(&data["rootdrive_action"]);
+    let rd_ok = rootdrive_rows.first().is_some_and(|r| {
+        r["source"].as_str() == Some("ROOTDRIVE")
+            && r["target"].as_str() == Some("[WindowsVolume]")
+    });
+    if !rd_ok {
+        bail!(
+            "MSI CustomAction table missing SetROOTDRIVE -> [WindowsVolume] fast-costing action: {:?}",
+            rootdrive_rows
+        );
+    }
+
+    for (seq_label, seq_map) in [
+        ("InstallUISequence", &data["ui_sequences"]),
+        ("InstallExecuteSequence", &data["exec_sequences"]),
+    ] {
+        let rd_seq = seq_map["SetROOTDRIVE"].as_i64().unwrap_or(i64::MAX);
+        let cost_seq = seq_map["CostInitialize"].as_i64().unwrap_or(0);
+        if rd_seq >= cost_seq || cost_seq <= 0 {
+            bail!(
+                "MSI {seq_label} must schedule SetROOTDRIVE ({rd_seq}) strictly before CostInitialize ({cost_seq}) to prevent multi-minute drive-enumeration stalls!"
+            );
+        }
+        let app_seq = seq_map["AppSearch"].as_i64().unwrap_or(0);
+        let legacy_seq = seq_map["UninstallLegacyPerUserMsi"].as_i64().unwrap_or(0);
+        if legacy_seq <= app_seq || app_seq <= 0 {
+            bail!(
+                "MSI {seq_label} must schedule UninstallLegacyPerUserMsi ({legacy_seq}) strictly after AppSearch ({app_seq}) so LEGACY_PER_USER_INSTALLFOLDER is populated!"
+            );
+        }
+    }
+
     Ok(json!({
         "service_name": WINDOWS_SERVICE_NAME,
         "display_name": WINDOWS_SERVICE_DISPLAY_NAME,
@@ -1304,6 +1367,7 @@ foreach ($obj in @($vp, $vlc, $vctrl, $v1, $v2, $v3, $v4, $si, $db, $wi)) {
         "service_control_event": matching_control[0]["event"].as_str().unwrap_or("0").parse::<i64>().unwrap_or(0),
         "uac_auto_elevation": true,
         "fast_install_flags": fast_install_flags,
+        "rootdrive_pre_cost_fast_path": true,
         "summary_word_count": word_count,
         "uac_shield_controls": shield_controls,
         "auto_open_browser_on_install": true,

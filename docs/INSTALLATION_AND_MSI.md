@@ -4,7 +4,7 @@ This guide explains how to install and run BuilderCost Studio via the **self-con
 
 ---
 
-## 1. Self-Contained Signed Windows Service MSI Installer (`BuilderCostStudio-1.2.4-x64.msi`)
+## 1. Self-Contained Signed Windows Service MSI Installer (`BuilderCostStudio-1.2.5-x64.msi`)
 
 ### What Is Packaged Inside the MSI?
 
@@ -38,18 +38,18 @@ There is **zero Python `.venv`**, **zero `pip install`**, **zero Node.js `server
 ### Installing, Checking & Uninstalling
 
 ```powershell
-# Interactive install: double-click BuilderCostStudio-1.2.4-x64.msi (UAC Shield prompt -> instant startup)
+# Interactive install: double-click BuilderCostStudio-1.2.5-x64.msi (UAC Shield prompt -> instant startup)
 # Silent IT deployment:
-msiexec /i dist\msi\BuilderCostStudio-1.2.4-x64.msi /qn
+msiexec /i dist\msi\BuilderCostStudio-1.2.5-x64.msi /qn
 
 # Check installation, service status, Lean validator binary, and runtime URL via JSON (zero popup):
 "C:\Program Files\BuilderCost Studio\BuilderCostService.exe" --check-only
 
 # Verify Authenticode digital signature & RFC 3161 timestamp:
-Get-AuthenticodeSignature dist\msi\BuilderCostStudio-1.2.4-x64.msi | Format-List
+Get-AuthenticodeSignature dist\msi\BuilderCostStudio-1.2.5-x64.msi | Format-List
 
 # Uninstall cleanly:
-msiexec /x dist\msi\BuilderCostStudio-1.2.4-x64.msi
+msiexec /x dist\msi\BuilderCostStudio-1.2.5-x64.msi
 ```
 
 ---
@@ -81,7 +81,7 @@ If another application (or another BuilderCost Studio session) is already occupy
 ### One-Command All-Rust MSI Build (With Explicit File Counting, ICE Validation & Signing)
 
 ```powershell
-cargo run -q -p buildercost-cli -- msi-build --version 1.2.4 --output-dir dist/msi
+cargo run -q -p buildercost-cli -- msi-build --version 1.2.5 --output-dir dist/msi
 ```
 
 What `buildercost-cli msi-build` guarantees:

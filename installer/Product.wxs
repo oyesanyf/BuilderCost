@@ -57,6 +57,15 @@
       After="AppSearch"
       Sequence="both"
       Condition="REMEMBERED_INSTALLFOLDER AND NOT INSTALLFOLDER" />
+    <!-- Pre-set ROOTDRIVE to [WindowsVolume] before CostInitialize so Windows Installer never stalls
+         for minutes sequentially probing disconnected network/cloud drives (e.g. G:\ -> Error 1336)
+         during PrepareDlg ("Computing space requirements"), upgrades, or uninstalls. -->
+    <SetProperty
+      Id="ROOTDRIVE"
+      Value="[WindowsVolume]"
+      Before="CostInitialize"
+      Sequence="both"
+      Condition="NOT ROOTDRIVE" />
     <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALLFOLDER]" After="CostFinalize" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
@@ -101,7 +110,7 @@
     <InstallUISequence>
       <Custom
         Action="UninstallLegacyPerUserMsi"
-        After="FindRelatedProducts"
+        After="AppSearch"
         Condition="NOT Installed AND LEGACY_PER_USER_INSTALLFOLDER" />
       <Custom
         Action="LaunchBrowserAfterInstall"
@@ -112,7 +121,7 @@
     <InstallExecuteSequence>
       <Custom
         Action="UninstallLegacyPerUserMsi"
-        After="FindRelatedProducts"
+        After="AppSearch"
         Condition="NOT Installed AND LEGACY_PER_USER_INSTALLFOLDER" />
       <Custom
         Action="LaunchBrowserAfterInstall"
