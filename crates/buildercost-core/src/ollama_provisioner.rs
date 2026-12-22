@@ -768,6 +768,84 @@ pub async fn check_ollama_reachable(
     }
 }
 
+/// Check Ollama reachability AND verify inference runner health even when the short TTL cache
+/// is cold or expired, so `GET /api/health` never reports false-green `ollama_runner_healthy=true`
+/// while `/api/chat` or `/api/generate` fails with HTTP 500 (e.g. missing `llama-server`).
+pub async fn probe_ollama_reachability_and_runner(
+    settings: Option<&Settings>,
+    client: Option<&Client>,
+) -> (bool, bool, String) {
+    let cfg = match settings {
+        Some(s) => s,
+        None => get_settings(),
+    };
+    let base_url = normalize_base(&cfg.ollama_base_url);
+    let owned_client;
+    let http = match client {
+        Some(c) => c,
+        None => {
+            owned_client = Client::builder()
+                .connect_timeout(Duration::from_millis(800))
+                .timeout(Duration::from_millis(1500))
+                .build()
+                .unwrap_or_else(|_| Client::new());
+            &owned_client
+        }
+    };
+
+    let resp = match http.get(format!("{base_url}/api/tags")).send().await {
+        Ok(r) if r.status().as_u16() == 200 => r,
+        _ => return (false, false, String::new()),
+    };
+
+    if let Some((healthy, err)) = get_cached_ollama_runner_health(&base_url) {
+        return (true, healthy, err);
+    }
+
+    let body = resp.json::<Value>().await.unwrap_or(Value::Null);
+    let model_names: Vec<String> = body
+        .get("models")
+        .and_then(|m| m.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    item.get("name")
+                        .or_else(|| item.get("model"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let vision_candidate = model_names.iter().find(|name| {
+        let low = name.to_ascii_lowercase();
+        !low.contains("embed") && VISION_NAME_HINTS.iter().any(|h| low.contains(h))
+    });
+    let text_candidate = model_names
+        .iter()
+        .find(|name| !name.to_ascii_lowercase().contains("embed"));
+
+    let (probe_model, is_vision) = if let Some(v) = vision_candidate {
+        (Some(v.as_str()), true)
+    } else if let Some(t) = text_candidate {
+        (Some(t.as_str()), false)
+    } else {
+        (None, false)
+    };
+
+    if let Some(model) = probe_model {
+        let (ok, err) =
+            verify_ollama_runner_health(&base_url, Some(model), is_vision, false, 6.0, client)
+                .await;
+        return (true, ok, err);
+    }
+
+    (true, true, String::new())
+}
+
 pub async fn inspect_ollama(
     settings: Option<&Settings>,
     hardware: Option<&HostHardwareInfo>,

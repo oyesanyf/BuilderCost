@@ -834,9 +834,10 @@
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   }
 
-  function setStatusPill(el, label, state) {
+  function setStatusPill(el, label, state, tooltip) {
     el.textContent = label;
     el.className = `status-pill status-${state}`;
+    el.title = tooltip || label;
   }
 
   function showFormError(message) {
@@ -973,10 +974,11 @@
       ollamaSelectedSearch.textContent = ollama.selected_search_model || ollama.selected_reasoning_model || 'None (auto-pull ready)';
     }
     if (ollama.reachable && ollama.runner_healthy === false) {
-      setStatusPill(pillOllama, 'Ollama: Runner Error', 'err');
+      const errDetail = ollama.runner_error || 'Ollama inference runner failed live health check.';
+      setStatusPill(pillOllama, 'Ollama: Runner Error', 'err', errDetail);
       if (ollamaProvisionStatus) {
         ollamaProvisionStatus.hidden = false;
-        ollamaProvisionStatus.textContent = ollama.runner_error || 'Ollama inference runner failed live health check.';
+        ollamaProvisionStatus.textContent = errDetail;
       }
     }
 
@@ -1018,8 +1020,8 @@
     if (!toolsData || typeof toolsData !== 'object') {
       setStatusPill(toolPillLean4, 'Lean 4 Validator: Unknown', 'pending');
       setStatusPill(toolPillOllama, 'Ollama Service & Models: Unknown', 'pending');
-      setStatusPill(toolPillPython, 'Python Backend: Unknown', 'pending');
-      setStatusPill(toolPillNode, 'Node.js Web UI: Unknown', 'pending');
+      setStatusPill(toolPillPython, 'Rust Backend: Unknown', 'pending');
+      setStatusPill(toolPillNode, 'Web UI Server: Unknown', 'pending');
       return;
     }
 
@@ -1037,11 +1039,12 @@
     const ollamaModels = toolsData.ollama_models || {};
     const runnerHealthy = ollamaSvc.runner_healthy !== false;
     if (ollamaSvc.ready && ollamaModels.ready && runnerHealthy) {
-      setStatusPill(toolPillOllama, 'Ollama Service & Models: Ready', 'ok');
-      setStatusPill(pillOllama, 'Ollama: Ready', 'ok');
+      setStatusPill(toolPillOllama, 'Ollama Service & Models: Ready', 'ok', 'Local Ollama service and required models passed live inference probe.');
+      setStatusPill(pillOllama, 'Ollama: Ready', 'ok', 'Local Ollama service and required models passed live inference probe.');
     } else if (ollamaSvc.reachable && !runnerHealthy) {
-      setStatusPill(toolPillOllama, 'Ollama Service: Runner Error', 'err');
-      setStatusPill(pillOllama, 'Ollama: Runner Error', 'err');
+      const errDetail = ollamaSvc.runner_error || 'Ollama inference runner failed live health check.';
+      setStatusPill(toolPillOllama, 'Ollama Service: Runner Error', 'err', errDetail);
+      setStatusPill(pillOllama, 'Ollama: Runner Error', 'err', errDetail);
       if (toolsProvisionFeedback && ollamaSvc.runner_error) {
         toolsProvisionFeedback.hidden = false;
         toolsProvisionFeedback.textContent = `Ollama Runner Error: ${ollamaSvc.runner_error}`;
@@ -1053,23 +1056,25 @@
       setStatusPill(toolPillOllama, `Ollama Service: Ready · Models Needed${missing}`, 'warn');
     } else {
       setStatusPill(toolPillOllama, 'Ollama Service & Models: Offline', 'warn');
-      setStatusPill(pillOllama, 'Ollama: Offline', 'warn');
+      setStatusPill(pillOllama, 'Ollama: Offline', 'warn', 'Local Ollama service is not reachable at http://127.0.0.1:11434.');
     }
 
     const pyEnv = toolsData.python_env || {};
     if (pyEnv.ready) {
-      const pyVer = pyEnv.python_version ? ` (${pyEnv.python_version})` : '';
-      setStatusPill(toolPillPython, `Python Backend: Ready${pyVer}`, 'ok');
+      const rawVer = String(pyEnv.python_version || '').trim();
+      const rustVer = rawVer.startsWith('native-rust-') ? ` (v${rawVer.slice('native-rust-'.length)})` : (rawVer ? ` (${rawVer})` : '');
+      setStatusPill(toolPillPython, `Rust Backend: Ready${rustVer}`, 'ok', `Native Rust estimation engine${rustVer}`);
     } else {
-      setStatusPill(toolPillPython, 'Python Backend: Missing Deps', 'err');
+      setStatusPill(toolPillPython, 'Rust Backend: Unavailable', 'err');
     }
 
     const nodeUi = toolsData.node_frontend || {};
     if (nodeUi.ready) {
-      const nodeVer = nodeUi.node_version ? ` (${nodeUi.node_version})` : '';
-      setStatusPill(toolPillNode, `Node.js Web UI: Ready${nodeVer}`, 'ok');
+      const rawUiVer = String(nodeUi.node_version || '').trim();
+      const uiTag = rawUiVer === 'native-rust-static' || !rawUiVer ? ' (Rust Embedded)' : ` (${rawUiVer})`;
+      setStatusPill(toolPillNode, `Web UI Server: Ready${uiTag}`, 'ok', 'Embedded native Rust HTTP & static Web UI server');
     } else {
-      setStatusPill(toolPillNode, 'Node.js Web UI: Missing Deps', 'warn');
+      setStatusPill(toolPillNode, 'Web UI Server: Unavailable', 'warn');
     }
   }
 
@@ -1079,8 +1084,8 @@
     setStatusPill(pillLean, 'Lean 4: Checking...', 'pending');
     setStatusPill(toolPillLean4, 'Lean 4 Validator: Checking...', 'pending');
     setStatusPill(toolPillOllama, 'Ollama Service & Models: Checking...', 'pending');
-    setStatusPill(toolPillPython, 'Python Backend: Checking...', 'pending');
-    setStatusPill(toolPillNode, 'Node.js Web UI: Checking...', 'pending');
+    setStatusPill(toolPillPython, 'Rust Backend: Checking...', 'pending');
+    setStatusPill(toolPillNode, 'Web UI Server: Checking...', 'pending');
 
     try {
       const [healthRes, providersRes, toolsRes] = await Promise.all([
@@ -1092,7 +1097,12 @@
       let healthData = null;
       if (healthRes.ok) {
         healthData = await healthRes.json();
-        setStatusPill(pillBackend, 'Backend: Ready', 'ok');
+        setStatusPill(pillBackend, 'Backend: Ready', 'ok', 'Native Rust BuilderCost API server is healthy.');
+        const ollamaTooltip = !healthData.ollama_reachable
+          ? 'Local Ollama service is not reachable at http://127.0.0.1:11434.'
+          : (healthData.ollama_runner_healthy === false
+            ? (healthData.ollama_error || 'Ollama inference runner failed live health check.')
+            : 'Local Ollama service and inference runner are healthy.');
         setStatusPill(
           pillOllama,
           !healthData.ollama_reachable
@@ -1100,12 +1110,14 @@
             : (healthData.ollama_runner_healthy === false ? 'Ollama: Runner Error' : 'Ollama: Ready'),
           !healthData.ollama_reachable
             ? 'warn'
-            : (healthData.ollama_runner_healthy === false ? 'err' : 'ok')
+            : (healthData.ollama_runner_healthy === false ? 'err' : 'ok'),
+          ollamaTooltip
         );
         setStatusPill(
           pillLean,
           healthData.lean_validator_ready ? 'Lean 4: Ready' : 'Lean 4: Missing',
-          healthData.lean_validator_ready ? 'ok' : 'err'
+          healthData.lean_validator_ready ? 'ok' : 'err',
+          healthData.lean_validator_ready ? 'Pre-compiled Lean 4 formal proof validator is ready.' : 'Lean 4 validator binary not found.'
         );
       } else {
         setStatusPill(pillBackend, `Backend: HTTP ${healthRes.status}`, 'err');
@@ -1134,9 +1146,15 @@
       } else if (healthData) {
         // Fallback summary when /api/tools/status is absent on minimal test mocks
         setStatusPill(toolPillLean4, healthData.lean_validator_ready ? 'Lean 4 Validator: Ready' : 'Lean 4 Validator: Missing', healthData.lean_validator_ready ? 'ok' : 'err');
-        setStatusPill(toolPillOllama, healthData.ollama_reachable ? 'Ollama Service & Models: Ready' : 'Ollama Service & Models: Offline', healthData.ollama_reachable ? 'ok' : 'warn');
-        setStatusPill(toolPillPython, 'Python Backend: Ready', 'ok');
-        setStatusPill(toolPillNode, 'Node.js Web UI: Ready', 'ok');
+        const fallbackOllamaLabel = !healthData.ollama_reachable
+          ? 'Ollama Service & Models: Offline'
+          : (healthData.ollama_runner_healthy === false ? 'Ollama Service: Runner Error' : 'Ollama Service & Models: Ready');
+        const fallbackOllamaState = !healthData.ollama_reachable
+          ? 'warn'
+          : (healthData.ollama_runner_healthy === false ? 'err' : 'ok');
+        setStatusPill(toolPillOllama, fallbackOllamaLabel, fallbackOllamaState, healthData.ollama_error || fallbackOllamaLabel);
+        setStatusPill(toolPillPython, 'Rust Backend: Ready', 'ok');
+        setStatusPill(toolPillNode, 'Web UI Server: Ready', 'ok');
       } else {
         renderToolsStatus(null);
       }
@@ -1152,7 +1170,7 @@
     clearFormError();
     provisionAllToolsBtn.disabled = true;
     toolsProvisionFeedback.hidden = false;
-    toolsProvisionFeedback.textContent = 'Auto-provisioning Lean 4, Node.js, Ollama service, and required AI models...';
+    toolsProvisionFeedback.textContent = 'Auto-provisioning Lean 4, Ollama service, and required AI models...';
 
     try {
       const res = await fetch('/api/tools/provision', {

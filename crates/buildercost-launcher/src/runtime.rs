@@ -439,6 +439,9 @@ pub fn start_ollama_if_installed(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if let Some(models_dir) = buildercost_core::tool_provisioner::infer_ollama_models_dir(&ollama_exe) {
+        cmd.env("OLLAMA_MODELS", models_dir);
+    }
 
     #[cfg(windows)]
     {
