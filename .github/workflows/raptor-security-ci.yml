@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   raptor-security-scan:
-    name: RAPTOR Security Scan (Semgrep, Bandit, Gitleaks, SCA)
+    name: RAPTOR Security Scan (Semgrep, Cargo Audit, Clippy, Gitleaks)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -41,63 +41,50 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - name: Set up Rust stable toolchain with Clippy
+        uses: dtolnay/rust-toolchain@stable
         with:
-          python-version: "3.12"
-
-      - name: Install RAPTOR SAST & SCA toolchain (Semgrep, Bandit, pip-audit)
-        run: |
-          python -m pip install --upgrade pip
-          pip install semgrep bandit pip-audit
+          components: clippy
 
       - name: Verify Zero Hardcoded Paid API Keys & Blank Defaults
+        run: cargo run -q -p buildercost-cli -- verify-blank-secrets
+
+      - name: Run Rust Clippy SAST Gate
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Rust Dependency SCA (cargo-audit)
         run: |
-          python - <<'PY'
-          import sys
-          sys.path.insert(0, "installer")
-          import build_msi
-          build_msi.verify_blank_secret_defaults()
-          print("OK: All 24+ paid provider & pricing API defaults are strictly blank in config.py and .env.example.")
-          PY
+          cargo install cargo-audit --locked
+          cargo audit
 
       - name: Run Semgrep SAST (RAPTOR Ruleset -> SARIF)
+        id: semgrep
         run: |
-          semgrep scan \
+          docker run --rm \
+            -v "${{ github.workspace }}:/src" \
+            -w /src \
+            semgrep/semgrep:latest \
+            semgrep scan \
             --config p/default \
-            --config p/python \
+            --config p/rust \
             --config p/javascript \
             --config p/owasp-top-ten \
             --config p/secrets \
-            --exclude "tests/**" \
+            --exclude "target/**" \
             --sarif \
             --output raptor-semgrep.sarif \
-            backend/app frontend/server.js frontend/public/app.js start.py
-        continue-on-error: true
+            crates frontend/public/app.js
+          test -s raptor-semgrep.sarif
+          jq -e '.runs | length >= 1' raptor-semgrep.sarif >/dev/null
 
       - name: Upload RAPTOR Semgrep SARIF to GitHub Security Tab
-        if: always() && hashFiles('raptor-semgrep.sarif') != ''
+        if: success() && hashFiles('raptor-semgrep.sarif') != ''
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: raptor-semgrep.sarif
           category: raptor-semgrep
 
-      - name: Run Bandit Python SAST (High Severity Gate)
-        run: |
-          bandit -r backend/app start.py -ll -f json -o bandit-report.json || true
-          bandit -r backend/app start.py --severity-level high
-
-      - name: Run Python Dependency SCA (pip-audit)
-        run: |
-          pip-audit -r backend/requirements.txt --desc on || true
-
-      - name: Run Node.js Frontend SCA (npm audit)
-        working-directory: frontend
-        run: |
-          npm ci --ignore-scripts
-          npm audit --omit=dev --audit-level=high
-
-      - name: Optional Full RAPTOR Container Scan (gadievron/raptor)
+      - name: Optional Full RAPTOR Container Scan (danielcuthbert/raptor)
         if: ${{ inputs.run_raptor_container == true }}
         run: |
           mkdir -p raptor-out
@@ -107,15 +94,20 @@ jobs:
             danielcuthbert/raptor:latest \
             scan --repo /workspace --out /out || true
 
-      - name: Upload Security Reports Artifact
-        if: always()
+      - name: Upload RAPTOR Semgrep SARIF Artifact
+        if: steps.semgrep.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: raptor-semgrep-sarif
+          path: raptor-semgrep.sarif
+          if-no-files-found: error
+
+      - name: Upload Optional RAPTOR Container Reports
+        if: always() && inputs.run_raptor_container == true
         uses: actions/upload-artifact@v4
         with:
           name: raptor-security-reports
-          path: |
-            raptor-semgrep.sarif
-            bandit-report.json
-            raptor-out/
+          path: raptor-out/
           if-no-files-found: ignore
 
   codeql-analysis:
@@ -128,15 +120,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: ["python", "javascript-typescript"]
+        language: ["rust", "javascript-typescript"]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Rust stable toolchain
+        if: matrix.language == 'rust'
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v3
         with:
           languages: ${{ matrix.language }}
+          build-mode: none
           queries: security-extended
 
       - name: Perform CodeQL Analysis
@@ -145,7 +142,7 @@ jobs:
           category: "/language:${{ matrix.language }}"
 
   lean4-formal-proof-and-tests:
-    name: Lean 4 Formal Verification & Backend Security Tests
+    name: Lean 4 Formal Verification & Rust Security Tests
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -159,6 +156,17 @@ jobs:
           fi
           echo "OK: Zero sorry statements in Lean 4 formal proofs."
 
+      - name: Verify Zero Legacy Python/C#/Batch/Node Runtime Files
+        run: |
+          LEGACY=$(find . \
+            \( -path './.git' -o -path './target' -o -path './dist' -o -path './lean_validator/.lake' \) -prune \
+            -o \( -name '*.py' -o -name '*.pyc' -o -name '.venv' -o -name '*.cs' -o -name '*.cmd' -o -name '*.bat' -o -name '*.ps1' -o -name 'server.js' -o -name 'package.json' -o -name 'package-lock.json' -o -name 'requirements.txt' \) -print)
+          if [ -n "${LEGACY}" ]; then
+            echo "ERROR: Legacy runtime/script files found: ${LEGACY}"
+            exit 1
+          fi
+          echo "OK: 100% native Rust + Lean 4 repository verified."
+
       - name: Install Lean 4 (elan) & Build Formal Validator
         run: |
           curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
@@ -166,30 +174,16 @@ jobs:
           cd lean_validator
           "$HOME/.elan/bin/lake" build
 
-      - name: Set up Node.js 22 & Install Frontend Dependencies
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Frontend Dependencies
-        working-directory: frontend
-        run: npm ci --ignore-scripts
+      - name: Cache Rust dependencies & target
+        uses: Swatinem/rust-cache@v2
 
-      - name: Set up Python 3.12 & Backend Dependencies
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install Backend Requirements
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-
-      - name: Run Lean 4, Security, RL, Dynamic Port & Benchmark Test Suite
+      - name: Run Full Rust Workspace & Lean 4 Test Suite
         env:
           LEAN_VALIDATOR_EXE: ${{ github.workspace }}/lean_validator/.lake/build/bin/buildercost_validator
-        run: |
-          pytest tests --ignore=tests/test_e2e_browser.py -v --tb=short
+        run: cargo test --workspace
 
   build-windows-msi:
     name: Build Windows MSI Installer Artifact
@@ -200,15 +194,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Production Frontend Dependencies
-        working-directory: frontend
-        shell: pwsh
-        run: npm.cmd ci --omit=dev --ignore-scripts
+      - name: Cache Rust dependencies & target
+        uses: Swatinem/rust-cache@v2
 
       - name: Install Lean 4 (elan) & Build Standalone Windows Validator
         shell: pwsh
@@ -229,42 +219,30 @@ jobs:
       - name: Install WiX Toolset v5 & UI Extension
         shell: pwsh
         run: |
-          dotnet tool install --global wix --version 5.0.2
+          dotnet tool install --global wix --version 5.0.2 --add-source https://api.nuget.org/v3/index.json
           "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add -g WixToolset.UI.wixext/5.0.2
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Run Windows MSI Unit & Regression Tests (Real WiX v5 + ICE + Fast-Install Gates)
+      - name: Run Windows MSI Unit & Packaging Tests
         shell: pwsh
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
-          pytest tests/test_msi_packaging.py -v --tb=short
+        run: cargo test -p buildercost-cli
 
       - name: Build, ICE-Validate & Sign Self-Contained BuilderCost Studio MSI
         shell: pwsh
         env:
           MSI_SIGN_PFX_BASE64: ${{ secrets.MSI_SIGN_PFX_BASE64 }}
           MSI_SIGN_PFX_PASSWORD: ${{ secrets.MSI_SIGN_PFX_PASSWORD }}
-        run: python installer/build_msi.py --version 1.2.3 --output-dir dist/msi --skip-lean-build --skip-npm-install
+        run: cargo run -q -p buildercost-cli -- msi-build --version 1.2.4 --output-dir dist/msi --skip-lean-build
 
       - name: Live Windows Service MSI Install, Upgrade Over Running Service, Health Check & Clean Uninstall E2E
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $msi = (Resolve-Path 'dist/msi/BuilderCostStudio-1.2.3-x64.msi').Path
-          # Ensure LocalSystem finds the runner's setup-python 3.12 interpreter if not installed globally
-          $ciPy = (Get-Command python).Source
-          New-Item -Path 'HKLM:\SOFTWARE\BuilderCostStudio' -Force | Out-Null
-          Set-ItemProperty -Path 'HKLM:\SOFTWARE\BuilderCostStudio' -Name 'PythonExe' -Value $ciPy
+          $msi = (Resolve-Path 'dist/msi/BuilderCostStudio-1.2.4-x64.msi').Path
 
-          # 1. Build a prior v1.2.0 MSI and install it first so we prove auto-uninstall + clean service upgrade!
+          # 1. Build prior v1.2.0 MSI reusing compiled BuilderCostService.exe so we prove auto-uninstall + clean upgrade!
           Write-Host "Building prior v1.2.0 MSI to test auto-uninstall & upgrade over running service..."
-          python installer/build_msi.py --version 1.2.0 --output-dir dist/msi-prev --skip-lean-build --skip-npm-install --allow-unsigned --skip-ice-validation
+          cargo run -q -p buildercost-cli -- msi-build --version 1.2.0 --output-dir dist/msi-prev --skip-lean-build --skip-service-build --allow-unsigned --skip-ice-validation
           $prevMsi = (Resolve-Path 'dist/msi-prev/BuilderCostStudio-1.2.0-x64.msi').Path
 
           Write-Host "Installing prior v1.2.0 MSI silently..."
@@ -282,7 +260,6 @@ jobs:
           $svc0 = Get-Service -Name 'BuilderCostStudio'
           if ($svc0.Status -ne 'Running') { throw "Expected prior BuilderCostStudio service Running, got $($svc0.Status)" }
 
-          # Wait for prior service to become fully healthy (provisions venv + binds ports)
           $runtimeFile = 'C:\ProgramData\BuilderCostStudio\runtime.json'
           function Wait-ServiceHealthy([int]$timeoutSec) {
             $deadline = (Get-Date).AddSeconds($timeoutSec)
@@ -303,14 +280,14 @@ jobs:
             return $false
           }
 
-          if (-not (Wait-ServiceHealthy 240)) {
+          if (-not (Wait-ServiceHealthy 120)) {
             if (Test-Path 'C:\ProgramData\BuilderCostStudio\logs\service.log') {
               Get-Content 'C:\ProgramData\BuilderCostStudio\logs\service.log' -Tail 100
             }
             throw "Timed out waiting for prior BuilderCostStudio Windows Service HTTP health endpoints."
           }
 
-          # 2. Install signed v1.2.3 MSI DIRECTLY OVER THE RUNNING v1.2.0 SERVICE (auto-uninstall old + cleanly restart service!)
+          # 2. Install signed v1.2.4 MSI DIRECTLY OVER THE RUNNING v1.2.0 SERVICE
           Write-Host "Upgrading directly to signed $msi over running BuilderCostStudio service..."
           $upgradeSw = [System.Diagnostics.Stopwatch]::StartNew()
           $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', 'LAUNCH_BROWSER_ON_INSTALL=0', '/l*v', 'dist/msi/ci-upgrade.log') -Wait -PassThru
@@ -328,10 +305,9 @@ jobs:
             throw "Expected MSIFASTINSTALL=7 property active in ci-upgrade.log!"
           }
 
-          # Verify ONLY ONE BuilderCost Studio ARP entry exists and it is v1.2.3!
           $arpEntries = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'BuilderCost Studio' })
-          if ($arpEntries.Count -ne 1 -or $arpEntries[0].DisplayVersion -ne '1.2.3') {
-            throw "Expected exactly 1 ARP entry at version 1.2.3 after upgrade, got count=$($arpEntries.Count) versions=$($arpEntries.DisplayVersion -join ',')"
+          if ($arpEntries.Count -ne 1 -or $arpEntries[0].DisplayVersion -ne '1.2.4') {
+            throw "Expected exactly 1 ARP entry at version 1.2.4 after upgrade, got count=$($arpEntries.Count) versions=$($arpEntries.DisplayVersion -join ',')"
           }
           Write-Host "Verified auto-uninstall of prior MSI: single ARP entry at version $($arpEntries[0].DisplayVersion)"
 
@@ -343,15 +319,16 @@ jobs:
           $svcExe = 'C:\Program Files\BuilderCost Studio\BuilderCostService.exe'
           if (-not (Test-Path $svcExe)) { throw "Missing installed service executable: $svcExe" }
           & $svcExe --check-only
+          if ($LASTEXITCODE -ne 0) { throw "BuilderCostService.exe --check-only failed with exit $LASTEXITCODE" }
 
           if (-not (Wait-ServiceHealthy 90)) {
             if (Test-Path 'C:\ProgramData\BuilderCostStudio\logs\service.log') {
               Get-Content 'C:\ProgramData\BuilderCostStudio\logs\service.log' -Tail 100
             }
-            throw "Timed out waiting for upgraded v1.2.1 BuilderCostStudio Windows Service HTTP health endpoints."
+            throw "Timed out waiting for upgraded v1.2.4 BuilderCostStudio Windows Service HTTP health endpoints."
           }
 
-          # 3. Clean uninstall of v1.2.1
+          # 3. Clean uninstall of v1.2.4
           Write-Host "Uninstalling $msi cleanly..."
           $u = Start-Process msiexec.exe -ArgumentList @('/x', "`"$msi`"", '/qn', '/l*v', 'dist/msi/ci-uninstall.log') -Wait -PassThru
           if ($u.ExitCode -ne 0) {

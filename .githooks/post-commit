@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # BuilderCost Studio post-commit hook: routes every local commit on `main`
-# through `scripts/solo_pr_ship.py` so changes always ship via reviewed PRs
+# through `buildercost-cli ship` so changes always ship via reviewed PRs
 # with RAPTOR Security Scans, CodeQL, Lean 4 formal proofs, and Auto-Review Bot.
 
 if [ "$BUILDERCOST_SKIP_POST_COMMIT_HOOK" = "1" ]; then
@@ -23,23 +23,12 @@ case "$ORIGIN_URL" in
         ;;
 esac
 
-PYTHON_BIN=""
-if [ -x "$REPO_TOP/backend/.venv/Scripts/python.exe" ]; then
-    PYTHON_BIN="$REPO_TOP/backend/.venv/Scripts/python.exe"
-elif [ -x "$REPO_TOP/backend/.venv/bin/python" ]; then
-    PYTHON_BIN="$REPO_TOP/backend/.venv/bin/python"
-elif command -v python >/dev/null 2>&1; then
-    PYTHON_BIN="python"
-elif command -v python3 >/dev/null 2>&1; then
-    PYTHON_BIN="python3"
-elif command -v py >/dev/null 2>&1; then
-    PYTHON_BIN="py"
-else
-    echo "[post-commit] ERROR: Python 3 not found on PATH; cannot run scripts/solo_pr_ship.py." >&2
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "[post-commit] ERROR: cargo not found on PATH; cannot run buildercost-cli ship." >&2
     exit 1
 fi
 
 COMMIT_MSG=$(git log -1 --pretty=%s 2>/dev/null || echo "chore: automated verified BuilderCost update")
 echo "[post-commit] Launching Solo-PR ship pipeline for commit on main..."
-BUILDERCOST_SKIP_POST_COMMIT_HOOK=1 "$PYTHON_BIN" "$REPO_TOP/scripts/solo_pr_ship.py" --title "$COMMIT_MSG" < /dev/null
+BUILDERCOST_SKIP_POST_COMMIT_HOOK=1 cargo run --quiet -p buildercost-cli -- ship --title "$COMMIT_MSG" < /dev/null
 exit $?

@@ -86,7 +86,7 @@
       Id="UninstallLegacyPerUserMsi"
       BinaryRef="LegacyCleanupExe"
       ExeCommand="--uninstall-legacy-per-user"
-      Execute="immediate"
+      Execute="firstSequence"
       Impersonate="yes"
       Return="ignore" />
 
@@ -101,7 +101,7 @@
     <InstallUISequence>
       <Custom
         Action="UninstallLegacyPerUserMsi"
-        Before="ExecuteAction"
+        After="FindRelatedProducts"
         Condition="NOT Installed AND LEGACY_PER_USER_INSTALLFOLDER" />
       <Custom
         Action="LaunchBrowserAfterInstall"
@@ -110,6 +110,10 @@
     </InstallUISequence>
 
     <InstallExecuteSequence>
+      <Custom
+        Action="UninstallLegacyPerUserMsi"
+        After="FindRelatedProducts"
+        Condition="NOT Installed AND LEGACY_PER_USER_INSTALLFOLDER" />
       <Custom
         Action="LaunchBrowserAfterInstall"
         After="InstallFinalize"
@@ -128,7 +132,7 @@
           Id="InstallBuilderCostStudioService"
           Name="BuilderCostStudio"
           DisplayName="BuilderCost Studio"
-          Description="BuilderCost Studio — AI &amp; Lean 4 Construction Cost Estimator Web Service (automatically runs the local Web UI and FastAPI estimation backend)."
+          Description="BuilderCost Studio — AI &amp; Lean 4 Construction Cost Estimator Web Service (automatically runs the local Web UI and native Rust estimation backend)."
           Type="ownProcess"
           Start="auto"
           ErrorControl="normal"
@@ -161,7 +165,8 @@
           Id="StartMenuLaunchShortcut"
           Name="BuilderCost Studio"
           Description="Open BuilderCost Studio in Browser (connects to BuilderCostStudio Windows Service)"
-          Target="[INSTALLFOLDER]Launch-BuilderCost.cmd"
+          Target="[INSTALLFOLDER]BuilderCostService.exe"
+          Arguments="--launch-shortcut"
           WorkingDirectory="INSTALLFOLDER"
           Icon="BuilderCostIcon.ico" />
         <Shortcut
@@ -185,7 +190,8 @@
           Id="DesktopLaunchShortcut"
           Name="BuilderCost Studio"
           Description="Open BuilderCost Studio in Browser (connects to BuilderCostStudio Windows Service)"
-          Target="[INSTALLFOLDER]Launch-BuilderCost.cmd"
+          Target="[INSTALLFOLDER]BuilderCostService.exe"
+          Arguments="--launch-shortcut"
           WorkingDirectory="INSTALLFOLDER"
           Icon="BuilderCostIcon.ico" />
         <RegistryValue Root="HKCU" Key="Software\BuilderCostStudio" Name="DesktopShortcutInstalled" Type="integer" Value="1" KeyPath="yes" />

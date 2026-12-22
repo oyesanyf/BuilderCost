@@ -1,0 +1,1012 @@
+use std::collections::{BTreeSet, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use chrono::Utc;
+use regex::Regex;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::Value;
+
+use crate::config::Settings;
+use crate::schemas::{PersistenceStatusResponse, SavedEstimateSummary};
+
+pub const BLS_FRESH_TTL_SECONDS: f64 = 24.0 * 3600.0;
+pub const BLS_STALE_MAX_SECONDS: f64 = 7.0 * 24.0 * 3600.0;
+pub const RETAILER_FRESH_TTL_SECONDS: f64 = 12.0 * 3600.0;
+pub const RETAILER_STALE_MAX_SECONDS: f64 = 72.0 * 3600.0;
+pub const GEOCODE_TTL_SECONDS: f64 = 30.0 * 24.0 * 3600.0;
+pub const MAX_SAVED_ESTIMATE_PREVIEW_BYTES: usize = 1_600_000;
+
+const SCHEMA_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS bls_fred_series_cache (
+    series_id     TEXT PRIMARY KEY,
+    value         REAL NOT NULL,
+    period_label  TEXT NOT NULL,
+    source        TEXT NOT NULL,
+    fetched_at    REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS retailer_quote_cache (
+    cache_key     TEXT PRIMARY KEY,
+    query         TEXT NOT NULL,
+    country_code  TEXT NOT NULL,
+    snippets_json TEXT NOT NULL,
+    fetched_at    REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS geocode_cache (
+    query_key     TEXT PRIMARY KEY,
+    payload_json  TEXT NOT NULL,
+    fetched_at    REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS saved_estimates (
+    estimate_id        TEXT PRIMARY KEY,
+    created_at_utc     TEXT NOT NULL,
+    updated_at_utc     TEXT NOT NULL,
+    property_location  TEXT NOT NULL,
+    country_code       TEXT NOT NULL,
+    plan_filename      TEXT NOT NULL,
+    conditioned_sqft   REAL NOT NULL,
+    active_tier        TEXT NOT NULL,
+    display_currency   TEXT NOT NULL,
+    grand_total_usd    REAL NOT NULL,
+    low_total_usd      REAL NOT NULL,
+    high_total_usd     REAL NOT NULL,
+    lean_verified      INTEGER NOT NULL,
+    certificate_id     TEXT NOT NULL,
+    report_sha256      TEXT NOT NULL,
+    overrides_applied  INTEGER NOT NULL DEFAULT 0,
+    live_priced_count  INTEGER NOT NULL DEFAULT 0,
+    total_line_count   INTEGER NOT NULL DEFAULT 0,
+    payload_json       TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_saved_estimates_updated
+    ON saved_estimates (updated_at_utc DESC);
+
+CREATE INDEX IF NOT EXISTS idx_retailer_quote_fetched
+    ON retailer_quote_cache (fetched_at DESC);
+"#;
+
+fn utc_now_iso() -> String {
+    Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+fn unix_timestamp_secs() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    s.chars().take(max_chars).collect()
+}
+
+fn safe_estimate_id_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z0-9_-]{1,80}$").expect("valid estimate_id regex"))
+}
+
+pub fn is_valid_estimate_id(estimate_id: &str) -> bool {
+    !estimate_id.is_empty() && safe_estimate_id_regex().is_match(estimate_id)
+}
+
+pub fn compact_estimate_payload_for_db(payload: &Value) -> Value {
+    let mut copy = payload.clone();
+    if let Some(diag) = copy.get_mut("diagram").and_then(Value::as_object_mut) {
+        let raw_url = diag
+            .get("preview_data_url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let ann_url = diag
+            .get("annotated_preview_data_url")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        if raw_url.len() + ann_url.len() > MAX_SAVED_ESTIMATE_PREVIEW_BYTES {
+            if !ann_url.is_empty() && ann_url.len() <= MAX_SAVED_ESTIMATE_PREVIEW_BYTES {
+                diag.insert("preview_data_url".to_string(), Value::String(ann_url));
+            } else {
+                diag.insert("annotated_preview_data_url".to_string(), Value::Null);
+                if raw_url.len() > MAX_SAVED_ESTIMATE_PREVIEW_BYTES {
+                    diag.insert("preview_data_url".to_string(), Value::String(String::new()));
+                }
+            }
+        }
+    }
+    copy
+}
+
+pub struct BuilderCostStore {
+    pub db_path: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl BuilderCostStore {
+    pub fn new(db_path: impl AsRef<Path>) -> anyhow::Result<Self> {
+        let db_path = db_path.as_ref().to_path_buf();
+        if let Some(parent) = db_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let store = Self {
+            db_path,
+            lock: Mutex::new(()),
+        };
+        store.init_db()?;
+        Ok(store)
+    }
+
+    fn connect(&self) -> rusqlite::Result<Connection> {
+        let conn = Connection::open(&self.db_path)?;
+        conn.busy_timeout(Duration::from_secs(10))?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             PRAGMA temp_store=MEMORY;
+             PRAGMA foreign_keys=ON;",
+        )?;
+        Ok(conn)
+    }
+
+    fn init_db(&self) -> rusqlite::Result<()> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = self.connect()?;
+        conn.execute_batch(SCHEMA_SQL)?;
+        Ok(())
+    }
+
+    // =========================================================================
+    // 1. BLS / FRED Macro Series Cache
+    // =========================================================================
+    pub fn get_macro_series(
+        &self,
+        series_ids: &[String],
+        max_age_seconds: f64,
+    ) -> HashMap<String, (f64, String, String)> {
+        if series_ids.is_empty() {
+            return HashMap::new();
+        }
+        let wanted: BTreeSet<&str> = series_ids.iter().map(String::as_str).collect();
+        let cutoff = unix_timestamp_secs() - max_age_seconds;
+        let mut out = HashMap::new();
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(conn) = self.connect() else {
+            return out;
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT series_id, value, period_label, source, fetched_at \
+             FROM bls_fred_series_cache WHERE fetched_at >= ?1",
+        ) else {
+            return out;
+        };
+        let Ok(rows) = stmt.query_map(params![cutoff], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, f64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        }) else {
+            return out;
+        };
+        for row in rows.flatten() {
+            if wanted.contains(row.0.as_str()) {
+                out.insert(row.0, (row.1, row.2, row.3));
+            }
+        }
+        out
+    }
+
+    pub fn save_macro_series(&self, entries: &HashMap<String, (f64, String, String)>) -> usize {
+        if entries.is_empty() {
+            return 0;
+        }
+        let now_ts = unix_timestamp_secs();
+        let rows: Vec<(&str, f64, &str, &str)> = entries
+            .iter()
+            .filter(|(sid, _)| !sid.is_empty())
+            .map(|(sid, (val, period, source))| (sid.as_str(), *val, period.as_str(), source.as_str()))
+            .collect();
+        if rows.is_empty() {
+            return 0;
+        }
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(mut conn) = self.connect() else {
+            return 0;
+        };
+        let Ok(tx) = conn.transaction() else {
+            return 0;
+        };
+        {
+            let Ok(mut stmt) = tx.prepare(
+                "INSERT INTO bls_fred_series_cache (series_id, value, period_label, source, fetched_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(series_id) DO UPDATE SET \
+                 value = excluded.value, period_label = excluded.period_label, \
+                 source = excluded.source, fetched_at = excluded.fetched_at",
+            ) else {
+                return 0;
+            };
+            for &(sid, val, period, source) in &rows {
+                if stmt.execute(params![sid, val, period, source, now_ts]).is_err() {
+                    return 0;
+                }
+            }
+        }
+        if tx.commit().is_ok() {
+            rows.len()
+        } else {
+            0
+        }
+    }
+
+    // =========================================================================
+    // 2. Online Retailer Search Snippet Cache
+    // =========================================================================
+    pub fn get_retailer_snippets(
+        &self,
+        cache_key: &str,
+        max_age_seconds: f64,
+    ) -> Option<Vec<HashMap<String, String>>> {
+        if cache_key.is_empty() {
+            return None;
+        }
+        let cutoff = unix_timestamp_secs() - max_age_seconds;
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = self.connect().ok()?;
+        let blob: Option<String> = conn
+            .query_row(
+                "SELECT snippets_json FROM retailer_quote_cache WHERE cache_key = ?1 AND fetched_at >= ?2",
+                params![cache_key, cutoff],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()??;
+        let raw = blob?;
+        serde_json::from_str::<Vec<HashMap<String, String>>>(&raw).ok()
+    }
+
+    pub fn save_retailer_snippets(
+        &self,
+        cache_key: &str,
+        query: &str,
+        country_code: &str,
+        snippets: &[HashMap<String, String>],
+    ) {
+        if cache_key.is_empty() || snippets.is_empty() {
+            return;
+        }
+        let now_ts = unix_timestamp_secs();
+        let capped: Vec<&HashMap<String, String>> = snippets.iter().take(10).collect();
+        let Ok(blob) = serde_json::to_string(&capped) else {
+            return;
+        };
+        let cc = if country_code.trim().is_empty() {
+            "US".to_string()
+        } else {
+            truncate_chars(&country_code.to_ascii_uppercase(), 8)
+        };
+        let q = truncate_chars(query, 400);
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(conn) = self.connect() {
+            let _ = conn.execute(
+                "INSERT INTO retailer_quote_cache (cache_key, query, country_code, snippets_json, fetched_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(cache_key) DO UPDATE SET \
+                 query = excluded.query, country_code = excluded.country_code, \
+                 snippets_json = excluded.snippets_json, fetched_at = excluded.fetched_at",
+                params![cache_key, q, cc, blob, now_ts],
+            );
+        }
+    }
+
+    // =========================================================================
+    // 3. Geocode Cache
+    // =========================================================================
+    pub fn get_geocode(&self, query_key: &str, max_age_seconds: f64) -> Option<Value> {
+        if query_key.is_empty() {
+            return None;
+        }
+        let cutoff = unix_timestamp_secs() - max_age_seconds;
+        let normalized = query_key.to_ascii_lowercase().trim().to_string();
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = self.connect().ok()?;
+        let blob: Option<String> = conn
+            .query_row(
+                "SELECT payload_json FROM geocode_cache WHERE query_key = ?1 AND fetched_at >= ?2",
+                params![normalized, cutoff],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()??;
+        let parsed: Value = serde_json::from_str(&blob?).ok()?;
+        if parsed.is_object() {
+            Some(parsed)
+        } else {
+            None
+        }
+    }
+
+    pub fn save_geocode(&self, query_key: &str, payload: &Value) {
+        if query_key.is_empty() || !payload.is_object() {
+            return;
+        }
+        let normalized = query_key.to_ascii_lowercase().trim().to_string();
+        let Ok(blob) = serde_json::to_string(payload) else {
+            return;
+        };
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(conn) = self.connect() {
+            let _ = conn.execute(
+                "INSERT INTO geocode_cache (query_key, payload_json, fetched_at) \
+                 VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(query_key) DO UPDATE SET \
+                 payload_json = excluded.payload_json, fetched_at = excluded.fetched_at",
+                params![normalized, blob, unix_timestamp_secs()],
+            );
+        }
+    }
+
+    // =========================================================================
+    // 4. Saved Estimates Persistence
+    // =========================================================================
+    pub fn save_estimate(
+        &self,
+        payload: &Value,
+        active_tier: &str,
+        overrides_applied: i64,
+    ) -> bool {
+        let estimate_id = payload
+            .get("estimate_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if !is_valid_estimate_id(estimate_id) {
+            return false;
+        }
+
+        let compact = compact_estimate_payload_for_db(payload);
+        let loc = compact.get("location");
+        let diag = compact.get("diagram");
+        let bsum = compact.get("building_summary");
+        let tiers = compact.get("tiers");
+        let cert = compact.get("report_certificate");
+
+        let tier_key = match active_tier {
+            "low" | "medium" | "high" => active_tier,
+            _ => "medium",
+        };
+
+        let tier_obj = tiers.and_then(|t| t.get(tier_key));
+        let med_totals = tier_obj
+            .and_then(|t| t.get("totals"))
+            .or_else(|| compact.get("totals"));
+        let low_totals = tiers.and_then(|t| t.get("low")).and_then(|t| t.get("totals"));
+        let high_totals = tiers
+            .and_then(|t| t.get("high"))
+            .and_then(|t| t.get("totals"));
+
+        let active_mats = tier_obj
+            .and_then(|t| t.get("materials"))
+            .or_else(|| compact.get("materials"))
+            .and_then(Value::as_array);
+        let active_labs = tier_obj
+            .and_then(|t| t.get("labor"))
+            .or_else(|| compact.get("labor"))
+            .and_then(Value::as_array);
+
+        let mut live_count: i64 = 0;
+        let mut total_lines: i64 = 0;
+        for arr in [active_mats, active_labs].into_iter().flatten() {
+            total_lines += arr.len() as i64;
+            for item in arr {
+                if let Some(src) = item.get("pricing_source").and_then(Value::as_str) {
+                    if matches!(src, "live_web" | "live_api" | "developer_override") {
+                        live_count += 1;
+                    }
+                }
+            }
+        }
+
+        let prop_loc_raw = loc
+            .and_then(|l| l.get("display_name").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+            .or_else(|| loc.and_then(|l| l.get("query").and_then(Value::as_str)))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Unknown Location");
+        let property_location = truncate_chars(prop_loc_raw, 260);
+
+        let cc_raw = loc
+            .and_then(|l| l.get("country_code").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("US");
+        let country_code = truncate_chars(&cc_raw.to_ascii_uppercase(), 8);
+
+        let plan_raw = diag
+            .and_then(|d| d.get("filename").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("diagram");
+        let plan_filename = truncate_chars(plan_raw, 180);
+
+        let conditioned_sqft = bsum
+            .and_then(|b| b.get("conditioned_sqft").and_then(Value::as_f64))
+            .unwrap_or(0.0);
+
+        let curr_raw = loc
+            .and_then(|l| l.get("currency_code").and_then(Value::as_str))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("USD");
+        let display_currency = truncate_chars(&curr_raw.to_ascii_uppercase(), 8);
+
+        let grand_total_usd = med_totals
+            .and_then(|t| t.get("grand_total_usd").and_then(Value::as_f64))
+            .unwrap_or(0.0);
+        let low_total_usd = low_totals
+            .and_then(|t| t.get("grand_total_usd").and_then(Value::as_f64))
+            .unwrap_or(0.0);
+        let high_total_usd = high_totals
+            .and_then(|t| t.get("grand_total_usd").and_then(Value::as_f64))
+            .unwrap_or(0.0);
+
+        let lean_verified: i64 = if cert
+            .and_then(|c| c.get("verified").and_then(Value::as_bool))
+            .unwrap_or(false)
+        {
+            1
+        } else {
+            0
+        };
+        let certificate_id = truncate_chars(
+            cert.and_then(|c| c.get("certificate_id").and_then(Value::as_str))
+                .unwrap_or(""),
+            64,
+        );
+        let report_sha256 = truncate_chars(
+            cert.and_then(|c| c.get("report_sha256").and_then(Value::as_str))
+                .unwrap_or(""),
+            128,
+        );
+
+        let now_iso = utc_now_iso();
+        let Ok(blob) = serde_json::to_string(&compact) else {
+            return false;
+        };
+
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(conn) = self.connect() else {
+            return false;
+        };
+        conn.execute(
+            "INSERT INTO saved_estimates (\
+                estimate_id, created_at_utc, updated_at_utc, property_location, country_code, \
+                plan_filename, conditioned_sqft, active_tier, display_currency, \
+                grand_total_usd, low_total_usd, high_total_usd, lean_verified, \
+                certificate_id, report_sha256, overrides_applied, live_priced_count, \
+                total_line_count, payload_json\
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19) \
+             ON CONFLICT(estimate_id) DO UPDATE SET \
+                updated_at_utc = excluded.updated_at_utc, \
+                property_location = excluded.property_location, \
+                country_code = excluded.country_code, \
+                plan_filename = excluded.plan_filename, \
+                conditioned_sqft = excluded.conditioned_sqft, \
+                active_tier = excluded.active_tier, \
+                display_currency = excluded.display_currency, \
+                grand_total_usd = excluded.grand_total_usd, \
+                low_total_usd = excluded.low_total_usd, \
+                high_total_usd = excluded.high_total_usd, \
+                lean_verified = excluded.lean_verified, \
+                certificate_id = excluded.certificate_id, \
+                report_sha256 = excluded.report_sha256, \
+                overrides_applied = excluded.overrides_applied, \
+                live_priced_count = excluded.live_priced_count, \
+                total_line_count = excluded.total_line_count, \
+                payload_json = excluded.payload_json",
+            params![
+                estimate_id,
+                now_iso,
+                now_iso,
+                property_location,
+                country_code,
+                plan_filename,
+                conditioned_sqft,
+                tier_key,
+                display_currency,
+                grand_total_usd,
+                low_total_usd,
+                high_total_usd,
+                lean_verified,
+                certificate_id,
+                report_sha256,
+                overrides_applied,
+                live_count,
+                total_lines,
+                blob
+            ],
+        )
+        .is_ok()
+    }
+
+    pub fn update_estimate_recalculation(
+        &self,
+        estimate_id: &str,
+        recalc_payload: &Value,
+        building_summary: &Value,
+        location: &Value,
+    ) -> bool {
+        if !is_valid_estimate_id(estimate_id) {
+            return false;
+        }
+        let mut merged = if let Some(Value::Object(mut existing_map)) = self.get_estimate(estimate_id)
+        {
+            for key in [
+                "tiers",
+                "materials",
+                "labor",
+                "totals",
+                "lean_validation",
+                "report_certificate",
+                "benchmark_comparison",
+            ] {
+                if let Some(v) = recalc_payload.get(key) {
+                    existing_map.insert(key.to_string(), v.clone());
+                }
+            }
+            Value::Object(existing_map)
+        } else {
+            serde_json::json!({
+                "estimate_id": estimate_id,
+                "building_summary": building_summary,
+                "location": location,
+                "diagram": {"filename": "recalculated-estimate"},
+                "tiers": recalc_payload.get("tiers").cloned().unwrap_or_else(|| serde_json::json!({})),
+                "materials": recalc_payload.get("materials").cloned().unwrap_or_else(|| serde_json::json!([])),
+                "labor": recalc_payload.get("labor").cloned().unwrap_or_else(|| serde_json::json!([])),
+                "totals": recalc_payload.get("totals").cloned().unwrap_or_else(|| serde_json::json!({})),
+                "lean_validation": recalc_payload.get("lean_validation").cloned().unwrap_or_else(|| serde_json::json!({})),
+                "report_certificate": recalc_payload.get("report_certificate").cloned().unwrap_or_else(|| serde_json::json!({})),
+                "benchmark_comparison": recalc_payload.get("benchmark_comparison").cloned().unwrap_or(Value::Null),
+            })
+        };
+
+        let active_tier = recalc_payload
+            .get("active_tier")
+            .and_then(Value::as_str)
+            .unwrap_or("medium");
+        let overrides_applied = recalc_payload
+            .get("overrides_applied")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        if let Some(obj) = merged.as_object_mut() {
+            obj.entry("estimate_id")
+                .or_insert_with(|| Value::String(estimate_id.to_string()));
+        }
+        self.save_estimate(&merged, active_tier, overrides_applied)
+    }
+
+    pub fn list_estimates(&self, limit: usize) -> Vec<SavedEstimateSummary> {
+        let safe_limit = limit.clamp(1, 100) as i64;
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(conn) = self.connect() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT estimate_id, created_at_utc, updated_at_utc, property_location, \
+                country_code, plan_filename, conditioned_sqft, active_tier, display_currency, \
+                grand_total_usd, low_total_usd, high_total_usd, lean_verified, \
+                certificate_id, overrides_applied, live_priced_count, total_line_count \
+             FROM saved_estimates \
+             ORDER BY updated_at_utc DESC LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params![safe_limit], |r| {
+            Ok(SavedEstimateSummary {
+                estimate_id: r.get(0)?,
+                created_at_utc: r.get(1)?,
+                updated_at_utc: r.get(2)?,
+                property_location: r.get(3)?,
+                country_code: r.get(4)?,
+                plan_filename: r.get(5)?,
+                conditioned_sqft: r.get(6)?,
+                active_tier: r.get(7)?,
+                display_currency: r.get(8)?,
+                grand_total_usd: r.get(9)?,
+                low_total_usd: r.get(10)?,
+                high_total_usd: r.get(11)?,
+                lean_verified: r.get::<_, i64>(12)? != 0,
+                certificate_id: r.get(13)?,
+                overrides_applied: r.get(14)?,
+                live_priced_count: r.get(15)?,
+                total_line_count: r.get(16)?,
+            })
+        }) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
+
+    pub fn get_estimate(&self, estimate_id: &str) -> Option<Value> {
+        if !is_valid_estimate_id(estimate_id) {
+            return None;
+        }
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = self.connect().ok()?;
+        let blob: Option<String> = conn
+            .query_row(
+                "SELECT payload_json FROM saved_estimates WHERE estimate_id = ?1",
+                params![estimate_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()??;
+        let parsed: Value = serde_json::from_str(&blob?).ok()?;
+        if parsed.is_object() {
+            Some(parsed)
+        } else {
+            None
+        }
+    }
+
+    pub fn delete_estimate(&self, estimate_id: &str) -> bool {
+        if !is_valid_estimate_id(estimate_id) {
+            return false;
+        }
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(conn) = self.connect() else {
+            return false;
+        };
+        match conn.execute(
+            "DELETE FROM saved_estimates WHERE estimate_id = ?1",
+            params![estimate_id],
+        ) {
+            Ok(cnt) => cnt > 0,
+            Err(_) => false,
+        }
+    }
+
+    pub fn update_estimate_agreements(
+        &self,
+        estimate_id: &str,
+        agreed_materials: &[String],
+        agreed_labor: &[String],
+    ) -> bool {
+        if !is_valid_estimate_id(estimate_id) {
+            return false;
+        }
+        let clean_mats: Vec<String> = agreed_materials
+            .iter()
+            .map(|x| truncate_chars(x.trim(), 40))
+            .filter(|x| !x.is_empty())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let clean_labs: Vec<String> = agreed_labor
+            .iter()
+            .map(|x| truncate_chars(x.trim(), 40))
+            .filter(|x| !x.is_empty())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(mut conn) = self.connect() else {
+            return false;
+        };
+        let Ok(tx) = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        else {
+            return false;
+        };
+
+        let blob_opt: Option<String> = match tx
+            .query_row(
+                "SELECT payload_json FROM saved_estimates WHERE estimate_id = ?1",
+                params![estimate_id],
+                |row| row.get(0),
+            )
+            .optional()
+        {
+            Ok(v) => v,
+            Err(_) => return false,
+        };
+        let Some(raw_blob) = blob_opt else {
+            return false;
+        };
+        let Ok(mut existing) = serde_json::from_str::<Value>(&raw_blob) else {
+            return false;
+        };
+        let Some(obj) = existing.as_object_mut() else {
+            return false;
+        };
+
+        let now_iso = utc_now_iso();
+        obj.insert(
+            "developer_agreements".to_string(),
+            serde_json::json!({
+                "materials": clean_mats,
+                "labor": clean_labs,
+                "updated_at_utc": now_iso,
+            }),
+        );
+
+        let Ok(updated_blob) = serde_json::to_string(&existing) else {
+            return false;
+        };
+        let updated_rows = match tx.execute(
+            "UPDATE saved_estimates SET updated_at_utc = ?1, payload_json = ?2 WHERE estimate_id = ?3",
+            params![now_iso, updated_blob, estimate_id],
+        ) {
+            Ok(cnt) => cnt,
+            Err(_) => return false,
+        };
+        if tx.commit().is_err() {
+            return false;
+        }
+        updated_rows > 0
+    }
+
+    pub fn get_status(&self) -> PersistenceStatusResponse {
+        let (est_cnt, macro_cnt, ret_cnt, geo_cnt) = {
+            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(conn) = self.connect() {
+                let est = conn
+                    .query_row("SELECT COUNT(*) FROM saved_estimates", [], |r| r.get(0))
+                    .unwrap_or(0);
+                let mac = conn
+                    .query_row("SELECT COUNT(*) FROM bls_fred_series_cache", [], |r| {
+                        r.get(0)
+                    })
+                    .unwrap_or(0);
+                let ret = conn
+                    .query_row("SELECT COUNT(*) FROM retailer_quote_cache", [], |r| {
+                        r.get(0)
+                    })
+                    .unwrap_or(0);
+                let geo = conn
+                    .query_row("SELECT COUNT(*) FROM geocode_cache", [], |r| r.get(0))
+                    .unwrap_or(0);
+                (est, mac, ret, geo)
+            } else {
+                (0, 0, 0, 0)
+            }
+        };
+        let size_bytes = fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0);
+        PersistenceStatusResponse {
+            enabled: true,
+            db_path: self.db_path.to_string_lossy().to_string(),
+            db_size_bytes: size_bytes,
+            saved_estimates_count: est_cnt,
+            cached_macro_series_count: macro_cnt,
+            cached_retailer_queries_count: ret_cnt,
+            cached_geocodes_count: geo_cnt,
+        }
+    }
+}
+
+static STORE_CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<BuilderCostStore>>>> = OnceLock::new();
+
+pub fn get_store(settings: &Settings) -> anyhow::Result<Arc<BuilderCostStore>> {
+    let raw_path = settings.resolved_app_db_path();
+    let key = fs::canonicalize(&raw_path).unwrap_or(raw_path.clone());
+    let cache = STORE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = guard.get(&key) {
+        return Ok(Arc::clone(existing));
+    }
+    let store = Arc::new(BuilderCostStore::new(&raw_path)?);
+    guard.insert(key, Arc::clone(&store));
+    Ok(store)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    fn temp_db_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("bc_test_{name}_{}.db", Uuid::new_v4()))
+    }
+
+    #[test]
+    fn estimate_id_validation_rejects_sqli_and_accepts_safe_ids() {
+        assert!(is_valid_estimate_id("est-2026_abc-123"));
+        assert!(!is_valid_estimate_id(""));
+        assert!(!is_valid_estimate_id("bad;DROP TABLE saved_estimates"));
+        assert!(!is_valid_estimate_id("../etc/passwd"));
+        assert!(!is_valid_estimate_id(&"a".repeat(81)));
+    }
+
+    #[test]
+    fn sqlite_wal_crud_caches_and_agreements_roundtrip() {
+        let db_path = temp_db_path("crud");
+        let store = BuilderCostStore::new(&db_path).expect("create store");
+
+        // Verify WAL mode and tables/indexes exist
+        {
+            let conn = store.connect().unwrap();
+            let mode: String = conn
+                .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode.to_ascii_lowercase(), "wal");
+            let fk: i64 = conn
+                .query_row("PRAGMA foreign_keys;", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(fk, 1);
+
+            let table_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN \
+                     ('bls_fred_series_cache','retailer_quote_cache','geocode_cache','saved_estimates')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(table_count, 4);
+
+            let idx_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN \
+                     ('idx_saved_estimates_updated','idx_retailer_quote_fetched')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(idx_count, 2);
+        }
+
+        // Macro series
+        let mut macro_in = HashMap::new();
+        macro_in.insert(
+            "WPU133".to_string(),
+            (365.4, "2026-02".to_string(), "bls_v2".to_string()),
+        );
+        assert_eq!(store.save_macro_series(&macro_in), 1);
+        let macro_out = store.get_macro_series(&["WPU133".to_string()], BLS_FRESH_TTL_SECONDS);
+        assert_eq!(macro_out.get("WPU133").map(|v| v.0), Some(365.4));
+
+        // Retailer snippets
+        let mut snip = HashMap::new();
+        snip.insert("title".to_string(), "2x4 Stud".to_string());
+        snip.insert("price".to_string(), "$4.25".to_string());
+        store.save_retailer_snippets("k1", "2x4 stud", "US", &[snip]);
+        let ret = store
+            .get_retailer_snippets("k1", RETAILER_FRESH_TTL_SECONDS)
+            .expect("snippets");
+        assert_eq!(ret.len(), 1);
+        assert_eq!(ret[0]["title"], "2x4 Stud");
+
+        // Geocode cache
+        store.save_geocode(
+            "Austin, TX",
+            &serde_json::json!({"country_code": "US", "latitude": 30.26}),
+        );
+        let geo = store
+            .get_geocode("  austin, tx ", GEOCODE_TTL_SECONDS)
+            .expect("geocode");
+        assert_eq!(geo["country_code"], "US");
+
+        // Estimate CRUD + compaction + agreements
+        let oversized_url = format!("data:image/png;base64,{}", "A".repeat(1_700_000));
+        let payload = serde_json::json!({
+            "estimate_id": "est-001",
+            "location": {
+                "display_name": "Lanham, MD",
+                "country_code": "US",
+                "currency_code": "USD"
+            },
+            "diagram": {
+                "filename": "plan.png",
+                "preview_data_url": oversized_url,
+                "annotated_preview_data_url": "data:image/png;base64,SMALL"
+            },
+            "building_summary": {
+                "conditioned_sqft": 2400.0
+            },
+            "tiers": {
+                "low": {"totals": {"grand_total_usd": 410000.0}},
+                "medium": {
+                    "totals": {"grand_total_usd": 495000.0},
+                    "materials": [{"id": "mat-1", "pricing_source": "live_web"}],
+                    "labor": [{"id": "lab-1", "pricing_source": "regional_baseline_fallback"}]
+                },
+                "high": {"totals": {"grand_total_usd": 590000.0}}
+            },
+            "report_certificate": {
+                "verified": true,
+                "certificate_id": "L4-AABBCCDDEEFF",
+                "report_sha256": "deadbeef"
+            }
+        });
+        assert!(store.save_estimate(&payload, "medium", 0));
+
+        let listed = store.list_estimates(30);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].estimate_id, "est-001");
+        assert!(listed[0].lean_verified);
+        assert_eq!(listed[0].live_priced_count, 1);
+        assert_eq!(listed[0].total_line_count, 2);
+
+        let fetched = store.get_estimate("est-001").expect("saved estimate");
+        assert_eq!(
+            fetched["diagram"]["preview_data_url"],
+            "data:image/png;base64,SMALL"
+        );
+
+        assert!(store.update_estimate_agreements(
+            "est-001",
+            &["mat-1".to_string(), "mat-1".to_string()],
+            &["lab-1".to_string()],
+        ));
+        let after_agree = store.get_estimate("est-001").unwrap();
+        assert_eq!(
+            after_agree["developer_agreements"]["materials"],
+            serde_json::json!(["mat-1"])
+        );
+
+        let status = store.get_status();
+        assert_eq!(status.saved_estimates_count, 1);
+        assert_eq!(status.cached_macro_series_count, 1);
+        assert_eq!(status.cached_retailer_queries_count, 1);
+        assert_eq!(status.cached_geocodes_count, 1);
+
+        assert!(store.delete_estimate("est-001"));
+        assert!(store.get_estimate("est-001").is_none());
+
+        drop(store);
+        let _ = fs::remove_file(&db_path);
+        let _ = fs::remove_file(format!("{}-wal", db_path.display()));
+        let _ = fs::remove_file(format!("{}-shm", db_path.display()));
+    }
+
+    #[test]
+    fn concurrent_update_estimate_agreements_serializes_atomically() {
+        let db_path = temp_db_path("agree_concurrent");
+        let store = Arc::new(BuilderCostStore::new(&db_path).expect("create store"));
+        let payload = serde_json::json!({
+            "estimate_id": "est-concurrent-1",
+            "location": {"display_name": "Austin, TX", "country_code": "US", "currency_code": "USD"},
+            "diagram": {"filename": "plan.png"},
+            "building_summary": {"conditioned_sqft": 2000.0},
+            "tiers": {
+                "low": {"totals": {"grand_total_usd": 300000.0}},
+                "medium": {"totals": {"grand_total_usd": 350000.0}, "materials": [], "labor": []},
+                "high": {"totals": {"grand_total_usd": 400000.0}}
+            },
+            "report_certificate": {"verified": true, "certificate_id": "L4-112233445566", "report_sha256": "abc"}
+        });
+        assert!(store.save_estimate(&payload, "medium", 0));
+
+        let mut handles = Vec::new();
+        for idx in 0..8 {
+            let st = Arc::clone(&store);
+            handles.push(std::thread::spawn(move || {
+                st.update_estimate_agreements(
+                    "est-concurrent-1",
+                    &[format!("mat-{idx}")],
+                    &[format!("lab-{idx}")],
+                )
+            }));
+        }
+        for h in handles {
+            assert!(h.join().expect("thread join"));
+        }
+        let final_est = store.get_estimate("est-concurrent-1").expect("saved");
+        assert!(final_est["developer_agreements"]["materials"].is_array());
+        assert!(final_est["developer_agreements"]["labor"].is_array());
+        assert!(!store.update_estimate_agreements(
+            "non-existent-id",
+            &["mat-1".to_string()],
+            &[],
+        ));
+
+        drop(store);
+        let _ = fs::remove_file(&db_path);
+        let _ = fs::remove_file(format!("{}-wal", db_path.display()));
+        let _ = fs::remove_file(format!("{}-shm", db_path.display()));
+    }
+}

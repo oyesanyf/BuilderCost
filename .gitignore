@@ -1,14 +1,12 @@
-# Python virtual environments & caches
-backend/.venv/
-.venv/
-venv/
+# Rust & Cargo build artifacts
+target/
+**/*.rs.bk
+
+# Legacy Python/Node cache exclusions (zero-leftover hygiene)
 __pycache__/
-*.py[cod]
-*$py.class
+*.pyc
 .pytest_cache/
-.mypy_cache/
-.ruff_cache/
-*.egg-info/
+node_modules/
 
 # Environment secrets (NEVER commit real keys!)
 .env
@@ -16,18 +14,15 @@ backend/.env
 frontend/.env
 *.local.env
 
-# Runtime SQLite RL memory & local logs
-backend/data/*.db
-backend/data/*.db-wal
-backend/data/*.db-shm
+# Runtime SQLite databases & local logs
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
 *.log
 
-# Node.js dependencies
-frontend/node_modules/
-node_modules/
-npm-debug.log*
-
-# Lean 4 build artifacts (auto-built by start.py / lake build)
+# Lean 4 build artifacts (auto-built by lake build)
 lean_validator/.lake/
 
 # OS / IDE / scratch & installer build artifacts
