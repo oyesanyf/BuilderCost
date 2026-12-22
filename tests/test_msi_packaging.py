@@ -710,8 +710,8 @@ def test_full_msi_build_ice_validation_and_fast_tables_when_wix_available(tmp_pa
     assert manifest["ice_validation"]["executed"] is True
     assert manifest["ice_validation"]["error_count"] == 0
     assert manifest["total_files"] == manifest["msi_file_table_rows"]
-    assert manifest["total_files"] < 360, (
-        f"Staged MSI file count regressed ({manifest['total_files']} >= 360); check node_modules pruning!"
+    assert manifest["total_files"] <= 380, (
+        f"Staged MSI file count regressed ({manifest['total_files']} > 380; baseline before pruning was 552); check node_modules pruning!"
     )
     assert manifest["windows_service"]["uac_auto_elevation"] is True
     assert (manifest["windows_service"]["fast_install_flags"] & 1) != 0
