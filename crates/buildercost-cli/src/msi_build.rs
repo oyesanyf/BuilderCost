@@ -80,6 +80,43 @@ impl Drop for TempDirGuard {
     }
 }
 
+/// Create an exclusive ephemeral signing directory inside the private build output directory
+/// (never using shared OS `temp_dir()`) with `create_dir` collision checks to prevent TOCTOU races.
+fn create_private_signing_workdir(output_dir: &Path, prefix: &str) -> Result<PathBuf> {
+    fs::create_dir_all(output_dir)?;
+    let pid = std::process::id();
+    for attempt in 0..32_u32 {
+        let nanos = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+        let candidate = output_dir.join(format!(".{prefix}_{pid}_{nanos}_{attempt}"));
+        match fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!(
+                        "Failed creating private signing workdir {}",
+                        candidate.display()
+                    )
+                })
+            }
+        }
+    }
+    bail!(
+        "Could not allocate unique private signing directory under {}",
+        output_dir.display()
+    )
+}
+
+fn write_exclusive_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("Failed creating exclusive signing file {}", path.display()))?;
+    std::io::Write::write_all(&mut f, bytes)?;
+    Ok(())
+}
+
 fn env_flag_truthy(name: &str) -> bool {
     std::env::var(name)
         .ok()
@@ -1850,14 +1887,9 @@ pub fn build_msi(opts: MsiBuildOptions) -> Result<(PathBuf, PathBuf, PathBuf)> {
                 dlib_path: dlib.clone(),
             };
             let metadata_json = build_trusted_signing_metadata_json(&ts_cfg)?;
-            let tmp_dir = std::env::temp_dir().join(format!(
-                "buildercost_ts_{}_{}",
-                std::process::id(),
-                Utc::now().timestamp_nanos_opt().unwrap_or_default()
-            ));
-            fs::create_dir_all(&tmp_dir)?;
+            let tmp_dir = create_private_signing_workdir(&output_dir, "buildercost_ts")?;
             let metadata_path = tmp_dir.join("trusted_signing_metadata.json");
-            fs::write(&metadata_path, metadata_json.as_bytes())?;
+            write_exclusive_file(&metadata_path, metadata_json.as_bytes())?;
             resolved_trusted_signing = Some((dlib.clone(), metadata_path));
             _temp_ts_guard = Some(TempDirGuard { dir: tmp_dir });
             println!("[MSI] Microsoft Artifact Signing configured (public-trust mode enabled).");
@@ -1870,14 +1902,9 @@ pub fn build_msi(opts: MsiBuildOptions) -> Result<(PathBuf, PathBuf, PathBuf)> {
         } else if !pfx_b64.is_empty() {
             let decoded = decode_base64(&pfx_b64)
                 .context("Failed decoding MSI_SIGN_PFX_BASE64")?;
-            let tmp_dir = std::env::temp_dir().join(format!(
-                "buildercost_sign_{}_{}",
-                std::process::id(),
-                Utc::now().timestamp_nanos_opt().unwrap_or_default()
-            ));
-            fs::create_dir_all(&tmp_dir)?;
+            let tmp_dir = create_private_signing_workdir(&output_dir, "buildercost_sign")?;
             let pfx_path = tmp_dir.join("codesign.pfx");
-            fs::write(&pfx_path, decoded)?;
+            write_exclusive_file(&pfx_path, &decoded)?;
             resolved_pfx = Some(pfx_path.clone());
             _temp_pfx_guard = Some(TempPfxGuard {
                 dir: tmp_dir,
