@@ -1,0 +1,3037 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Multipart, Path as AxumPath, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Json, Response};
+use axum::routing::{get, patch, post};
+use axum::Router;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+use tokio::sync::watch;
+use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
+use tower_http::services::ServeDir;
+use tower_http::trace::TraceLayer;
+
+use buildercost_core::ai_providers::extract_diagram_components;
+use buildercost_core::benchmarks::{
+    evaluate_benchmark_alignment, list_global_benchmarks, lookup_location_benchmark,
+};
+use buildercost_core::build_spec::apply_build_spec_to_extraction;
+use buildercost_core::config::Settings;
+use buildercost_core::diagram_loader::{
+    extract_residential_address_from_text, load_diagram_bytes, to_inspect_response,
+    MAX_DIAGRAM_BYTES,
+};
+use buildercost_core::estimator::{
+    build_tiered_estimates, recalculate_tiered_estimates_from_overrides, tier_metadata,
+    ExistingTierLines,
+};
+use buildercost_core::excel_report::build_certified_excel_workbook;
+use buildercost_core::geocoder::{geocode_location, list_supported_currencies};
+use buildercost_core::lean_bridge::{is_lean_validator_ready, validate_with_lean};
+use buildercost_core::ollama_provisioner::{
+    check_ollama_reachable, detect_host_hardware_async, get_cached_ollama_runner_health,
+    inspect_ollama, provision_ollama,
+};
+use buildercost_core::parallel::{get_worker_counts, run_in_io_pool};
+use buildercost_core::persistence::{get_store, is_valid_estimate_id};
+use buildercost_core::pricing_engine::{
+    fetch_bls_series, price_components_and_labor, resolve_static_baseline_cents,
+};
+use buildercost_core::report_verifier::verify_report_with_lean;
+use buildercost_core::rl_engine::{get_rl_engine, PricingObservation};
+use buildercost_core::room_coder::{annotate_diagram_with_room_codes, build_room_schedule};
+use buildercost_core::schemas::{
+    BuildSpecOptions, BuildingSummary, DiagramInfo, EstimateAgreementsRequest,
+    EstimateRecalculateRequest, EstimateRecalculateResponse, EstimateResponse, EstimateTiers,
+    ExcelReportRequest, GeocodeRequest, HealthResponse, LeanEstimateInput,
+    OllamaProvisionRequest, PipelineTimingInfo, PricingSource, ProvidersStatusResponse,
+    RLFeedbackItem, RLFeedbackRequest, ReportVerifyRequest, SavedEstimateListResponse,
+    TierEstimate, TierKey, ToolsProvisionRequest,
+};
+use buildercost_core::tool_provisioner::{
+    ensure_ollama_service_running, inspect_all_tools, provision_all_tools,
+};
+
+pub const REQUEST_TIMEOUT_SECONDS: u64 = 600;
+const MAX_UPLOAD_BODY_BYTES: usize = 64 * 1024 * 1024;
+
+static UUID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub fn server_crate_ready() -> bool {
+    true
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub settings: Settings,
+    pub frontend_dir: PathBuf,
+    pub frontend_port: u16,
+    pub backend_port: u16,
+    pub backend_url: String,
+}
+
+impl AppState {
+    pub fn new(
+        settings: Settings,
+        frontend_dir: PathBuf,
+        frontend_port: u16,
+        backend_port: u16,
+        backend_url: String,
+    ) -> Self {
+        Self {
+            settings,
+            frontend_dir,
+            frontend_port,
+            backend_port,
+            backend_url,
+        }
+    }
+
+    pub fn from_env(frontend_port: u16, backend_port: u16, backend_url: String) -> Self {
+        let settings = Settings::from_env();
+        let frontend_dir = resolve_frontend_dir(&settings);
+        Self {
+            settings,
+            frontend_dir,
+            frontend_port,
+            backend_port,
+            backend_url,
+        }
+    }
+}
+
+/// Resolve `frontend/public` across `FRONTEND_DIR`, `BUILDERCOST_FRONTEND_DIR`,
+/// `<exe_dir>/frontend/public`, and workspace fallback.
+pub fn resolve_frontend_dir(settings: &Settings) -> PathBuf {
+    for key in ["FRONTEND_DIR", "BUILDERCOST_FRONTEND_DIR"] {
+        if let Ok(val) = std::env::var(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                if p.is_dir() {
+                    return p;
+                }
+            }
+        }
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent();
+        while let Some(dir) = cur {
+            let cand = dir.join("frontend").join("public");
+            if cand.is_dir() {
+                return cand;
+            }
+            cur = dir.parent();
+        }
+    }
+
+    let resolved = settings.resolved_frontend_dir();
+    if resolved.is_dir() {
+        return resolved;
+    }
+
+    let ws_cand = settings.workspace_dir.join("frontend").join("public");
+    if ws_cand.is_dir() {
+        return ws_cand;
+    }
+
+    PathBuf::from("frontend").join("public")
+}
+
+fn generate_uuid_v4() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    let seq = UUID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let pid = std::process::id() as u64;
+
+    let s1 = RandomState::new();
+    let mut h1 = s1.build_hasher();
+    h1.write_u128(nanos);
+    h1.write_u64(seq);
+    h1.write_u64(pid);
+    let hi = h1.finish();
+
+    let s2 = RandomState::new();
+    let mut h2 = s2.build_hasher();
+    h2.write_u64(hi);
+    h2.write_u64(seq.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let lo = h2.finish();
+
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&hi.to_be_bytes());
+    bytes[8..].copy_from_slice(&lo.to_be_bytes());
+    bytes[6] = (bytes[6] & 0x0F) | 0x40;
+    bytes[8] = (bytes[8] & 0x3F) | 0x80;
+
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3],
+        bytes[4], bytes[5],
+        bytes[6], bytes[7],
+        bytes[8], bytes[9],
+        bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+    )
+}
+
+fn error_json(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+    (
+        status,
+        Json(json!({
+            "error": code,
+            "message": message.into(),
+        })),
+    )
+        .into_response()
+}
+
+fn is_local_default_ollama_url(raw_url: &str) -> bool {
+    let trimmed = raw_url.trim();
+    let rest = if let Some(r) = trimmed.strip_prefix("http://") {
+        r
+    } else if let Some(r) = trimmed.strip_prefix("https://") {
+        r
+    } else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let (host, port_opt) = if let Some(stripped) = authority.strip_prefix('[') {
+        if let Some(end) = stripped.find(']') {
+            let h = &stripped[..end];
+            let after = &stripped[end + 1..];
+            let p = after.strip_prefix(':').and_then(|s| s.parse::<u16>().ok());
+            (h, p)
+        } else {
+            return false;
+        }
+    } else if let Some((h, p_str)) = authority.rsplit_once(':') {
+        let p = p_str.parse::<u16>().ok();
+        (h, p)
+    } else {
+        (authority, None)
+    };
+    let is_loopback = matches!(
+        host.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    );
+    is_loopback && matches!(port_opt, None | Some(11434))
+}
+
+fn should_auto_apply_plan_address(
+    user_location: &str,
+    detected_address: Option<&str>,
+    use_diagram_address: bool,
+) -> bool {
+    if !use_diagram_address {
+        return false;
+    }
+    let Some(det) = detected_address.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let ul = user_location.trim().to_ascii_lowercase();
+    if ul.is_empty() || ul == "auto" || ul == "austin, tx, usa" {
+        return true;
+    }
+    let det_low = det.to_ascii_lowercase();
+    let replaced = ul.replace(',', " ");
+    let tokens: Vec<&str> = replaced
+        .split_whitespace()
+        .map(str::trim)
+        .filter(|t| t.len() >= 2)
+        .collect();
+    !tokens.is_empty() && tokens.iter().all(|tok| det_low.contains(tok))
+}
+
+fn parse_bool_form(raw: &str, default: bool) -> bool {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => true,
+        "0" | "false" | "no" | "off" => false,
+        _ => default,
+    }
+}
+
+fn parse_optional_json<T: serde::de::DeserializeOwned + Default>(
+    bytes: &Bytes,
+) -> Result<T, Response> {
+    if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(T::default());
+    }
+    serde_json::from_slice::<T>(bytes).map_err(|e| {
+        error_json(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            format!("Invalid JSON payload: {e}"),
+        )
+    })
+}
+
+async fn timeout_middleware(req: Request<axum::body::Body>, next: Next) -> Response {
+    match tokio::time::timeout(Duration::from_secs(REQUEST_TIMEOUT_SECONDS), next.run(req)).await {
+        Ok(resp) => resp,
+        Err(_) => error_json(
+            StatusCode::GATEWAY_TIMEOUT,
+            "BACKEND_TIMEOUT",
+            "Backend estimation request timed out while waiting for the model or pricing search. Please retry or choose a faster model.",
+        ),
+    }
+}
+
+fn build_cors_layer(state: &AppState) -> CorsLayer {
+    let mut allowed: HashSet<String> = state
+        .settings
+        .cors_origin_list()
+        .into_iter()
+        .map(|s| s.trim_end_matches('/').to_ascii_lowercase())
+        .collect();
+
+    for port in [state.frontend_port, 3000_u16] {
+        if port > 0 {
+            allowed.insert(format!("http://127.0.0.1:{port}"));
+            allowed.insert(format!("http://localhost:{port}"));
+        }
+    }
+
+    let allowed_arc = Arc::new(allowed);
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(move |origin: &HeaderValue, _req| {
+            let Ok(s) = origin.to_str() else {
+                return false;
+            };
+            let normalized = s.trim_end_matches('/').to_ascii_lowercase();
+            allowed_arc.contains(&normalized)
+        }))
+        .allow_methods(AllowMethods::mirror_request())
+        .allow_headers(AllowHeaders::mirror_request())
+        .allow_credentials(true)
+}
+
+// ============================================================================
+// HTTP Handlers (22 /api/* endpoints + /healthz)
+// ============================================================================
+
+async fn healthz_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(json!({
+        "status": "ok",
+        "port": state.frontend_port,
+        "backend_url": state.backend_url,
+    }))
+}
+
+async fn api_health_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = &state.settings;
+    let ollama_ok = check_ollama_reachable(Some(cfg), None).await;
+    let mut ollama_runner_healthy = ollama_ok;
+    let mut ollama_error = String::new();
+    if ollama_ok {
+        if let Some((healthy, err)) = get_cached_ollama_runner_health(&cfg.ollama_base_url) {
+            ollama_runner_healthy = healthy;
+            ollama_error = err;
+        }
+    }
+    let default_provider = if cfg.paid_ai_provider.trim().is_empty() {
+        "ollama".to_string()
+    } else {
+        cfg.paid_ai_provider.trim().to_string()
+    };
+
+    Json(HealthResponse {
+        status: "ok".to_string(),
+        lean_validator_ready: is_lean_validator_ready(cfg),
+        ollama_reachable: ollama_ok,
+        ollama_runner_healthy,
+        ollama_error,
+        default_ai_provider: default_provider,
+    })
+}
+
+async fn providers_status_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = &state.settings;
+    let (hw, _, _) = detect_host_hardware_async(None, None, None).await;
+    let (ollama_info, _) = inspect_ollama(Some(cfg), Some(&hw), None, true, false).await;
+    let paid_providers = cfg.paid_provider_public_status();
+    let pricing_apis = cfg.pricing_api_public_status();
+    let default_provider = if cfg.paid_ai_provider.trim().is_empty() {
+        "ollama".to_string()
+    } else {
+        cfg.paid_ai_provider.trim().to_string()
+    };
+
+    Json(ProvidersStatusResponse {
+        default_provider,
+        host_hardware: hw,
+        ollama: ollama_info,
+        paid_providers,
+        pricing_apis,
+    })
+}
+
+async fn ollama_provision_handler(
+    State(state): State<Arc<AppState>>,
+    body: Bytes,
+) -> Response {
+    let req: OllamaProvisionRequest = match parse_optional_json(&body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let cfg = &state.settings;
+
+    if is_local_default_ollama_url(&cfg.ollama_base_url)
+        && !check_ollama_reachable(Some(cfg), None).await
+    {
+        let _ = ensure_ollama_service_running(Some(cfg), true, true, None, 15, 0.5, 16).await;
+    }
+
+    let out = provision_ollama(
+        req.required_vision_model.as_deref(),
+        req.required_reasoning_model.as_deref(),
+        req.required_search_model.as_deref(),
+        req.auto_pull,
+        true,
+        true,
+        Some(cfg),
+        None,
+        None,
+    )
+    .await;
+    Json(out).into_response()
+}
+
+async fn tools_status_handler(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let cfg = &state.settings;
+    let status = inspect_all_tools(
+        Some(cfg),
+        None,
+        Some(&cfg.workspace_dir),
+        true,
+        false,
+    )
+    .await;
+    Json(status)
+}
+
+async fn tools_provision_handler(
+    State(state): State<Arc<AppState>>,
+    body: Bytes,
+) -> Response {
+    let req: ToolsProvisionRequest = match parse_optional_json(&body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let cfg = &state.settings;
+    let res = provision_all_tools(
+        req.auto_install,
+        req.auto_start_ollama,
+        req.auto_pull_models,
+        req.build_lean,
+        Some(cfg),
+        None,
+        Some(&cfg.workspace_dir),
+        20,
+        0.5,
+    )
+    .await;
+    Json(res).into_response()
+}
+
+async fn currencies_handler() -> impl IntoResponse {
+    Json(list_supported_currencies())
+}
+
+async fn benchmarks_handler() -> impl IntoResponse {
+    Json(json!({
+        "benchmarks": list_global_benchmarks(None)
+    }))
+}
+
+async fn rl_status_handler(State(state): State<Arc<AppState>>) -> Response {
+    let cfg = state.settings.clone();
+    match run_in_io_pool(move || {
+        let eng = get_rl_engine(Some(&cfg))?;
+        Ok::<_, anyhow::Error>(eng.get_status())
+    })
+    .await
+    {
+        Ok(Ok(status)) => Json(status).into_response(),
+        Ok(Err(e)) | Err(e) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "RL_ENGINE_ERROR",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn rl_feedback_handler(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<RLFeedbackRequest>,
+) -> Response {
+    if let Err(msg) = body.validate() {
+        return error_json(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_ERROR", msg);
+    }
+    let cfg = state.settings.clone();
+    match run_in_io_pool(move || {
+        let eng = get_rl_engine(Some(&cfg))?;
+        Ok::<_, anyhow::Error>(eng.apply_user_feedback(
+            &body.estimate_id,
+            body.rating,
+            &body.extraction_note,
+            &body.price_corrections,
+            resolve_static_baseline_cents,
+        ))
+    })
+    .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(e)) | Err(e) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "RL_ENGINE_ERROR",
+            e.to_string(),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct RlExportQuery {
+    #[serde(default = "default_min_reward")]
+    min_reward: f64,
+}
+
+fn default_min_reward() -> f64 {
+    0.25
+}
+
+async fn rl_export_handler(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<RlExportQuery>,
+) -> Response {
+    let cfg = state.settings.clone();
+    let min_reward = query.min_reward;
+    match run_in_io_pool(move || {
+        let eng = get_rl_engine(Some(&cfg))?;
+        Ok::<_, anyhow::Error>(eng.export_verified_trajectories_jsonl(min_reward))
+    })
+    .await
+    {
+        Ok(Ok(payload)) => {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/x-ndjson"),
+            );
+            headers.insert(
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_static(
+                    "attachment; filename=\"buildercost_rl_trajectories.jsonl\"",
+                ),
+            );
+            (StatusCode::OK, headers, payload).into_response()
+        }
+        Ok(Err(e)) | Err(e) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "RL_ENGINE_ERROR",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn persistence_status_handler(State(state): State<Arc<AppState>>) -> Response {
+    let cfg = state.settings.clone();
+    match run_in_io_pool(move || {
+        let store = get_store(&cfg)?;
+        Ok::<_, anyhow::Error>(store.get_status())
+    })
+    .await
+    {
+        Ok(Ok(st)) => Json(st).into_response(),
+        Ok(Err(e)) | Err(e) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "PERSISTENCE_ERROR",
+            e.to_string(),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct ListEstimatesQuery {
+    #[serde(default = "default_list_limit")]
+    limit: usize,
+}
+
+fn default_list_limit() -> usize {
+    30
+}
+
+async fn list_estimates_handler(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<ListEstimatesQuery>,
+) -> Response {
+    let cfg = state.settings.clone();
+    let limit = query.limit;
+    match run_in_io_pool(move || {
+        let store = get_store(&cfg)?;
+        Ok::<_, anyhow::Error>(store.list_estimates(limit))
+    })
+    .await
+    {
+        Ok(Ok(estimates)) => Json(SavedEstimateListResponse {
+            count: estimates.len(),
+            estimates,
+        })
+        .into_response(),
+        Ok(Err(e)) | Err(e) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "PERSISTENCE_ERROR",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn get_saved_estimate_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath(estimate_id): AxumPath<String>,
+) -> Response {
+    if !is_valid_estimate_id(&estimate_id) {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ESTIMATE_ID",
+            "Invalid estimate identifier format.",
+        );
+    }
+    let cfg = state.settings.clone();
+    let id_clone = estimate_id.clone();
+    match run_in_io_pool(move || {
+        let store = get_store(&cfg)?;
+        Ok::<_, anyhow::Error>(store.get_estimate(&id_clone))
+    })
+    .await
+    {
+        Ok(Ok(Some(saved))) => (StatusCode::OK, Json(saved)).into_response(),
+        Ok(Ok(None)) => error_json(
+            StatusCode::NOT_FOUND,
+            "ESTIMATE_NOT_FOUND",
+            "Saved estimate was not found in SQLite storage.",
+        ),
+        Ok(Err(e)) | Err(e) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "PERSISTENCE_ERROR",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn patch_estimate_agreements_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath(estimate_id): AxumPath<String>,
+    Json(body): Json<EstimateAgreementsRequest>,
+) -> Response {
+    if !is_valid_estimate_id(&estimate_id) {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ESTIMATE_ID",
+            "Invalid estimate identifier format.",
+        );
+    }
+    let agreed_mats_count = body
+        .agreed_materials
+        .iter()
+        .collect::<HashSet<_>>()
+        .len();
+    let agreed_labs_count = body.agreed_labor.iter().collect::<HashSet<_>>().len();
+
+    let cfg = state.settings.clone();
+    let id_clone = estimate_id.clone();
+    let mats = body.agreed_materials;
+    let labs = body.agreed_labor;
+    match run_in_io_pool(move || {
+        let store = get_store(&cfg)?;
+        Ok::<_, anyhow::Error>(store.update_estimate_agreements(&id_clone, &mats, &labs))
+    })
+    .await
+    {
+        Ok(Ok(true)) => Json(json!({
+            "saved": true,
+            "estimate_id": estimate_id,
+            "agreed_materials_count": agreed_mats_count,
+            "agreed_labor_count": agreed_labs_count,
+        }))
+        .into_response(),
+        Ok(Ok(false)) => error_json(
+            StatusCode::NOT_FOUND,
+            "ESTIMATE_NOT_FOUND",
+            "Saved estimate was not found in SQLite storage.",
+        ),
+        Ok(Err(e)) | Err(e) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "PERSISTENCE_ERROR",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn delete_saved_estimate_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath(estimate_id): AxumPath<String>,
+) -> Response {
+    if !is_valid_estimate_id(&estimate_id) {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ESTIMATE_ID",
+            "Invalid estimate identifier format.",
+        );
+    }
+    let cfg = state.settings.clone();
+    let id_clone = estimate_id.clone();
+    match run_in_io_pool(move || {
+        let store = get_store(&cfg)?;
+        Ok::<_, anyhow::Error>(store.delete_estimate(&id_clone))
+    })
+    .await
+    {
+        Ok(Ok(true)) => Json(json!({
+            "deleted": true,
+            "estimate_id": estimate_id,
+        }))
+        .into_response(),
+        Ok(Ok(false)) => error_json(
+            StatusCode::NOT_FOUND,
+            "ESTIMATE_NOT_FOUND",
+            "Saved estimate was not found in SQLite storage.",
+        ),
+        Ok(Err(e)) | Err(e) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "PERSISTENCE_ERROR",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn inspect_diagram_handler(mut multipart: Multipart) -> Response {
+    let mut diagram_filename = String::from("diagram.png");
+    let mut diagram_bytes: Option<Vec<u8>> = None;
+
+    loop {
+        match multipart.next_field().await {
+            Ok(Some(field)) => {
+                if field.name() == Some("diagram") {
+                    if let Some(fname) = field.file_name() {
+                        if !fname.trim().is_empty() {
+                            diagram_filename = fname.to_string();
+                        }
+                    }
+                    match field.bytes().await {
+                        Ok(b) => {
+                            if b.len() > MAX_DIAGRAM_BYTES {
+                                return error_json(
+                                    StatusCode::PAYLOAD_TOO_LARGE,
+                                    "DIAGRAM_TOO_LARGE",
+                                    format!(
+                                        "Diagram file exceeds maximum size of {} MB.",
+                                        MAX_DIAGRAM_BYTES / (1024 * 1024)
+                                    ),
+                                );
+                            }
+                            diagram_bytes = Some(b.to_vec());
+                            break;
+                        }
+                        Err(e) => {
+                            let status = if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                                StatusCode::PAYLOAD_TOO_LARGE
+                            } else {
+                                StatusCode::BAD_REQUEST
+                            };
+                            return error_json(
+                                status,
+                                "INVALID_DIAGRAM_FILE",
+                                format!("Failed reading uploaded diagram: {e}"),
+                            );
+                        }
+                    }
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                let status = if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                return error_json(
+                    status,
+                    "INVALID_DIAGRAM_FILE",
+                    format!("Malformed multipart upload: {e}"),
+                );
+            }
+        }
+    }
+
+    let Some(raw_bytes) = diagram_bytes else {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "MISSING_DIAGRAM_FILE",
+            "Missing required 'diagram' file field.",
+        );
+    };
+
+    match run_in_io_pool(move || load_diagram_bytes(&diagram_filename, &raw_bytes)).await {
+        Ok(Ok(loaded)) => Json(to_inspect_response(&loaded)).into_response(),
+        Ok(Err(exc)) => {
+            let status = StatusCode::from_u16(exc.status_code).unwrap_or(StatusCode::BAD_REQUEST);
+            error_json(status, &exc.error_code, exc.message)
+        }
+        Err(e) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DIAGRAM_PROCESSING_ERROR",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn geocode_handler(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<GeocodeRequest>,
+) -> impl IntoResponse {
+    let loc = geocode_location(
+        &body.location,
+        &body.display_currency,
+        Some(&state.settings),
+        None,
+        true,
+    )
+    .await;
+    Json(loc)
+}
+
+async fn validate_lean_handler(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<LeanEstimateInput>,
+) -> Response {
+    let result = validate_with_lean(&body, &state.settings).await;
+    let status = if result.valid {
+        StatusCode::OK
+    } else {
+        StatusCode::UNPROCESSABLE_ENTITY
+    };
+    (status, Json(result)).into_response()
+}
+
+async fn verify_report_handler(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ReportVerifyRequest>,
+) -> Response {
+    let cert = verify_report_with_lean(
+        &body.estimate_id,
+        &body.building_summary,
+        &body.location,
+        &body.tiers,
+        None,
+        &state.settings,
+    )
+    .await;
+    let status = if cert.verified {
+        StatusCode::OK
+    } else {
+        StatusCode::UNPROCESSABLE_ENTITY
+    };
+    (status, Json(cert)).into_response()
+}
+
+async fn export_excel_report_handler(
+    State(state): State<Arc<AppState>>,
+    Json(mut body): Json<ExcelReportRequest>,
+) -> Response {
+    let cert = verify_report_with_lean(
+        &body.estimate_id,
+        &body.building_summary,
+        &body.location,
+        &body.tiers,
+        None,
+        &state.settings,
+    )
+    .await;
+
+    if !cert.verified {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "error": "LEAN4_REPORT_VERIFICATION_FAILED",
+                "message": "Refusing to issue a certified Excel report because Lean 4 verification failed.",
+                "certificate": cert,
+            })),
+        )
+            .into_response();
+    }
+
+    let tier_key = match body.active_tier.trim().to_ascii_lowercase().as_str() {
+        "low" => "low",
+        "high" => "high",
+        _ => "medium",
+    };
+    body.active_tier = tier_key.to_string();
+
+    let safe_id: String = body
+        .estimate_id
+        .chars()
+        .take(12)
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+        .collect();
+    let safe_id = if safe_id.is_empty() {
+        "estimate".to_string()
+    } else {
+        safe_id
+    };
+    let filename = format!("BuilderCost_Certified_{tier_key}_{safe_id}.xlsx");
+
+    let cert_for_worker = cert.clone();
+    let xlsx_bytes = match run_in_io_pool(move || build_certified_excel_workbook(&body, &cert_for_worker))
+        .await
+    {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(e)) | Err(e) => {
+            return error_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "EXCEL_EXPORT_ERROR",
+                e.to_string(),
+            );
+        }
+    };
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+    );
+    if let Ok(cd) = HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")) {
+        headers.insert(header::CONTENT_DISPOSITION, cd);
+    }
+    headers.insert("X-Lean4-Verified", HeaderValue::from_static("true"));
+    if let Ok(cid) = HeaderValue::from_str(&cert.certificate_id) {
+        headers.insert("X-Lean4-Certificate-Id", cid);
+    }
+    if let Ok(sha) = HeaderValue::from_str(&cert.report_sha256) {
+        headers.insert("X-Report-SHA256", sha);
+    }
+
+    (StatusCode::OK, headers, xlsx_bytes).into_response()
+}
+
+async fn recalculate_estimate_handler(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<EstimateRecalculateRequest>,
+) -> Response {
+    if let Err(msg) = body.validate() {
+        return error_json(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_ERROR", msg);
+    }
+    let cfg = &state.settings;
+
+    let mat_overrides: HashMap<String, (Option<f64>, Option<f64>)> = body
+        .material_edits
+        .iter()
+        .map(|ov| (ov.id.clone(), (ov.quantity, ov.adjusted_unit_cost_usd)))
+        .collect();
+    let lab_overrides: HashMap<String, (Option<f64>, Option<f64>)> = body
+        .labor_edits
+        .iter()
+        .map(|ov| (ov.id.clone(), (ov.hours, ov.adjusted_hourly_rate_usd)))
+        .collect();
+
+    let resolved_overhead_bps = body
+        .overhead_bps
+        .unwrap_or(body.tiers.medium.totals.overhead_bps);
+    if !(0..=5000).contains(&resolved_overhead_bps) {
+        return error_json(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "VALIDATION_ERROR",
+            format!("overhead_bps must be in 0..=5000, got {resolved_overhead_bps}"),
+        );
+    }
+
+    let existing_lines = ExistingTierLines {
+        low_materials: &body.tiers.low.materials,
+        low_labor: &body.tiers.low.labor,
+        medium_materials: &body.tiers.medium.materials,
+        medium_labor: &body.tiers.medium.labor,
+        high_materials: &body.tiers.high.materials,
+        high_labor: &body.tiers.high.labor,
+    };
+
+    let recalc = recalculate_tiered_estimates_from_overrides(
+        &body.building_summary,
+        &body.location,
+        &existing_lines,
+        body.active_tier,
+        resolved_overhead_bps,
+        &mat_overrides,
+        &lab_overrides,
+    );
+
+    let (lean_low, lean_med, lean_high) = tokio::join!(
+        validate_with_lean(&recalc.tiers.low.lean_input, cfg),
+        validate_with_lean(&recalc.tiers.medium.lean_input, cfg),
+        validate_with_lean(&recalc.tiers.high.lean_input, cfg),
+    );
+
+    for (tier_name, lean_res) in [
+        ("low", &lean_low),
+        ("medium", &lean_med),
+        ("high", &lean_high),
+    ] {
+        if !lean_res.valid {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({
+                    "error": "LEAN_VALIDATION_FAILED",
+                    "message": format!("Lean 4 rejected recalculated {tier_name}-tier estimate."),
+                    "lean_validation": lean_res,
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    let tiers_payload = EstimateTiers {
+        low: TierEstimate {
+            tier: TierKey::Low,
+            label: tier_metadata(TierKey::Low).0.to_string(),
+            description: tier_metadata(TierKey::Low).1.to_string(),
+            materials: recalc.tiers.low.materials.clone(),
+            labor: recalc.tiers.low.labor.clone(),
+            totals: recalc.tiers.low.totals.clone(),
+            lean_validation: lean_low.clone(),
+        },
+        medium: TierEstimate {
+            tier: TierKey::Medium,
+            label: tier_metadata(TierKey::Medium).0.to_string(),
+            description: tier_metadata(TierKey::Medium).1.to_string(),
+            materials: recalc.tiers.medium.materials.clone(),
+            labor: recalc.tiers.medium.labor.clone(),
+            totals: recalc.tiers.medium.totals.clone(),
+            lean_validation: lean_med.clone(),
+        },
+        high: TierEstimate {
+            tier: TierKey::High,
+            label: tier_metadata(TierKey::High).0.to_string(),
+            description: tier_metadata(TierKey::High).1.to_string(),
+            materials: recalc.tiers.high.materials.clone(),
+            labor: recalc.tiers.high.labor.clone(),
+            totals: recalc.tiers.high.totals.clone(),
+            lean_validation: lean_high.clone(),
+        },
+    };
+
+    let mut precomputed = BTreeMap::new();
+    precomputed.insert("low".to_string(), lean_low);
+    precomputed.insert("medium".to_string(), lean_med);
+    precomputed.insert("high".to_string(), lean_high);
+
+    let report_cert = verify_report_with_lean(
+        &body.estimate_id,
+        &body.building_summary,
+        &body.location,
+        &tiers_payload,
+        Some(&precomputed),
+        cfg,
+    )
+    .await;
+
+    let benchmark_comp = evaluate_benchmark_alignment(
+        &body.location,
+        body.building_summary.conditioned_sqft,
+        &tiers_payload.low.totals,
+        &tiers_payload.medium.totals,
+        &tiers_payload.high.totals,
+        &tiers_payload.low.materials,
+        &tiers_payload.medium.materials,
+        &tiers_payload.high.materials,
+        &tiers_payload.low.labor,
+        &tiers_payload.medium.labor,
+        &tiers_payload.high.labor,
+        None,
+        None,
+    );
+
+    let mut rl_updates_applied = 0_usize;
+    if body.teach_rl && !recalc.rl_corrections.is_empty() && cfg.enable_continuous_rl {
+        let cfg_clone = cfg.clone();
+        let est_id = body.estimate_id.clone();
+        let fb_items: Vec<RLFeedbackItem> = recalc
+            .rl_corrections
+            .into_iter()
+            .map(|c| RLFeedbackItem {
+                name: c.name,
+                category: c.category,
+                unit: c.unit,
+                actual_unit_usd: c.actual_unit_usd,
+                static_baseline_usd: Some(c.static_baseline_usd),
+                country_code: Some(c.country_code),
+            })
+            .collect();
+        if let Ok(Ok(fb)) = run_in_io_pool(move || {
+            let eng = get_rl_engine(Some(&cfg_clone))?;
+            Ok::<_, anyhow::Error>(eng.apply_user_feedback(
+                &est_id,
+                None,
+                "",
+                &fb_items,
+                resolve_static_baseline_cents,
+            ))
+        })
+        .await
+        {
+            rl_updates_applied = fb.pricing_updates_applied;
+        }
+    }
+
+    let active_res = match body.active_tier {
+        TierKey::Low => &tiers_payload.low,
+        TierKey::Medium => &tiers_payload.medium,
+        TierKey::High => &tiers_payload.high,
+    };
+
+    let recalc_response = EstimateRecalculateResponse {
+        estimate_id: body.estimate_id.clone(),
+        active_tier: body.active_tier,
+        materials: active_res.materials.clone(),
+        labor: active_res.labor.clone(),
+        totals: active_res.totals.clone(),
+        lean_validation: active_res.lean_validation.clone(),
+        tiers: tiers_payload,
+        report_certificate: report_cert,
+        benchmark_comparison: Some(benchmark_comp),
+        overrides_applied: recalc.overrides_applied,
+        rl_updates_applied,
+    };
+
+    let cfg_store = cfg.clone();
+    let est_id_save = body.estimate_id.clone();
+    if let (Ok(resp_val), Ok(bs_val), Ok(loc_val)) = (
+        serde_json::to_value(&recalc_response),
+        serde_json::to_value(&body.building_summary),
+        serde_json::to_value(&body.location),
+    ) {
+        let _ = run_in_io_pool(move || {
+            if let Ok(store) = get_store(&cfg_store) {
+                store.update_estimate_recalculation(&est_id_save, &resp_val, &bs_val, &loc_val);
+            }
+        })
+        .await;
+    }
+
+    Json(recalc_response).into_response()
+}
+
+#[derive(Default)]
+struct EstimateFormFields {
+    diagram_filename: String,
+    diagram_bytes: Option<Vec<u8>>,
+    location: String,
+    ai_provider: String,
+    ai_api_key: String,
+    ai_model: String,
+    ai_base_url: String,
+    auto_pull_ollama: bool,
+    overhead_bps: i64,
+    allow_live_pricing: bool,
+    use_diagram_address: bool,
+    reconcile_full_takeoff: bool,
+    display_currency: String,
+    structure_type: String,
+    rebar_spec: String,
+    ceiling_type: String,
+    roofing_type: String,
+    doors_type: String,
+    windows_type: String,
+    plumbing_type: String,
+    electrical_type: String,
+    permit_scope: String,
+    debris_scope: String,
+    override_area: String,
+    override_area_unit: String,
+    override_stories: String,
+    bls_api_key: String,
+    fred_api_key: String,
+    census_api_key: String,
+    google_cse_api_key: String,
+    google_cse_cx: String,
+    geoapify_api_key: String,
+    opencage_api_key: String,
+    exchangerate_api_key: String,
+    serpapi_api_key: String,
+    serper_api_key: String,
+    brave_search_api_key: String,
+    tavily_api_key: String,
+    exa_api_key: String,
+    onebuild_api_key: String,
+}
+
+impl EstimateFormFields {
+    fn new_with_defaults() -> Self {
+        Self {
+            diagram_filename: "diagram.png".to_string(),
+            diagram_bytes: None,
+            location: String::new(),
+            ai_provider: "ollama".to_string(),
+            ai_api_key: String::new(),
+            ai_model: String::new(),
+            ai_base_url: String::new(),
+            auto_pull_ollama: true,
+            overhead_bps: 1500,
+            allow_live_pricing: true,
+            use_diagram_address: true,
+            reconcile_full_takeoff: true,
+            display_currency: "AUTO".to_string(),
+            structure_type: "auto".to_string(),
+            rebar_spec: "auto".to_string(),
+            ceiling_type: "auto".to_string(),
+            roofing_type: "auto".to_string(),
+            doors_type: "auto".to_string(),
+            windows_type: "auto".to_string(),
+            plumbing_type: "auto".to_string(),
+            electrical_type: "auto".to_string(),
+            permit_scope: "auto".to_string(),
+            debris_scope: "auto".to_string(),
+            override_area: String::new(),
+            override_area_unit: "sq_ft".to_string(),
+            override_stories: String::new(),
+            bls_api_key: String::new(),
+            fred_api_key: String::new(),
+            census_api_key: String::new(),
+            google_cse_api_key: String::new(),
+            google_cse_cx: String::new(),
+            geoapify_api_key: String::new(),
+            opencage_api_key: String::new(),
+            exchangerate_api_key: String::new(),
+            serpapi_api_key: String::new(),
+            serper_api_key: String::new(),
+            brave_search_api_key: String::new(),
+            tavily_api_key: String::new(),
+            exa_api_key: String::new(),
+            onebuild_api_key: String::new(),
+        }
+    }
+}
+
+async fn estimate_handler(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> Response {
+    let mut form = EstimateFormFields::new_with_defaults();
+
+    loop {
+        match multipart.next_field().await {
+            Ok(Some(field)) => {
+                let name = field.name().unwrap_or("").to_string();
+                if name == "diagram" {
+                    if let Some(fname) = field.file_name() {
+                        if !fname.trim().is_empty() {
+                            form.diagram_filename = fname.to_string();
+                        }
+                    }
+                    match field.bytes().await {
+                        Ok(b) => {
+                            if b.len() > MAX_DIAGRAM_BYTES {
+                                return error_json(
+                                    StatusCode::PAYLOAD_TOO_LARGE,
+                                    "DIAGRAM_TOO_LARGE",
+                                    format!(
+                                        "Diagram file exceeds maximum size of {} MB.",
+                                        MAX_DIAGRAM_BYTES / (1024 * 1024)
+                                    ),
+                                );
+                            }
+                            form.diagram_bytes = Some(b.to_vec());
+                        }
+                        Err(e) => {
+                            let status = if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                                StatusCode::PAYLOAD_TOO_LARGE
+                            } else {
+                                StatusCode::BAD_REQUEST
+                            };
+                            return error_json(
+                                status,
+                                "INVALID_DIAGRAM_FILE",
+                                format!("Failed reading uploaded diagram: {e}"),
+                            );
+                        }
+                    }
+                    continue;
+                }
+
+                let text = match field.text().await {
+                    Ok(t) => t,
+                    Err(e) => {
+                        return error_json(
+                            StatusCode::BAD_REQUEST,
+                            "INVALID_FORM_FIELD",
+                            format!("Failed reading form field '{name}': {e}"),
+                        );
+                    }
+                };
+
+                match name.as_str() {
+                    "location" => form.location = text,
+                    "ai_provider" => form.ai_provider = text,
+                    "ai_api_key" => form.ai_api_key = text,
+                    "ai_model" => form.ai_model = text,
+                    "ai_base_url" => form.ai_base_url = text,
+                    "auto_pull_ollama" => {
+                        form.auto_pull_ollama = parse_bool_form(&text, form.auto_pull_ollama)
+                    }
+                    "overhead_bps" => {
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            match trimmed.parse::<i64>() {
+                                Ok(v) if (0..=5000).contains(&v) => form.overhead_bps = v,
+                                Ok(v) => {
+                                    return error_json(
+                                        StatusCode::UNPROCESSABLE_ENTITY,
+                                        "VALIDATION_ERROR",
+                                        format!("overhead_bps must be in 0..=5000, got {v}"),
+                                    );
+                                }
+                                Err(_) => {
+                                    return error_json(
+                                        StatusCode::UNPROCESSABLE_ENTITY,
+                                        "VALIDATION_ERROR",
+                                        format!("Invalid integer for overhead_bps: '{trimmed}'"),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    "allow_live_pricing" => {
+                        form.allow_live_pricing = parse_bool_form(&text, form.allow_live_pricing)
+                    }
+                    "use_diagram_address" => {
+                        form.use_diagram_address = parse_bool_form(&text, form.use_diagram_address)
+                    }
+                    "reconcile_full_takeoff" => {
+                        form.reconcile_full_takeoff =
+                            parse_bool_form(&text, form.reconcile_full_takeoff)
+                    }
+                    "display_currency" => form.display_currency = text,
+                    "structure_type" => form.structure_type = text,
+                    "rebar_spec" => form.rebar_spec = text,
+                    "ceiling_type" => form.ceiling_type = text,
+                    "roofing_type" => form.roofing_type = text,
+                    "doors_type" => form.doors_type = text,
+                    "windows_type" => form.windows_type = text,
+                    "plumbing_type" => form.plumbing_type = text,
+                    "electrical_type" => form.electrical_type = text,
+                    "permit_scope" => form.permit_scope = text,
+                    "debris_scope" => form.debris_scope = text,
+                    "override_area" => form.override_area = text,
+                    "override_area_unit" => form.override_area_unit = text,
+                    "override_stories" => form.override_stories = text,
+                    "bls_api_key" => form.bls_api_key = text,
+                    "fred_api_key" => form.fred_api_key = text,
+                    "census_api_key" => form.census_api_key = text,
+                    "google_cse_api_key" => form.google_cse_api_key = text,
+                    "google_cse_cx" => form.google_cse_cx = text,
+                    "geoapify_api_key" => form.geoapify_api_key = text,
+                    "opencage_api_key" => form.opencage_api_key = text,
+                    "exchangerate_api_key" => form.exchangerate_api_key = text,
+                    "serpapi_api_key" => form.serpapi_api_key = text,
+                    "serper_api_key" => form.serper_api_key = text,
+                    "brave_search_api_key" => form.brave_search_api_key = text,
+                    "tavily_api_key" => form.tavily_api_key = text,
+                    "exa_api_key" => form.exa_api_key = text,
+                    "onebuild_api_key" => form.onebuild_api_key = text,
+                    _ => {}
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                let status = if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                return error_json(
+                    status,
+                    "INVALID_MULTIPART_REQUEST",
+                    format!("Malformed multipart request: {e}"),
+                );
+            }
+        }
+    }
+
+    let Some(raw_bytes) = form.diagram_bytes else {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "MISSING_DIAGRAM_FILE",
+            "Missing required 'diagram' file field.",
+        );
+    };
+
+    let cfg = &state.settings;
+    // Apply optional per-request pricing, geocoding & FX API keys in memory ONLY.
+    let mut effective_cfg = cfg.clone();
+    if !form.bls_api_key.trim().is_empty() {
+        effective_cfg.bls_api_key = form.bls_api_key.trim().to_string();
+    }
+    if !form.fred_api_key.trim().is_empty() {
+        effective_cfg.fred_api_key = form.fred_api_key.trim().to_string();
+    }
+    if !form.census_api_key.trim().is_empty() {
+        effective_cfg.census_api_key = form.census_api_key.trim().to_string();
+    }
+    if !form.google_cse_api_key.trim().is_empty() {
+        effective_cfg.google_cse_api_key = form.google_cse_api_key.trim().to_string();
+    }
+    if !form.google_cse_cx.trim().is_empty() {
+        effective_cfg.google_cse_cx = form.google_cse_cx.trim().to_string();
+    }
+    if !form.geoapify_api_key.trim().is_empty() {
+        effective_cfg.geoapify_api_key = form.geoapify_api_key.trim().to_string();
+    }
+    if !form.opencage_api_key.trim().is_empty() {
+        effective_cfg.opencage_api_key = form.opencage_api_key.trim().to_string();
+    }
+    if !form.exchangerate_api_key.trim().is_empty() {
+        effective_cfg.exchangerate_api_key = form.exchangerate_api_key.trim().to_string();
+    }
+    if !form.serpapi_api_key.trim().is_empty() {
+        effective_cfg.serpapi_api_key = form.serpapi_api_key.trim().to_string();
+    }
+    if !form.serper_api_key.trim().is_empty() {
+        effective_cfg.serper_api_key = form.serper_api_key.trim().to_string();
+    }
+    if !form.brave_search_api_key.trim().is_empty() {
+        effective_cfg.brave_search_api_key = form.brave_search_api_key.trim().to_string();
+    }
+    if !form.tavily_api_key.trim().is_empty() {
+        effective_cfg.tavily_api_key = form.tavily_api_key.trim().to_string();
+    }
+    if !form.exa_api_key.trim().is_empty() {
+        effective_cfg.exa_api_key = form.exa_api_key.trim().to_string();
+    }
+    if !form.onebuild_api_key.trim().is_empty() {
+        effective_cfg.onebuild_api_key = form.onebuild_api_key.trim().to_string();
+    }
+
+    let t_total_start = Instant::now();
+    let t_diag_start = Instant::now();
+    let diagram_filename_clone = form.diagram_filename.clone();
+    let loaded_diagram = match run_in_io_pool(move || {
+        load_diagram_bytes(&diagram_filename_clone, &raw_bytes)
+    })
+    .await
+    {
+        Ok(Ok(d)) => d,
+        Ok(Err(exc)) => {
+            let status = StatusCode::from_u16(exc.status_code).unwrap_or(StatusCode::BAD_REQUEST);
+            return error_json(status, &exc.error_code, exc.message);
+        }
+        Err(e) => {
+            return error_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DIAGRAM_PROCESSING_ERROR",
+                e.to_string(),
+            );
+        }
+    };
+    let diagram_ms = t_diag_start.elapsed().as_millis() as u64;
+
+    let mut detected_addr = loaded_diagram.detected_address.clone();
+    let mut address_auto_applied = should_auto_apply_plan_address(
+        &form.location,
+        detected_addr.as_deref(),
+        form.use_diagram_address,
+    );
+    let effective_location_query = if address_auto_applied {
+        detected_addr
+            .clone()
+            .unwrap_or_else(|| "Austin, TX, USA".to_string())
+    } else if !form.location.trim().is_empty() {
+        form.location.trim().to_string()
+    } else if let Some(ref addr) = detected_addr {
+        addr.clone()
+    } else {
+        "Austin, TX, USA".to_string()
+    };
+
+    let parsed_area = {
+        let trimmed = form.override_area.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            match trimmed.parse::<f64>() {
+                Ok(v) if v.is_finite() && v > 0.0 => Some(v),
+                _ => {
+                    return error_json(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "VALIDATION_ERROR",
+                        format!("override_area must be a positive finite number, got '{trimmed}'"),
+                    );
+                }
+            }
+        }
+    };
+    let parsed_stories = {
+        let trimmed = form.override_stories.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            match trimmed.parse::<i64>() {
+                Ok(s) => Some(s),
+                Err(_) => {
+                    return error_json(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "VALIDATION_ERROR",
+                        format!("Invalid integer for override_stories: '{trimmed}'"),
+                    );
+                }
+            }
+        }
+    };
+
+    let norm_currency = {
+        let up = form.display_currency.trim().to_ascii_uppercase();
+        if up.is_empty() {
+            "AUTO".to_string()
+        } else {
+            up
+        }
+    };
+    let norm_spec = |raw: &str| -> String {
+        let t = raw.trim();
+        if t.is_empty() {
+            "auto".to_string()
+        } else {
+            t.to_ascii_lowercase()
+        }
+    };
+    let candidate_spec = BuildSpecOptions {
+        display_currency: norm_currency,
+        structure_type: norm_spec(&form.structure_type),
+        rebar_spec: norm_spec(&form.rebar_spec),
+        ceiling_type: norm_spec(&form.ceiling_type),
+        roofing_type: norm_spec(&form.roofing_type),
+        doors_type: norm_spec(&form.doors_type),
+        windows_type: norm_spec(&form.windows_type),
+        plumbing_type: norm_spec(&form.plumbing_type),
+        electrical_type: norm_spec(&form.electrical_type),
+        permit_scope: norm_spec(&form.permit_scope),
+        debris_scope: norm_spec(&form.debris_scope),
+        override_area: parsed_area,
+        override_area_unit: if form.override_area_unit.trim().is_empty() {
+            "sq_ft".to_string()
+        } else {
+            form.override_area_unit.trim().to_ascii_lowercase()
+        },
+        override_stories: parsed_stories,
+    };
+    if let Err(msg) = candidate_spec.validate() {
+        return error_json(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_ERROR", msg);
+    }
+    let build_spec = candidate_spec;
+
+    let effective_provider = if !form.ai_provider.trim().is_empty() {
+        form.ai_provider.trim().to_ascii_lowercase()
+    } else if !cfg.paid_ai_provider.trim().is_empty() {
+        cfg.paid_ai_provider.trim().to_ascii_lowercase()
+    } else {
+        "ollama".to_string()
+    };
+
+    if effective_provider == "ollama"
+        && form.auto_pull_ollama
+        && form.ai_base_url.trim().is_empty()
+        && is_local_default_ollama_url(&cfg.ollama_base_url)
+        && !check_ollama_reachable(Some(cfg), None).await
+    {
+        let _ = ensure_ollama_service_running(Some(cfg), true, true, None, 15, 0.5, 16).await;
+    }
+
+    let rl_engine = if cfg.enable_continuous_rl {
+        let cfg_rl = cfg.clone();
+        run_in_io_pool(move || get_rl_engine(Some(&cfg_rl)).ok())
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+
+    let rl_policy = if let Some(ref eng) = rl_engine {
+        let eng_c = Arc::clone(eng);
+        let pages = loaded_diagram.page_count;
+        let stype = build_spec.structure_type.clone();
+        run_in_io_pool(move || eng_c.select_extraction_policy(pages, &stype, "US"))
+            .await
+            .ok()
+    } else {
+        None
+    };
+
+    let rl_addendum = rl_policy
+        .as_ref()
+        .map(|p| p.prompt_addendum.clone())
+        .unwrap_or_default();
+
+    let ai_fut = async {
+        let t0 = Instant::now();
+        let res = extract_diagram_components(
+            &loaded_diagram,
+            &form.ai_provider,
+            &form.ai_api_key,
+            &form.ai_model,
+            &form.ai_base_url,
+            form.auto_pull_ollama,
+            Some(&build_spec),
+            &rl_addendum,
+            Some(cfg),
+            None,
+        )
+        .await;
+        res.map(|ok| (ok, t0.elapsed().as_millis() as u64))
+    };
+
+    let geo_fut = async {
+        let t0 = Instant::now();
+        let res = geocode_location(
+            &effective_location_query,
+            &build_spec.display_currency,
+            Some(&effective_cfg),
+            None,
+            form.allow_live_pricing,
+        )
+        .await;
+        (res, t0.elapsed().as_millis() as u64)
+    };
+
+    let bls_fut = async {
+        if form.allow_live_pricing {
+            let _ = fetch_bls_series(Some(&effective_cfg), None, true).await;
+        }
+    };
+
+    let (ai_res, (mut loc_result, mut geocode_ms), _) = tokio::join!(ai_fut, geo_fut, bls_fut);
+
+    let (extraction, ai_ms) = match ai_res {
+        Ok(pair) => pair,
+        Err(exc) => {
+            let status =
+                StatusCode::from_u16(exc.status_code).unwrap_or(StatusCode::BAD_GATEWAY);
+            return error_json(status, &exc.error_code, exc.message);
+        }
+    };
+
+    if detected_addr.is_none() {
+        if let Some(ref ai_addr) = extraction.data.building_summary.detected_address {
+            let cleaned = extract_residential_address_from_text(ai_addr)
+                .unwrap_or_else(|| ai_addr.trim().to_string());
+            if cleaned.len() >= 8 {
+                detected_addr = Some(cleaned.clone());
+                if should_auto_apply_plan_address(
+                    &form.location,
+                    detected_addr.as_deref(),
+                    form.use_diagram_address,
+                ) {
+                    address_auto_applied = true;
+                    let t_regeo = Instant::now();
+                    loc_result = geocode_location(
+                        &cleaned,
+                        &build_spec.display_currency,
+                        Some(&effective_cfg),
+                        None,
+                        form.allow_live_pricing,
+                    )
+                    .await;
+                    geocode_ms += t_regeo.elapsed().as_millis() as u64;
+                }
+            }
+        }
+    }
+
+    let regional_bench = lookup_location_benchmark(&loc_result, None);
+    let (synthesized_data, applied_spec) = apply_build_spec_to_extraction(
+        &extraction.data,
+        Some(&build_spec),
+        &loc_result,
+        form.reconcile_full_takeoff,
+        loaded_diagram.permit_specs.as_ref(),
+        regional_bench.mandatory_fire_sprinkler,
+    );
+
+    let t_price_start = Instant::now();
+    let search_model = extraction
+        .provider_used
+        .search_model
+        .as_deref()
+        .or(extraction.provider_used.reasoning_model.as_deref());
+    let (priced_materials, priced_labor) = price_components_and_labor(
+        &synthesized_data.components,
+        &synthesized_data.labor_hints,
+        form.allow_live_pricing,
+        Some(&effective_cfg),
+        None,
+        None,
+        true,
+        Some(&loc_result),
+        &extraction.provider_used.provider,
+        search_model,
+        &form.ai_api_key,
+        &form.ai_base_url,
+        true,
+    )
+    .await;
+    let pricing_ms = t_price_start.elapsed().as_millis() as u64;
+
+    let mut building_summary = BuildingSummary {
+        building_type: synthesized_data.building_summary.building_type,
+        stories: synthesized_data.building_summary.stories,
+        footprint_sqft: synthesized_data.building_summary.footprint_sqft,
+        conditioned_sqft: synthesized_data.building_summary.conditioned_sqft,
+        dimensions_ft: synthesized_data.building_summary.dimensions_ft,
+        rooms: synthesized_data.building_summary.rooms,
+        vision_notes: synthesized_data.building_summary.vision_notes,
+        detected_address: synthesized_data.building_summary.detected_address,
+    };
+    if building_summary.detected_address.is_none() {
+        building_summary.detected_address = detected_addr.clone();
+    }
+
+    let tiered_calcs = build_tiered_estimates(
+        &building_summary,
+        &loc_result,
+        &priced_materials,
+        &priced_labor,
+        form.overhead_bps,
+    );
+
+    let t_lean_start = Instant::now();
+    let room_fut = async {
+        let Some(preview_img) = loaded_diagram.preview_image.clone() else {
+            return (Vec::new(), None);
+        };
+        let rooms = building_summary.rooms.clone();
+        let cond_sqft = building_summary.conditioned_sqft;
+        let stories = building_summary.stories;
+        run_in_io_pool(move || {
+            let schedule = build_room_schedule(&rooms, cond_sqft, stories, &preview_img);
+            let annotated = annotate_diagram_with_room_codes(&preview_img, &schedule).ok();
+            (schedule, annotated)
+        })
+        .await
+        .unwrap_or_else(|_| (Vec::new(), None))
+    };
+
+    let (lean_low, lean_med, lean_high, (room_schedule, annotated_preview_url)) = tokio::join!(
+        validate_with_lean(&tiered_calcs.low.lean_input, cfg),
+        validate_with_lean(&tiered_calcs.medium.lean_input, cfg),
+        validate_with_lean(&tiered_calcs.high.lean_input, cfg),
+        room_fut,
+    );
+    let lean_ms = t_lean_start.elapsed().as_millis() as u64;
+
+    for (tier_name, lean_res) in [
+        ("medium", &lean_med),
+        ("low", &lean_low),
+        ("high", &lean_high),
+    ] {
+        if !lean_res.valid {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({
+                    "error": "LEAN_VALIDATION_FAILED",
+                    "message": format!("Lean 4 formal validation rejected the {tier_name}-tier components or cost arithmetic."),
+                    "lean_validation": lean_res,
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    let estimate_id = generate_uuid_v4();
+    let computed = &tiered_calcs.medium;
+    let tiers_payload = EstimateTiers {
+        low: TierEstimate {
+            tier: TierKey::Low,
+            label: tier_metadata(TierKey::Low).0.to_string(),
+            description: tier_metadata(TierKey::Low).1.to_string(),
+            materials: tiered_calcs.low.materials.clone(),
+            labor: tiered_calcs.low.labor.clone(),
+            totals: tiered_calcs.low.totals.clone(),
+            lean_validation: lean_low.clone(),
+        },
+        medium: TierEstimate {
+            tier: TierKey::Medium,
+            label: tier_metadata(TierKey::Medium).0.to_string(),
+            description: tier_metadata(TierKey::Medium).1.to_string(),
+            materials: computed.materials.clone(),
+            labor: computed.labor.clone(),
+            totals: computed.totals.clone(),
+            lean_validation: lean_med.clone(),
+        },
+        high: TierEstimate {
+            tier: TierKey::High,
+            label: tier_metadata(TierKey::High).0.to_string(),
+            description: tier_metadata(TierKey::High).1.to_string(),
+            materials: tiered_calcs.high.materials.clone(),
+            labor: tiered_calcs.high.labor.clone(),
+            totals: tiered_calcs.high.totals.clone(),
+            lean_validation: lean_high.clone(),
+        },
+    };
+
+    let mut precomputed = BTreeMap::new();
+    precomputed.insert("low".to_string(), lean_low);
+    precomputed.insert("medium".to_string(), lean_med.clone());
+    precomputed.insert("high".to_string(), lean_high);
+
+    let report_cert = verify_report_with_lean(
+        &estimate_id,
+        &building_summary,
+        &loc_result,
+        &tiers_payload,
+        Some(&precomputed),
+        cfg,
+    )
+    .await;
+
+    let mut permit_drivers = loaded_diagram
+        .permit_specs
+        .as_ref()
+        .map(|p| p.detected_drivers.clone())
+        .unwrap_or_default();
+    if regional_bench.mandatory_fire_sprinkler
+        && !permit_drivers
+            .iter()
+            .any(|d| d.to_ascii_lowercase().contains("nfpa 13d"))
+    {
+        permit_drivers
+            .push("Jurisdiction-Mandated NFPA 13D Residential Fire Sprinkler System".to_string());
+    }
+
+    let benchmark_comp = evaluate_benchmark_alignment(
+        &loc_result,
+        building_summary.conditioned_sqft,
+        &tiers_payload.low.totals,
+        &tiers_payload.medium.totals,
+        &tiers_payload.high.totals,
+        &tiers_payload.low.materials,
+        &tiers_payload.medium.materials,
+        &tiers_payload.high.materials,
+        &tiers_payload.low.labor,
+        &tiers_payload.medium.labor,
+        &tiers_payload.high.labor,
+        Some(&permit_drivers),
+        None,
+    );
+
+    let rl_step = if let (Some(eng), Some(policy)) = (rl_engine, rl_policy) {
+        let live_observations: Vec<PricingObservation> = priced_materials
+            .iter()
+            .filter(|pm| {
+                matches!(
+                    pm.pricing_source,
+                    PricingSource::LiveWeb | PricingSource::LiveApi
+                )
+            })
+            .map(|pm| PricingObservation {
+                category: pm.category.clone(),
+                unit: pm.unit.clone(),
+                static_baseline_cents: if pm.static_baseline_cents > 0 {
+                    pm.static_baseline_cents
+                } else {
+                    pm.base_unit_cost_cents
+                },
+                observed_unit_cents: pm.base_unit_cost_cents,
+                observed_low_cents: pm.low_unit_cost_cents,
+                observed_high_cents: pm.high_unit_cost_cents,
+                source: pm.pricing_source.as_str().to_string(),
+            })
+            .collect();
+
+        let mats_json: Vec<Value> = computed
+            .materials
+            .iter()
+            .filter_map(|m| serde_json::to_value(m).ok())
+            .collect();
+        let labs_json: Vec<Value> = computed
+            .labor
+            .iter()
+            .filter_map(|l| serde_json::to_value(l).ok())
+            .collect();
+
+        let est_id_rl = estimate_id.clone();
+        let fname_rl = loaded_diagram.filename.clone();
+        let fmt_rl = loaded_diagram.format.clone();
+        let pages_rl = loaded_diagram.page_count;
+        let sel_page_rl = loaded_diagram.selected_page;
+        let cc_rl = loc_result.country_code.clone();
+        let ccy_rl = loc_result.currency_code.clone();
+        let prov_rl = extraction.provider_used.provider.clone();
+        let vis_rl = extraction.provider_used.vision_model.clone();
+        let reas_rl = extraction.provider_used.reasoning_model.clone();
+        let retries_rl = extraction.repair_retries;
+        let sqft_rl = building_summary.conditioned_sqft;
+        let lean_ok_rl = report_cert.verified;
+        let grand_rl = computed.totals.grand_total_usd;
+        let bench_ok_rl = benchmark_comp.in_benchmark_range;
+
+        run_in_io_pool(move || {
+            eng.record_estimate_episode(
+                &est_id_rl,
+                &fname_rl,
+                &fmt_rl,
+                pages_rl,
+                sel_page_rl,
+                &cc_rl,
+                &ccy_rl,
+                &prov_rl,
+                vis_rl.as_deref(),
+                reas_rl.as_deref(),
+                &policy,
+                retries_rl,
+                sqft_rl,
+                &mats_json,
+                &labs_json,
+                &live_observations,
+                lean_ok_rl,
+                grand_rl,
+                bench_ok_rl,
+            )
+        })
+        .await
+        .ok()
+    } else {
+        None
+    };
+
+    let total_ms = t_total_start.elapsed().as_millis() as u64;
+    let workers = get_worker_counts();
+
+    let response_obj = EstimateResponse {
+        estimate_id,
+        diagram: DiagramInfo {
+            filename: loaded_diagram.filename,
+            format: loaded_diagram.format,
+            page_count: loaded_diagram.page_count,
+            selected_page: loaded_diagram.selected_page,
+            preview_data_url: loaded_diagram.preview_data_url,
+            annotated_preview_data_url: annotated_preview_url,
+            image_quality: loaded_diagram.image_quality,
+            detected_address: detected_addr,
+            address_auto_applied,
+            permit_specs: loaded_diagram.permit_specs,
+            room_schedule,
+        },
+        ai_provider_used: extraction.provider_used,
+        building_summary,
+        location: loc_result,
+        materials: computed.materials.clone(),
+        labor: computed.labor.clone(),
+        totals: computed.totals.clone(),
+        pricing_summary: computed.pricing_summary.clone(),
+        lean_validation: lean_med,
+        tiers: Some(tiers_payload),
+        build_spec_applied: applied_spec,
+        report_certificate: Some(report_cert),
+        timing: Some(PipelineTimingInfo {
+            diagram_ms,
+            ai_ms,
+            geocode_ms,
+            pricing_ms,
+            lean_ms,
+            total_ms,
+            process_workers: *workers.get("process_workers").unwrap_or(&4),
+            parallel_mode: "multiprocess".to_string(),
+        }),
+        rl_step,
+        benchmark_comparison: Some(benchmark_comp),
+    };
+
+    let cfg_save = cfg.clone();
+    if let Ok(resp_val) = serde_json::to_value(&response_obj) {
+        let _ = run_in_io_pool(move || {
+            if let Ok(store) = get_store(&cfg_save) {
+                store.save_estimate(&resp_val, "medium", 0);
+            }
+        })
+        .await;
+    }
+
+    Json(response_obj).into_response()
+}
+
+// ============================================================================
+// Router Builders & Dual-Listener Server
+// ============================================================================
+
+fn build_api_routes(state: Arc<AppState>) -> Router {
+    let cors = build_cors_layer(&state);
+    Router::new()
+        .route("/api/health", get(api_health_handler))
+        .route("/api/providers/status", get(providers_status_handler))
+        .route(
+            "/api/providers/ollama/provision",
+            post(ollama_provision_handler),
+        )
+        .route("/api/tools/status", get(tools_status_handler))
+        .route("/api/tools/provision", post(tools_provision_handler))
+        .route("/api/currencies", get(currencies_handler))
+        .route("/api/benchmarks", get(benchmarks_handler))
+        .route("/api/rl/status", get(rl_status_handler))
+        .route("/api/rl/feedback", post(rl_feedback_handler))
+        .route("/api/rl/export", get(rl_export_handler))
+        .route("/api/persistence/status", get(persistence_status_handler))
+        .route("/api/estimates", get(list_estimates_handler))
+        .route(
+            "/api/estimates/{estimate_id}",
+            get(get_saved_estimate_handler).delete(delete_saved_estimate_handler),
+        )
+        .route(
+            "/api/estimates/{estimate_id}/agreements",
+            patch(patch_estimate_agreements_handler),
+        )
+        .route("/api/diagram/inspect", post(inspect_diagram_handler))
+        .route("/api/geocode", post(geocode_handler))
+        .route("/api/validate-lean", post(validate_lean_handler))
+        .route("/api/report/verify", post(verify_report_handler))
+        .route("/api/report/excel", post(export_excel_report_handler))
+        .route("/api/estimate/recalculate", post(recalculate_estimate_handler))
+        .route("/api/estimate", post(estimate_handler))
+        .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES))
+        .layer(middleware::from_fn(timeout_middleware))
+        .layer(cors)
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+pub fn build_backend_router(state: Arc<AppState>) -> Router {
+    build_api_routes(state)
+}
+
+pub fn build_frontend_router(state: Arc<AppState>) -> Router {
+    let static_service =
+        ServeDir::new(&state.frontend_dir).append_index_html_on_directories(true);
+    let api_router = build_api_routes(state.clone());
+
+    Router::new()
+        .route("/healthz", get(healthz_handler))
+        .with_state(state)
+        .merge(api_router)
+        .fallback_service(static_service)
+}
+
+pub async fn serve_dual_listeners(
+    backend_listener: TcpListener,
+    frontend_listener: TcpListener,
+    state: Arc<AppState>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> anyhow::Result<()> {
+    let backend_router = build_backend_router(state.clone());
+    let frontend_router = build_frontend_router(state);
+
+    let mut shutdown_b = shutdown_rx.clone();
+    let backend_srv = axum::serve(
+        backend_listener,
+        backend_router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        while !*shutdown_b.borrow() {
+            if shutdown_b.changed().await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let frontend_srv = axum::serve(
+        frontend_listener,
+        frontend_router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        while !*shutdown_rx.borrow() {
+            if shutdown_rx.changed().await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let (res_b, res_f) = tokio::join!(backend_srv, frontend_srv);
+    res_b?;
+    res_f?;
+    Ok(())
+}
+
+/// Convenience helper for verifying static UI directory existence.
+pub fn has_static_ui(dir: &Path) -> bool {
+    dir.join("index.html").is_file() && dir.join("app.js").is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use axum::http::{Method, Request};
+    use buildercost_core::schemas::{
+        LeanComponentInput, LeanLaborInput, LocationResponse, PricingSource, RetailerQuote, TierKey,
+        ValidationResult,
+    };
+    use tower::ServiceExt;
+
+    fn test_settings(tmp_dir: &Path) -> Settings {
+        let mut s = Settings::from_env();
+        s.data_dir_override = tmp_dir.to_string_lossy().to_string();
+        s.app_db_path = tmp_dir.join("buildercost.db").to_string_lossy().to_string();
+        s.rl_db_path = tmp_dir.join("rl_memory.db").to_string_lossy().to_string();
+        s.ollama_base_url = "http://127.0.0.1:1".to_string();
+        s
+    }
+
+    fn test_state(tmp_dir: &Path) -> Arc<AppState> {
+        let settings = test_settings(tmp_dir);
+        let frontend_dir = resolve_frontend_dir(&settings);
+        Arc::new(AppState::new(
+            settings,
+            frontend_dir,
+            3000,
+            8000,
+            "http://127.0.0.1:8000".to_string(),
+        ))
+    }
+
+    async fn read_body_json(resp: Response) -> Value {
+        let bytes = to_bytes(resp.into_body(), 16 * 1024 * 1024)
+            .await
+            .expect("body bytes");
+        serde_json::from_slice(&bytes).expect("valid json body")
+    }
+
+    fn build_multipart_diagram(boundary: &str, filename: &str, content_type: &str, data: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        body.extend_from_slice(
+            format!(
+                "Content-Disposition: form-data; name=\"diagram\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(data);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        body
+    }
+
+    fn golden_valid_lean_input() -> LeanEstimateInput {
+        LeanEstimateInput {
+            footprint_sqft_milli: 1_400_000,
+            conditioned_sqft_milli: 2_400_000,
+            stories: 2,
+            material_multiplier_bps: 9800,
+            labor_multiplier_bps: 9500,
+            overhead_bps: 1000,
+            material_adjusted_total_cents: 200_160,
+            labor_adjusted_total_cents: 1_280_000,
+            subtotal_adjusted_cents: 1_480_160,
+            overhead_cents: 148_016,
+            grand_total_cents: 1_628_176,
+            components: vec![LeanComponentInput {
+                name: "2x4 SPF Framing Lumber".to_string(),
+                category: "framing".to_string(),
+                unit: "stud".to_string(),
+                qty_milli: 480_000,
+                base_unit_cost_cents: 425,
+                adjusted_unit_cost_cents: 417,
+                adjusted_total_cents: 200_160,
+            }],
+            labor: vec![LeanLaborInput {
+                trade: "Rough Carpentry & Framing".to_string(),
+                hours_milli: 320_000,
+                base_hourly_rate_cents: 4211,
+                adjusted_hourly_rate_cents: 4000,
+                adjusted_total_cents: 1_280_000,
+            }],
+        }
+    }
+
+    fn golden_building_and_tiers(
+        settings: &Settings,
+    ) -> (BuildingSummary, LocationResponse, EstimateTiers) {
+        let loc = LocationResponse {
+            query: "Austin, TX".into(),
+            display_name: "Austin, Texas, United States".into(),
+            country_code: "US".into(),
+            latitude: 30.2672,
+            longitude: -97.7431,
+            geocode_source: "gazetteer".into(),
+            material_multiplier: 0.98,
+            material_multiplier_bps: 9800,
+            labor_multiplier: 0.95,
+            labor_multiplier_bps: 9500,
+            currency_code: "USD".into(),
+            native_currency_code: "USD".into(),
+            fx_rate_from_usd: 1.0,
+            fx_source: "usd_base".into(),
+        };
+        let bs = BuildingSummary {
+            building_type: "Single-Family Residential".into(),
+            stories: 2,
+            footprint_sqft: 1400.0,
+            conditioned_sqft: 2400.0,
+            dimensions_ft: "40 x 35".into(),
+            rooms: vec!["Living Room".into(), "Kitchen".into()],
+            vision_notes: String::new(),
+            detected_address: None,
+        };
+        let mats = vec![buildercost_core::estimator::PricedMaterial {
+            name: "2x4 SPF Framing Lumber".into(),
+            category: "framing".into(),
+            specification: String::new(),
+            quantity: 480.0,
+            unit: "stud".into(),
+            base_unit_cost_cents: 425,
+            pricing_source: PricingSource::RegionalBaselineFallback,
+            source_name: "baseline".into(),
+            source_url: None,
+            fallback_reason: None,
+            low_unit_cost_cents: None,
+            high_unit_cost_cents: None,
+            retailer_quotes: Vec::<RetailerQuote>::new(),
+            search_model_used: None,
+            static_baseline_cents: 425,
+        }];
+        let labs = vec![buildercost_core::estimator::PricedLabor {
+            trade: "Rough Carpentry & Framing".into(),
+            hours: 320.0,
+            base_hourly_rate_cents: 4211,
+            pricing_source: PricingSource::RegionalBaselineFallback,
+            source_name: "baseline".into(),
+            source_url: None,
+            fallback_reason: None,
+        }];
+        let calc = build_tiered_estimates(&bs, &loc, &mats, &labs, 1000);
+        let dummy_val = ValidationResult {
+            valid: true,
+            exit_code: 0,
+            lean_version: "4.36.0".into(),
+            theorem_ref: "BuilderCost.validateEstimate_sound".into(),
+            checked_invariants: vec![],
+            errors: vec![],
+            computed: None,
+        };
+        let _ = settings;
+        let tiers = EstimateTiers {
+            low: TierEstimate {
+                tier: TierKey::Low,
+                label: tier_metadata(TierKey::Low).0.into(),
+                description: tier_metadata(TierKey::Low).1.into(),
+                materials: calc.low.materials.clone(),
+                labor: calc.low.labor.clone(),
+                totals: calc.low.totals.clone(),
+                lean_validation: dummy_val.clone(),
+            },
+            medium: TierEstimate {
+                tier: TierKey::Medium,
+                label: tier_metadata(TierKey::Medium).0.into(),
+                description: tier_metadata(TierKey::Medium).1.into(),
+                materials: calc.medium.materials.clone(),
+                labor: calc.medium.labor.clone(),
+                totals: calc.medium.totals.clone(),
+                lean_validation: dummy_val.clone(),
+            },
+            high: TierEstimate {
+                tier: TierKey::High,
+                label: tier_metadata(TierKey::High).0.into(),
+                description: tier_metadata(TierKey::High).1.into(),
+                materials: calc.high.materials.clone(),
+                labor: calc.high.labor.clone(),
+                totals: calc.high.totals.clone(),
+                lean_validation: dummy_val,
+            },
+        };
+        (bs, loc, tiers)
+    }
+
+    #[tokio::test]
+    async fn healthz_and_static_ui_and_readonly_gets() {
+        let tmp = std::env::temp_dir().join(format!("bc_srv_ro_{}", generate_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let state = test_state(&tmp);
+        let app = build_frontend_router(state.clone());
+
+        // /healthz
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri("/healthz").body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let hz = read_body_json(resp).await;
+        assert_eq!(hz["status"], "ok");
+        assert_eq!(hz["port"], 3000);
+        assert_eq!(hz["backend_url"], "http://127.0.0.1:8000");
+
+        // Static UI files
+        for (path, expected_ct) in [
+            ("/", "text/html"),
+            ("/index.html", "text/html"),
+            ("/app.js", "javascript"),
+            ("/styles.css", "text/css"),
+            ("/favicon.ico", "icon"),
+        ] {
+            let r = app
+                .clone()
+                .oneshot(Request::builder().uri(path).body(axum::body::Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK, "static path {path}");
+            let ct = r
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert!(
+                ct.to_ascii_lowercase().contains(expected_ct) || path == "/favicon.ico",
+                "unexpected content-type '{ct}' for {path}"
+            );
+        }
+
+        // Read-only GET endpoints
+        let h = app
+            .clone()
+            .oneshot(Request::builder().uri("/api/health").body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(h.status(), StatusCode::OK);
+        let hj = read_body_json(h).await;
+        assert_eq!(hj["status"], "ok");
+        assert_eq!(hj["lean_validator_ready"], true);
+        assert_eq!(hj["default_ai_provider"], "ollama");
+
+        let cur = app
+            .clone()
+            .oneshot(Request::builder().uri("/api/currencies").body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(cur.status(), StatusCode::OK);
+        let cur_j = read_body_json(cur).await;
+        assert_eq!(cur_j.as_array().unwrap().len(), 34);
+
+        let bmk = app
+            .clone()
+            .oneshot(Request::builder().uri("/api/benchmarks").body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(bmk.status(), StatusCode::OK);
+        let bmk_j = read_body_json(bmk).await;
+        assert!(bmk_j["benchmarks"].as_array().unwrap().len() >= 25);
+
+        let prov = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/providers/status")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(prov.status(), StatusCode::OK);
+
+        let tools = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/tools/status")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tools.status(), StatusCode::OK);
+        let tools_j = read_body_json(tools).await;
+        assert_eq!(tools_j["python_env"]["ready"], true);
+        assert_eq!(tools_j["node_frontend"]["ready"], true);
+        assert_eq!(tools_j["lean4"]["ready"], true);
+
+        let rl_st = app
+            .clone()
+            .oneshot(Request::builder().uri("/api/rl/status").body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(rl_st.status(), StatusCode::OK);
+
+        let rl_exp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/rl/export?min_reward=0.25")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rl_exp.status(), StatusCode::OK);
+
+        let per_st = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/persistence/status")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(per_st.status(), StatusCode::OK);
+
+        let est_ls = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/estimates?limit=30")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(est_ls.status(), StatusCode::OK);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn diagram_inspect_and_geocode_and_lean_and_sha256_and_excel() {
+        let tmp = std::env::temp_dir().join(format!("bc_srv_full_{}", generate_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let state = test_state(&tmp);
+        let app = build_backend_router(state.clone());
+
+        let fixtures_dir = state.settings.workspace_dir.join("tests").join("fixtures");
+
+        // 1. Corrupt diagram -> 400
+        let corrupt = std::fs::read(fixtures_dir.join("corrupt_fake.png")).unwrap();
+        let boundary = "----BuilderCostTestBoundary1234";
+        let mp_corrupt = build_multipart_diagram(boundary, "corrupt_fake.png", "image/png", &corrupt);
+        let r_corrupt = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/diagram/inspect")
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(axum::body::Body::from(mp_corrupt))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_corrupt.status(), StatusCode::BAD_REQUEST);
+        let ej = read_body_json(r_corrupt).await;
+        assert_eq!(ej["error"], "INVALID_DIAGRAM_FILE");
+
+        // 2. Valid fixtures
+        for (fname, mime, expected_fmt) in [
+            ("sample_house_2story.png", "image/png", "png"),
+            ("sample_cottage_1story.jpg", "image/jpeg", "jpg"),
+            ("sample_modern_townhome.webp", "image/webp", "webp"),
+            ("sample_house_plan.pdf", "application/pdf", "pdf"),
+        ] {
+            let bytes = std::fs::read(fixtures_dir.join(fname)).unwrap();
+            let mp = build_multipart_diagram(boundary, fname, mime, &bytes);
+            let r = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri("/api/diagram/inspect")
+                        .header(
+                            header::CONTENT_TYPE,
+                            format!("multipart/form-data; boundary={boundary}"),
+                        )
+                        .body(axum::body::Body::from(mp))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r.status(), StatusCode::OK, "fixture {fname}");
+            let j = read_body_json(r).await;
+            assert_eq!(j["format"], expected_fmt);
+            assert!(j["preview_data_url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/png;base64,"));
+        }
+
+        // 3. POST /api/geocode
+        let r_geo = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/geocode")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&json!({"location": "Austin, TX", "display_currency": "AUTO"})).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_geo.status(), StatusCode::OK);
+        let geo_j = read_body_json(r_geo).await;
+        assert_eq!(geo_j["country_code"], "US");
+        assert_eq!(geo_j["currency_code"], "USD");
+
+        // 4. POST /api/validate-lean (200 & 422)
+        let valid_lean = golden_valid_lean_input();
+        let r_lean_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/validate-lean")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(serde_json::to_vec(&valid_lean).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_lean_ok.status(), StatusCode::OK);
+        assert_eq!(read_body_json(r_lean_ok).await["valid"], true);
+
+        let mut bad_lean = valid_lean.clone();
+        bad_lean.grand_total_cents += 1;
+        let r_lean_bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/validate-lean")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(serde_json::to_vec(&bad_lean).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_lean_bad.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(read_body_json(r_lean_bad).await["valid"], false);
+
+        // 5. POST /api/report/verify -> bit-for-bit Python golden SHA-256!
+        let (bs, loc, tiers) = golden_building_and_tiers(&state.settings);
+        let verify_req = ReportVerifyRequest {
+            estimate_id: "est-123".to_string(),
+            building_summary: bs.clone(),
+            location: loc.clone(),
+            tiers: tiers.clone(),
+        };
+        let r_ver = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/report/verify")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(serde_json::to_vec(&verify_req).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_ver.status(), StatusCode::OK);
+        let ver_j = read_body_json(r_ver).await;
+        assert_eq!(ver_j["verified"], true);
+        assert_eq!(ver_j["all_tiers_verified"], true);
+        assert_eq!(ver_j["tier_ordering_verified"], true);
+        assert_eq!(
+            ver_j["report_sha256"],
+            "8d58aac7d4fcb6fc73bf34848b77064f9eb9ece7201bc594c0a0699e3b2a49f4"
+        );
+
+        let mut bad_tiers = tiers.clone();
+        bad_tiers.medium.totals.grand_total_cents += 1;
+        let bad_ver_req = ReportVerifyRequest {
+            estimate_id: "est-123".to_string(),
+            building_summary: bs.clone(),
+            location: loc.clone(),
+            tiers: bad_tiers.clone(),
+        };
+        let r_ver_bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/report/verify")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(serde_json::to_vec(&bad_ver_req).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_ver_bad.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 6. POST /api/report/excel (200 .xlsx & 422 tampered)
+        let excel_req = ExcelReportRequest {
+            estimate_id: "est-123".to_string(),
+            active_tier: "medium".to_string(),
+            building_summary: bs.clone(),
+            location: loc.clone(),
+            tiers: tiers.clone(),
+            diagram: None,
+            benchmark_comparison: None,
+            rl_learning: None,
+        };
+        let r_xls = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/report/excel")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(serde_json::to_vec(&excel_req).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_xls.status(), StatusCode::OK);
+        assert_eq!(
+            r_xls.headers().get("X-Lean4-Verified").and_then(|v| v.to_str().ok()),
+            Some("true")
+        );
+        let sha_hdr = r_xls
+            .headers()
+            .get("X-Report-SHA256")
+            .and_then(|v| v.to_str().ok())
+            .unwrap();
+        assert_eq!(
+            sha_hdr,
+            "8d58aac7d4fcb6fc73bf34848b77064f9eb9ece7201bc594c0a0699e3b2a49f4"
+        );
+        let xls_bytes = to_bytes(r_xls.into_body(), 16 * 1024 * 1024).await.unwrap();
+        assert!(xls_bytes.starts_with(b"PK\x03\x04"), "xlsx must be ZIP/PK magic");
+
+        let bad_excel_req = ExcelReportRequest {
+            estimate_id: "est-123".to_string(),
+            active_tier: "medium".to_string(),
+            building_summary: bs.clone(),
+            location: loc.clone(),
+            tiers: bad_tiers,
+            diagram: None,
+            benchmark_comparison: None,
+            rl_learning: None,
+        };
+        let r_xls_bad = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/report/excel")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(serde_json::to_vec(&bad_excel_req).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_xls_bad.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let xls_bad_j = read_body_json(r_xls_bad).await;
+        assert_eq!(xls_bad_j["error"], "LEAN4_REPORT_VERIFICATION_FAILED");
+        assert_eq!(xls_bad_j["certificate"]["verified"], false);
+
+        // 7. POST /api/estimate/recalculate -> persists to SQLite, then CRUD & RL feedback
+        let first_mat_id = tiers.medium.materials[0].id.clone();
+        let recalc_req = EstimateRecalculateRequest {
+            estimate_id: "est-crud-001".to_string(),
+            active_tier: TierKey::Medium,
+            building_summary: bs,
+            location: loc,
+            tiers,
+            overhead_bps: Some(1200),
+            material_edits: vec![buildercost_core::schemas::MaterialEditOverride {
+                id: first_mat_id.clone(),
+                quantity: Some(500.0),
+                adjusted_unit_cost_usd: Some(5.00),
+                agreed: true,
+            }],
+            labor_edits: vec![],
+            teach_rl: true,
+        };
+        let r_rec = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/estimate/recalculate")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(serde_json::to_vec(&recalc_req).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_rec.status(), StatusCode::OK);
+        let rec_j = read_body_json(r_rec).await;
+        assert_eq!(rec_j["overrides_applied"], 1);
+        assert_eq!(rec_j["report_certificate"]["verified"], true);
+
+        // CRUD: GET /api/estimates/bad! -> 400
+        let r_bad_id = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/estimates/bad!id")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_bad_id.status(), StatusCode::BAD_REQUEST);
+
+        // GET /api/estimates/missing-999 -> 404
+        let r_miss = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/estimates/missing-999")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_miss.status(), StatusCode::NOT_FOUND);
+
+        // GET /api/estimates/est-crud-001 -> 200
+        let r_get = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/estimates/est-crud-001")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_get.status(), StatusCode::OK);
+
+        // PATCH /api/estimates/est-crud-001/agreements -> 200
+        let r_patch = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PATCH)
+                    .uri("/api/estimates/est-crud-001/agreements")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&json!({
+                            "agreed_materials": [first_mat_id, first_mat_id],
+                            "agreed_labor": []
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_patch.status(), StatusCode::OK);
+        let patch_j = read_body_json(r_patch).await;
+        assert_eq!(patch_j["saved"], true);
+        assert_eq!(patch_j["agreed_materials_count"], 1);
+
+        // POST /api/rl/feedback -> 200
+        let r_fb = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/rl/feedback")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&json!({
+                            "estimate_id": "est-crud-001",
+                            "rating": 5,
+                            "extraction_note": "Clean lumber takeoff",
+                            "price_corrections": []
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_fb.status(), StatusCode::OK);
+        assert_eq!(read_body_json(r_fb).await["extraction_lesson_stored"], true);
+
+        // DELETE /api/estimates/est-crud-001 -> 200, then 404
+        let r_del = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/api/estimates/est-crud-001")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_del.status(), StatusCode::OK);
+        assert_eq!(read_body_json(r_del).await["deleted"], true);
+
+        let r_del2 = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/api/estimates/est-crud-001")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_del2.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn estimate_post_multipart_with_mock_ollama_end_to_end() {
+        let mock_app = Router::new()
+            .route(
+                "/api/tags",
+                get(|| async {
+                    Json(json!({
+                        "models": [
+                            {"name": "moondream:latest", "size": 1_000_000_000_u64},
+                            {"name": "qwen2.5:7b", "size": 4_000_000_000_u64}
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/api/show",
+                post(|| async {
+                    Json(json!({
+                        "capabilities": ["completion", "vision"],
+                        "details": {
+                            "parameter_size": "7B",
+                            "quantization_level": "Q4_K_M",
+                            "family": "qwen2"
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/api/generate",
+                post(|| async { Json(json!({"response": "ok"})) }),
+            )
+            .route(
+                "/api/chat",
+                post(|Json(body): Json<Value>| async move {
+                    let has_images = body
+                        .pointer("/messages/0/images")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|a| !a.is_empty());
+                    if has_images {
+                        Json(json!({
+                            "message": {
+                                "content": "Two-story residential floor plan, 40 x 35 ft, 2400 sq ft conditioned, 1400 sq ft footprint."
+                            }
+                        }))
+                    } else {
+                        Json(json!({
+                            "message": {
+                                "content": serde_json::json!({
+                                    "building_summary": {
+                                        "building_type": "Single-Family Residential",
+                                        "stories": 2,
+                                        "footprint_sqft": 1400.0,
+                                        "conditioned_sqft": 2400.0,
+                                        "dimensions_ft": "40 x 35",
+                                        "rooms": ["Living Room", "Kitchen", "3 Bedrooms", "2 Baths"],
+                                        "vision_notes": "Mock Ollama vision extraction"
+                                    },
+                                    "components": [
+                                        {
+                                            "name": "2x4 SPF Framing Lumber",
+                                            "category": "framing",
+                                            "specification": "Kiln-dried SPF",
+                                            "quantity": 480.0,
+                                            "unit": "stud"
+                                        }
+                                    ],
+                                    "labor_hints": [
+                                        {
+                                            "trade": "Rough Carpentry & Framing",
+                                            "hours": 320.0
+                                        }
+                                    ]
+                                }).to_string()
+                            }
+                        }))
+                    }
+                }),
+            );
+
+        let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_port = mock_listener.local_addr().unwrap().port();
+        let mock_task = tokio::spawn(async move {
+            let _ = axum::serve(mock_listener, mock_app).await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!("bc_srv_est_{}", generate_uuid_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mut settings = test_settings(&tmp);
+        settings.ollama_base_url = format!("http://127.0.0.1:{mock_port}");
+        let frontend_dir = resolve_frontend_dir(&settings);
+        let state = Arc::new(AppState::new(
+            settings.clone(),
+            frontend_dir,
+            3000,
+            8000,
+            "http://127.0.0.1:8000".to_string(),
+        ));
+        let app = build_backend_router(state);
+
+        let png_bytes = std::fs::read(
+            settings
+                .workspace_dir
+                .join("tests")
+                .join("fixtures")
+                .join("sample_house_2story.png"),
+        )
+        .unwrap();
+
+        let boundary = "----BuilderCostEstimateBoundary999";
+        let mut body = Vec::new();
+        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        body.extend_from_slice(
+            b"Content-Disposition: form-data; name=\"diagram\"; filename=\"sample_house_2story.png\"\r\nContent-Type: image/png\r\n\r\n",
+        );
+        body.extend_from_slice(&png_bytes);
+        body.extend_from_slice(b"\r\n");
+
+        for (k, v) in [
+            ("location", "Austin, TX, USA"),
+            ("ai_provider", "ollama"),
+            ("auto_pull_ollama", "false"),
+            ("overhead_bps", "1000"),
+            ("allow_live_pricing", "false"),
+            ("use_diagram_address", "true"),
+            ("reconcile_full_takeoff", "true"),
+            ("display_currency", "AUTO"),
+            ("structure_type", "auto"),
+            ("bls_api_key", "temp-in-memory-key-never-persisted"),
+        ] {
+            body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+            body.extend_from_slice(
+                format!("Content-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").as_bytes(),
+            );
+        }
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/estimate")
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(axum::body::Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let j = read_body_json(resp).await;
+        let est_id = j["estimate_id"].as_str().unwrap().to_string();
+        assert!(!est_id.is_empty());
+        assert_eq!(j["diagram"]["format"], "png");
+        assert!(j["diagram"]["annotated_preview_data_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+        assert!(!j["diagram"]["room_schedule"].as_array().unwrap().is_empty());
+        assert_eq!(j["lean_validation"]["valid"], true);
+        assert_eq!(j["report_certificate"]["verified"], true);
+        assert_eq!(j["rl_step"]["episode_recorded"], true);
+        assert!(j["benchmark_comparison"].is_object());
+        assert!(
+            j["tiers"]["low"]["totals"]["grand_total_cents"].as_i64().unwrap()
+                <= j["tiers"]["medium"]["totals"]["grand_total_cents"].as_i64().unwrap()
+        );
+        assert!(
+            j["tiers"]["medium"]["totals"]["grand_total_cents"].as_i64().unwrap()
+                <= j["tiers"]["high"]["totals"]["grand_total_cents"].as_i64().unwrap()
+        );
+
+        let raw_txt = serde_json::to_string(&j).unwrap();
+        assert!(!raw_txt.contains("temp-in-memory-key-never-persisted"));
+
+        // Saved in SQLite
+        let r_saved = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/estimates/{est_id}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_saved.status(), StatusCode::OK);
+
+        // Invalid build spec / out-of-range stories / negative or >5000 overhead_bps -> 422 VALIDATION_ERROR
+        for bad_fields in [
+            vec![("structure_type", "invalid_bamboo_frame")],
+            vec![("override_stories", "25")],
+            vec![("overhead_bps", "-50")],
+            vec![("overhead_bps", "5001")],
+        ] {
+            let mut bad_body = Vec::new();
+            bad_body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+            bad_body.extend_from_slice(
+                b"Content-Disposition: form-data; name=\"diagram\"; filename=\"sample_house_2story.png\"\r\nContent-Type: image/png\r\n\r\n",
+            );
+            bad_body.extend_from_slice(&png_bytes);
+            bad_body.extend_from_slice(b"\r\n");
+            for (k, v) in bad_fields {
+                bad_body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+                bad_body.extend_from_slice(
+                    format!("Content-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n")
+                        .as_bytes(),
+                );
+            }
+            bad_body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+            let r_bad = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri("/api/estimate")
+                        .header(
+                            header::CONTENT_TYPE,
+                            format!("multipart/form-data; boundary={boundary}"),
+                        )
+                        .body(axum::body::Body::from(bad_body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r_bad.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let bad_j = read_body_json(r_bad).await;
+            assert_eq!(bad_j["error"], "VALIDATION_ERROR");
+        }
+
+        mock_task.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

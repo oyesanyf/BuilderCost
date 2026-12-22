@@ -44,16 +44,16 @@
         "do_not_enforce_on_create": false,
         "required_status_checks": [
           {
-            "context": "RAPTOR Security Scan (Semgrep, Bandit, Gitleaks, SCA)"
+            "context": "RAPTOR Security Scan (Semgrep, Cargo Audit, Clippy, Gitleaks)"
           },
           {
-            "context": "CodeQL SAST (python)"
+            "context": "CodeQL SAST (rust)"
           },
           {
             "context": "CodeQL SAST (javascript-typescript)"
           },
           {
-            "context": "Lean 4 Formal Verification & Backend Security Tests"
+            "context": "Lean 4 Formal Verification & Rust Security Tests"
           }
         ]
       }

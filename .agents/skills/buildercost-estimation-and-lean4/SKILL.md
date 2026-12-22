@@ -8,19 +8,19 @@ description: >-
 
 # BuilderCost Studio Estimation Pipeline & Lean 4 Verification Runbook
 
-## Pipeline Stages & Module Ownership
+## Pipeline Stages & Native Rust Module Ownership
 
-1. **Diagram Loading & Quality Inspection** (`backend/app/diagram_loader.py`, `backend/app/room_coder.py`):
-   - Validates PNG/JPG/WEBP/PDF uploads, enhances low-contrast/blurry plans, extracts CAD vector text and residential street addresses, and stamps architectural room codes.
-2. **AI Component Takeoff** (`backend/app/ai_providers.py`, `backend/app/build_spec.py`):
-   - Local Ollama runs 2-stage extraction (Stage 1 vision description -> Stage 2 structured JSON with schema + repair retry). Paid providers (Gemini, OpenAI, Anthropic) remain strictly blank by default and redact secrets from all errors/logs.
-3. **Geocoding, FX & Live Regional Pricing** (`backend/app/geocoder.py`, `backend/app/pricing_engine.py`, `backend/app/benchmarks.py`):
-   - Resolves regional material/labor multipliers in integer basis points (`bps`), fetches live macro/retailer pricing with SQLite caching (`backend/app/persistence.py`), and benchmarks against 2026 regional cost ranges.
-4. **3-Tier Estimation, Lean 4 Formal Proof & 9-Sheet Excel** (`backend/app/estimator.py`, `backend/app/lean_bridge.py`, `backend/app/report_verifier.py`, `backend/app/excel_report.py`, `lean_validator/`):
-   - Computes exact integer-cent LOW, MEDIUM, and HIGH tiers, verifies every arithmetic and dimensional invariant through `buildercost_validator` (`BuilderCost.validateEstimate_sound`), and exports the 9-sheet certified workbook.
+1. **Diagram Loading, Quality Inspection & Room Coding** (`crates/buildercost-core/src/diagram_loader.rs`, `crates/buildercost-core/src/room_coder.rs`):
+   - Validates PNG/JPG/WEBP/PDF uploads (magic bytes, 50 MB size limit, decompression-bomb pixel limit), parses vector/multi-page PDFs with `hayro` + `pdf-extract`, enhances low-contrast/blurry plans with `image`/`imageproc`, extracts residential street addresses and permit scope drivers, and stamps architectural room codes (`RM-101`, `RM-102`, `RM-201`, ...).
+2. **AI Component Takeoff & Build Spec Reconciliation** (`crates/buildercost-core/src/ai_providers.rs`, `crates/buildercost-core/src/build_spec.rs`):
+   - Local Ollama runs 2-stage extraction (Stage 1 vision description -> Stage 2 structured JSON with schema validation + repair retry). Paid providers (Gemini, OpenAI, Anthropic) default strictly to `""` and redact secrets from all HTTP errors and logs.
+3. **Geocoding, FX & Live Regional Pricing** (`crates/buildercost-core/src/geocoder.rs`, `crates/buildercost-core/src/pricing_engine.rs`, `crates/buildercost-core/src/benchmarks.rs`, `crates/buildercost-core/src/persistence.rs`):
+   - Resolves regional material/labor multipliers in integer basis points (`bps`), fetches live macro/retailer pricing via `reqwest` with SQLite WAL caching, and benchmarks against auto-escalating current-year regional cost ranges.
+4. **3-Tier Estimation, Lean 4 Formal Proof & 9-Sheet Excel** (`crates/buildercost-core/src/estimator.rs`, `crates/buildercost-core/src/lean_bridge.rs`, `crates/buildercost-core/src/report_verifier.rs`, `crates/buildercost-core/src/excel_report.rs`, `lean_validator/`):
+   - Computes exact integer-cent LOW, MEDIUM, and HIGH tiers, verifies every arithmetic and dimensional invariant in parallel through `buildercost_validator` (`BuilderCost.validateEstimate_sound`), stamps canonical SHA-256 report certificates, and exports the 9-sheet certified workbook via `rust_xlsxwriter` with CWE-1236 formula neutralization.
    - Zero `sorry` statements are permitted anywhere in `lean_validator/`.
-5. **Continuous RL Calibration** (`backend/app/rl_engine.py`):
-   - Updates regional pricing multipliers and extraction lessons from user review/overrides stored in SQLite.
+5. **Continuous RL Calibration & HTTP Endpoints** (`crates/buildercost-core/src/rl_engine.rs`, `crates/buildercost-server/src/lib.rs`):
+   - Updates UCB1 strategy bandits, extraction prompt lessons, and TD(0) regional pricing multipliers in SQLite WAL storage and exposes all 22 `/api/*` endpoints via native Axum (`BuilderCostService.exe`).
 
 ## Verification Steps
 
@@ -29,7 +29,7 @@ description: >-
    Select-String -Path 'lean_validator\BuilderCost\*.lean','lean_validator\BuilderCost.lean','lean_validator\Main.lean' -Pattern '\bsorry\b'
    $env:PATH = "$env:USERPROFILE\.elan\bin;$env:PATH"; Push-Location lean_validator; lake build; Pop-Location
    ```
-2. Run the full estimation, Lean 4, pricing, persistence, and RL verification suites:
+2. Run the native Rust workspace tests (Lean 4 parity, estimation math, HTTP endpoints, pricing, geocoding, 9-sheet Excel, persistence, RL, and regression parity):
    ```powershell
-   pytest tests/test_lean_validator.py tests/test_backend_api.py tests/test_pricing_and_geo.py tests/test_persistence_and_pricing_apis.py tests/test_rl_benchmarks_and_rooms.py tests/test_challenger_regressions.py -v
+   cargo test --workspace
    ```

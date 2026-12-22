@@ -1,6 +1,6 @@
 # Lean 4 Formal Verification Architecture
 
-BuilderCost Studio uses **Lean 4 (`leanprover/lean4:v4.36.0`)** as an independent, mathematically proven verification oracle for every construction cost estimate and every printed report.
+BuilderCost Studio uses **Lean 4 (`leanprover/lean4:v4.36.0`)** as an independent, mathematically proven verification oracle for every construction cost estimate, recalculated override, 9-sheet Excel export, and printed report.
 
 Unlike unit tests or floating-point sanity checks, Lean 4 compiles our validation predicates and soundness theorems through the Lean trusted type-checking kernel with **zero `sorry` statements**.
 
@@ -10,24 +10,24 @@ Unlike unit tests or floating-point sanity checks, Lean 4 compiles our validatio
 
 AI-assisted estimating systems commonly suffer from three silent failure classes:
 1. **Floating-point rounding drift** across hundreds of fractional quantities, regional multipliers, and overhead percentages, causing line items not to sum to subtotals or grand totals.
-2. **Hallucinated or physically impossible takeoffs** — zero/negative quantities, unknown trade categories, conditioned area wildly inconsistent with footprint × stories, or extreme out-of-bounds regional multipliers.
-3. **Post-estimation report tampering or UI/backend mismatch** where a displayed or printed report diverges from the verified numbers.
+2. **Hallucinated or physically impossible takeoffs** — zero/negative quantities, unknown trade categories, conditioned area wildly inconsistent with footprint * stories, or extreme out-of-bounds regional multipliers.
+3. **Post-estimation report tampering or UI/backend mismatch** where a displayed, printed, or exported report diverges from the verified numbers.
 
-BuilderCost Studio eliminates all three by translating every estimate tier into an exact fixed-point integer structure and verifying it in the compiled Lean 4 binary (`lean_validator/.lake/build/bin/buildercost_validator[.exe]`).
+BuilderCost Studio eliminates all three by translating every estimate tier in `crates/buildercost-core/src/estimator.rs` into an exact fixed-point integer structure (`LeanEstimateInput`) and verifying it via `crates/buildercost-core/src/lean_bridge.rs` in the compiled Lean 4 binary (`lean_validator/.lake/build/bin/buildercost_validator[.exe]`, spawned hidden with `CREATE_NO_WINDOW`).
 
 ---
 
 ## 2. Exact Fixed-Point Integer Representation
 
-All floating-point numbers are eliminated before formal verification using deterministic half-up integer rounding:
+All floating-point numbers are eliminated before formal verification using deterministic half-up integer rounding (`round_bps`, `round_milli` in `crates/buildercost-core/src/estimator.rs`):
 
 | Quantity | Fixed-Point Scale | Formula |
 | --- | --- | --- |
-| **Currency amounts** (unit costs, line totals, subtotals, overhead, grand total) | **Cents (`× 100`)** | `cents = round(usd * 100)` |
-| **Material quantities & labor hours** | **Milli-units (`× 1,000`)** | `qty_milli = round(qty * 1000)` |
-| **Location multipliers & overhead rate** | **Basis points (`× 10,000`)** | `bps = round(multiplier * 10000)` |
+| **Currency amounts** (unit costs, line totals, subtotals, overhead, grand total) | **Cents (`* 100`)** | `cents = round(usd * 100)` |
+| **Material quantities & labor hours** | **Milli-units (`* 1,000`)** | `qty_milli = round(qty * 1000)` |
+| **Location multipliers & overhead rate** | **Basis points (`* 10,000`)** | `bps = round(multiplier * 10000)` |
 
-### Exact Rounding Definitions (Mirrored in Python & Lean 4)
+### Exact Rounding Definitions (Mirrored Identically in Rust & Lean 4)
 
 ```lean
 def roundBps (value bps : Nat) : Nat :=
@@ -83,25 +83,26 @@ Whenever the executable returns `{"valid": true, ...}`, the boolean decision pro
 
 ---
 
-## 5. Tamper-Evident SHA-256 Report Certification (`POST /api/report/verify`)
+## 5. Tamper-Evident SHA-256 Report Certification (`POST /api/report/verify` & `POST /api/report/excel`)
 
-When the user opens or prints the **Certified Executive Report**:
+When the user opens, prints, or exports the **Certified Executive Report**:
 
-1. The frontend sends the exact displayed report payload (project metadata, room codes, selected tier components, labor lines, totals, currency conversion metadata, and Lean 4 input payload) to `POST /api/report/verify`.
-2. The backend re-executes the compiled Lean 4 binary (`buildercost_validator --stdin`) against the payload — rejecting any tampered line item, altered subtotal, or modified grand total with HTTP `200`/`verified: false` and exact diagnostic error codes.
-3. If and only if Lean 4 returns `valid = true`, `report_verifier.py` canonicalizes the verified JSON payload (sorted keys, UTF-8) and computes a **SHA-256 digest** (`certificate_sha256`), printing the **Lean 4 Certified Accurate** stamp, theorem name, Lean version, UTC verification timestamp, and certificate hash onto the printed report header/footer.
+1. The Web UI sends the exact displayed report payload (`estimate_id`, `building_summary`, `location`, `tiers`) to `POST /api/report/verify` (or `POST /api/report/excel`).
+2. `crates/buildercost-core/src/report_verifier.rs` re-executes the compiled Lean 4 binary (`buildercost_validator --stdin`) in parallel across all 3 tiers (`low`, `medium`, `high`) and checks `low <= medium <= high` grand-total ordering — failing closed with HTTP `422` (`verified: false` / `LEAN4_REPORT_VERIFICATION_FAILED`) if any line item, subtotal, or grand total was tampered with even by 1 cent.
+3. If and only if all tiers verify, `compute_report_sha256` canonicalizes the verified JSON payload (sorted keys, compact UTF-8 JSON) and computes a deterministic **SHA-256 digest** (`report_sha256`) and certificate ID (`L4-...`) embedded in the printable report and `X-Report-SHA256` Excel download headers.
 
 ---
 
 ## 6. Rebuilding & Testing the Lean 4 Validator
 
 ```powershell
-# Verify zero 'sorry' and compile the native binary
+# Verify zero 'sorry' and compile the native stripped binary (lakefile.toml moreLinkArgs = ["-s"])
 cd lean_validator
 lake build
+cd ..
 
-# Run the Lean 4 formal & tamper-rejection test suite
-..\backend\.venv\Scripts\python.exe -m pytest ..\tests\test_lean_validator.py -v
+# Run all Lean 4 soundness, SHA-256 parity, and tamper-rejection tests in Rust
+cargo test --workspace
 ```
 
-> **Windows MSI Note**: The pre-compiled standalone `buildercost_validator.exe` is bundled directly inside `BuilderCostStudio-1.0.0-x64.msi` and executes with zero dependency on `elan` or `lake` being installed on the user's machine.
+> **Windows MSI Note**: The pre-compiled standalone, Authenticode-signed `buildercost_validator.exe` (`-s` stripped) is bundled directly inside `BuilderCostStudio-1.2.4-x64.msi` and executes with zero dependency on `elan` or `lake` being installed on the user's machine.

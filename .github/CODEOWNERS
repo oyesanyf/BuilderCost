@@ -2,8 +2,8 @@
 # Only @oyesanyf owns and approves changes across all code, Lean 4 proofs, and CI/security workflows.
 * @oyesanyf
 /.github/ @oyesanyf
+/crates/ @oyesanyf
 /lean_validator/ @oyesanyf
-/backend/ @oyesanyf
-/frontend/ @oyesanyf
 /installer/ @oyesanyf
+/frontend/ @oyesanyf
 /docs/ @oyesanyf

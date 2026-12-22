@@ -1,0 +1,1220 @@
+//! Construction build specification overrides & RSMeans/NAHB 15-category takeoff
+//! reconciliation. Mirrors `backend/app/build_spec.py` line-by-line.
+
+use std::collections::HashSet;
+
+use crate::estimator::round_dp;
+use crate::schemas::{
+    BuildSpecOptions, ExtractedComponentSpec, ExtractedDiagramData, ExtractedLaborHint,
+    LocationResponse, PermitSpecsDetected,
+};
+
+const MASONRY_DOMINANT_COUNTRIES: &[&str] = &[
+    "NG", "GH", "KE", "ZA", "TZ", "UG", "RW", "EG", "MA", "SN", "CI", "CM", "IN", "PK", "BD", "PH",
+    "VN", "TH", "ID", "MY", "CN", "MX", "BR", "CO", "AR", "CL", "JM", "TT", "AE", "SA", "IL", "TR",
+    "ES", "IT", "PT", "DE", "FR", "NL", "BE", "PL", "GB", "IE",
+];
+
+const TROPICAL_INTL_COUNTRIES: &[&str] = &[
+    "NG", "GH", "KE", "TZ", "UG", "RW", "SN", "CI", "CM", "JM", "TT", "PH", "IN",
+];
+
+const SQM_TO_SQFT: f64 = 10.7639;
+
+pub fn has_explicit_spec_choices(spec: Option<&BuildSpecOptions>) -> bool {
+    let Some(s) = spec else {
+        return false;
+    };
+    let dropdowns = [
+        s.structure_type.as_str(),
+        s.rebar_spec.as_str(),
+        s.ceiling_type.as_str(),
+        s.roofing_type.as_str(),
+        s.doors_type.as_str(),
+        s.windows_type.as_str(),
+        s.plumbing_type.as_str(),
+        s.electrical_type.as_str(),
+        s.permit_scope.as_str(),
+        s.debris_scope.as_str(),
+    ];
+    if dropdowns.iter().any(|&v| v != "auto") {
+        return true;
+    }
+    if s.override_area.is_some_and(|a| a > 0.0) {
+        return true;
+    }
+    if s.override_stories.is_some_and(|st| st >= 1) {
+        return true;
+    }
+    false
+}
+
+pub fn resolve_build_spec(
+    spec: &BuildSpecOptions,
+    location: &LocationResponse,
+) -> BuildSpecOptions {
+    let cc = if location.country_code.is_empty() {
+        "US".to_string()
+    } else {
+        location.country_code.to_uppercase()
+    };
+    let is_masonry_region = MASONRY_DOMINANT_COUNTRIES.contains(&cc.as_str());
+    let is_tropical_intl = TROPICAL_INTL_COUNTRIES.contains(&cc.as_str());
+
+    let structure = if spec.structure_type == "auto" {
+        if is_masonry_region {
+            "cement_block_rc"
+        } else {
+            "wood_frame"
+        }
+    } else {
+        spec.structure_type.as_str()
+    };
+
+    let rebar = if spec.rebar_spec == "auto" {
+        if matches!(structure, "cement_block_rc" | "clay_brick_rc" | "steel_frame") {
+            "standard_rc_beams"
+        } else {
+            "foundation_only"
+        }
+    } else {
+        spec.rebar_spec.as_str()
+    };
+
+    let ceiling = if spec.ceiling_type == "auto" {
+        if is_tropical_intl {
+            "pop_ceiling"
+        } else {
+            "drywall_ceiling"
+        }
+    } else {
+        spec.ceiling_type.as_str()
+    };
+
+    let roofing = if spec.roofing_type == "auto" {
+        if is_tropical_intl {
+            "longspan_aluminum"
+        } else if matches!(cc.as_str(), "GB" | "DE" | "FR" | "ES" | "IT") {
+            "clay_concrete_tile"
+        } else {
+            "asphalt_shingles"
+        }
+    } else {
+        spec.roofing_type.as_str()
+    };
+
+    let doors = if spec.doors_type == "auto" {
+        if is_tropical_intl {
+            "security_steel_flush"
+        } else {
+            "standard_composite"
+        }
+    } else {
+        spec.doors_type.as_str()
+    };
+
+    let windows = if spec.windows_type == "auto" {
+        if is_tropical_intl {
+            "aluminum_casement"
+        } else {
+            "vinyl_double_pane"
+        }
+    } else {
+        spec.windows_type.as_str()
+    };
+
+    let plumbing = if spec.plumbing_type == "auto" {
+        if matches!(cc.as_str(), "NG" | "GH" | "KE" | "TZ" | "UG" | "RW") {
+            "borehole_tank_septic"
+        } else {
+            "standard_concealed"
+        }
+    } else {
+        spec.plumbing_type.as_str()
+    };
+
+    let electrical = if spec.electrical_type == "auto" {
+        if matches!(cc.as_str(), "NG" | "GH" | "KE" | "ZA") {
+            "solar_inverter_ready"
+        } else {
+            "standard_conduit"
+        }
+    } else {
+        spec.electrical_type.as_str()
+    };
+
+    let permit_scope = if spec.permit_scope == "auto" {
+        "full_permits"
+    } else {
+        spec.permit_scope.as_str()
+    };
+
+    let debris_scope = if spec.debris_scope == "auto" {
+        "full_debris_haul"
+    } else {
+        spec.debris_scope.as_str()
+    };
+
+    BuildSpecOptions {
+        display_currency: location.currency_code.clone(),
+        structure_type: structure.to_string(),
+        rebar_spec: rebar.to_string(),
+        ceiling_type: ceiling.to_string(),
+        roofing_type: roofing.to_string(),
+        doors_type: doors.to_string(),
+        windows_type: windows.to_string(),
+        plumbing_type: plumbing.to_string(),
+        electrical_type: electrical.to_string(),
+        permit_scope: permit_scope.to_string(),
+        debris_scope: debris_scope.to_string(),
+        override_area: spec.override_area,
+        override_area_unit: spec.override_area_unit.clone(),
+        override_stories: spec.override_stories,
+    }
+}
+
+pub fn format_build_spec_prompt_notes(spec: Option<&BuildSpecOptions>) -> String {
+    if !has_explicit_spec_choices(spec) {
+        return String::new();
+    }
+    let Some(s) = spec else {
+        return String::new();
+    };
+    let mut lines = vec![
+        "Developer-Selected Construction Specifications (honor these materials/systems):"
+            .to_string(),
+    ];
+    if s.structure_type != "auto" {
+        lines.push(format!("- Wall / Structure System: {}", s.structure_type));
+    }
+    if s.rebar_spec != "auto" {
+        lines.push(format!(
+            "- Beams, Columns & Slab Reinforcement Rods: {}",
+            s.rebar_spec
+        ));
+    }
+    if s.ceiling_type != "auto" {
+        lines.push(format!("- Ceiling System: {}", s.ceiling_type));
+    }
+    if s.roofing_type != "auto" {
+        lines.push(format!("- Roofing System: {}", s.roofing_type));
+    }
+    if s.doors_type != "auto" {
+        lines.push(format!("- Doors Spec: {}", s.doors_type));
+    }
+    if s.windows_type != "auto" {
+        lines.push(format!("- Windows Spec: {}", s.windows_type));
+    }
+    if s.plumbing_type != "auto" {
+        lines.push(format!("- Plumbing Scope: {}", s.plumbing_type));
+    }
+    if s.electrical_type != "auto" {
+        lines.push(format!("- Electrical Scope: {}", s.electrical_type));
+    }
+    if s.permit_scope != "auto" {
+        lines.push(format!("- Permits & Approvals: {}", s.permit_scope));
+    }
+    if s.debris_scope != "auto" {
+        lines.push(format!(
+            "- Debris Collection & Waste Hauling: {}",
+            s.debris_scope
+        ));
+    }
+    if let Some(area) = s.override_area.filter(|&a| a > 0.0) {
+        let sqft = if s.override_area_unit == "sq_m" {
+            area * SQM_TO_SQFT
+        } else {
+            area
+        };
+        lines.push(format!(
+            "- Target Conditioned Area: {} sq ft ({} {})",
+            round_dp(sqft, 1),
+            area,
+            s.override_area_unit
+        ));
+    }
+    if let Some(stories) = s.override_stories.filter(|&st| st >= 1) {
+        lines.push(format!("- Number of Floors / Stories: {stories}"));
+    }
+    lines.join("\n")
+}
+
+fn replace_categories(
+    comps: Vec<ExtractedComponentSpec>,
+    drop_categories: &[&str],
+    additions: Vec<ExtractedComponentSpec>,
+    drop_name_keywords: &[&str],
+    protected_categories: &HashSet<&'static str>,
+) -> Vec<ExtractedComponentSpec> {
+    let mut kept = Vec::with_capacity(comps.len() + additions.len());
+    for c in comps {
+        if drop_categories.contains(&c.category.as_str()) {
+            continue;
+        }
+        if !protected_categories.contains(c.category.as_str()) && !drop_name_keywords.is_empty() {
+            let low = c.name.to_lowercase();
+            if drop_name_keywords.iter().any(|k| low.contains(k)) {
+                continue;
+            }
+        }
+        kept.push(c);
+    }
+    kept.extend(additions);
+    kept
+}
+
+fn build_structure_items(
+    resolved: &BuildSpecOptions,
+    cond: f64,
+    foot: f64,
+    stories: i64,
+) -> Vec<ExtractedComponentSpec> {
+    let is_multi_deck = stories >= 2 || resolved.rebar_spec == "heavy_suspended_slab";
+
+    if matches!(
+        resolved.structure_type.as_str(),
+        "cement_block_rc" | "clay_brick_rc"
+    ) {
+        let cement_bags = round_dp(cond * if is_multi_deck { 0.58 } else { 0.44 }, 0).max(120.0);
+        let wall_units = round_dp(
+            cond * if resolved.structure_type == "cement_block_rc" {
+                3.1
+            } else {
+                7.2
+            },
+            0,
+        )
+        .max(1200.0);
+        let wall_name = if resolved.structure_type == "cement_block_rc" {
+            "Sandcrete / Concrete Masonry Blocks (9-in & 6-in)"
+        } else {
+            "Fired Clay Structural Bricks"
+        };
+        let rebar_factor = if resolved.rebar_spec == "heavy_suspended_slab" {
+            0.19
+        } else if is_multi_deck {
+            0.145
+        } else {
+            0.095
+        };
+        let rebar_rods = round_dp(cond * rebar_factor, 0).max(70.0);
+        let gravel_tonnes = round_dp(cond * if is_multi_deck { 0.052 } else { 0.038 }, 1).max(18.0);
+        let sand_tonnes = round_dp(cond * if is_multi_deck { 0.072 } else { 0.055 }, 1).max(24.0);
+        let formwork_sqft = round_dp(foot * if is_multi_deck { 1.55 } else { 0.70 }, 0).max(350.0);
+
+        return vec![
+            ExtractedComponentSpec {
+                name: "Portland Cement (50kg Bags — Footings, RC Frame, Mortar & Plaster)".to_string(),
+                category: "masonry_concrete".to_string(),
+                specification: "Grade 42.5N Portland cement for foundation, columns, beams, blockwork & plastering".to_string(),
+                quantity: cement_bags,
+                unit: "50kg_bag".to_string(),
+            },
+            ExtractedComponentSpec {
+                name: wall_name.to_string(),
+                category: "masonry_concrete".to_string(),
+                specification: "Load-bearing exterior & interior masonry partition walls".to_string(),
+                quantity: wall_units,
+                unit: "block".to_string(),
+            },
+            ExtractedComponentSpec {
+                name: "High-Tensile Steel Reinforcement Rods (Rebar for Beams, Columns & Slab)".to_string(),
+                category: "masonry_concrete".to_string(),
+                specification: if resolved.rebar_spec != "foundation_only" {
+                    "16mm & 12mm high-tensile main bars + 10mm/8mm stirrups & binding wire (12m lengths)".to_string()
+                } else {
+                    "12mm foundation footing & ground-beam rebar rods (12m lengths)".to_string()
+                },
+                quantity: rebar_rods,
+                unit: "12m_rod".to_string(),
+            },
+            ExtractedComponentSpec {
+                name: "Crushed Granite / Gravel Aggregate (3/4-in Concrete Stone)".to_string(),
+                category: "masonry_concrete".to_string(),
+                specification: "Washed granite chippings for footings, beams, columns & floor slabs".to_string(),
+                quantity: gravel_tonnes,
+                unit: "tonne".to_string(),
+            },
+            ExtractedComponentSpec {
+                name: "Sharp Concrete Sand & Fine Plastering Sand".to_string(),
+                category: "masonry_concrete".to_string(),
+                specification: "Washed sharp river sand for concrete/block mortar + soft plaster sand".to_string(),
+                quantity: sand_tonnes,
+                unit: "tonne".to_string(),
+            },
+            ExtractedComponentSpec {
+                name: "Timber Formwork, Shuttering Boards & Props (Beams & Decking)".to_string(),
+                category: "framing".to_string(),
+                specification: "Marine plywood / formwork planks & steel/bamboo props for RC beams and slabs".to_string(),
+                quantity: formwork_sqft,
+                unit: "sq_ft".to_string(),
+            },
+        ];
+    }
+
+    if resolved.structure_type == "steel_frame" {
+        let concrete_cy = round_dp(foot * 0.044, 1).max(28.0);
+        let rebar_rods = round_dp(cond * 0.095, 0).max(65.0);
+        let gravel_tonnes = round_dp(foot * 0.036, 1).max(18.0);
+        let sand_tonnes = round_dp(foot * 0.025, 1).max(14.0);
+        let steel_sqft = round_dp(cond, 0).max(300.0);
+        return vec![
+            ExtractedComponentSpec {
+                name: "Ready-Mix Concrete Footings, Foundation Walls & Slab (4000 PSI)".to_string(),
+                category: "foundation".to_string(),
+                specification: "Reinforced foundation footings, stem walls, waterproofing & slab-on-grade".to_string(),
+                quantity: concrete_cy,
+                unit: "cu_yd".to_string(),
+            },
+            ExtractedComponentSpec {
+                name: "Steel Reinforcement Rods (Rebar for Footings, Beams & Anchor Bolts)".to_string(),
+                category: "masonry_concrete".to_string(),
+                specification: "16mm/12mm deformed rebar rods (12m lengths) & foundation anchors".to_string(),
+                quantity: rebar_rods,
+                unit: "12m_rod".to_string(),
+            },
+            ExtractedComponentSpec {
+                name: "Crushed Gravel Sub-Base & Bedding Sand".to_string(),
+                category: "masonry_concrete".to_string(),
+                specification: "Compacted crushed stone & sharp concrete sand".to_string(),
+                quantity: round_dp(gravel_tonnes + sand_tonnes, 1),
+                unit: "tonne".to_string(),
+            },
+            ExtractedComponentSpec {
+                name: "Structural Steel I-Beams, Columns & Metal Decking".to_string(),
+                category: "framing".to_string(),
+                specification: "A992 structural steel frame members, bracing + galvanized floor/roof decking".to_string(),
+                quantity: steel_sqft,
+                unit: "sq_ft".to_string(),
+            },
+        ];
+    }
+
+    let concrete_cy = round_dp(foot * if stories >= 2 { 0.058 } else { 0.044 }, 1).max(28.0);
+    let rebar_rods = round_dp(foot * if stories >= 2 { 0.062 } else { 0.042 }, 0).max(45.0);
+    let gravel_tonnes = round_dp(foot * 0.036, 1).max(18.0);
+    let sand_tonnes = round_dp(foot * 0.020, 1).max(12.0);
+    vec![
+        ExtractedComponentSpec {
+            name: "Concrete Footings, 8-in/10-in Poured Foundation Walls & 4000 PSI Slab".to_string(),
+            category: "foundation".to_string(),
+            specification: "Excavated reinforced footings, poured concrete basement/stem walls, concrete ledge & slab".to_string(),
+            quantity: concrete_cy,
+            unit: "cu_yd".to_string(),
+        },
+        ExtractedComponentSpec {
+            name: "Foundation Waterproofing, Interior Perimeter Drain Tile & Sump Pump".to_string(),
+            category: "foundation".to_string(),
+            specification: "Exterior damp-proofing membrane, interior footing drain tile, gravel bed & sump crock/pump".to_string(),
+            quantity: 1.0,
+            unit: "waterproof_pkg".to_string(),
+        },
+        ExtractedComponentSpec {
+            name: "Foundation & Grade-Beam Steel Rebar Rods (#4/#5 / 12mm–16mm)".to_string(),
+            category: "masonry_concrete".to_string(),
+            specification: "Deformed steel reinforcement bars for footings, foundation walls, piers & slab mesh".to_string(),
+            quantity: rebar_rods,
+            unit: "12m_rod".to_string(),
+        },
+        ExtractedComponentSpec {
+            name: "Crushed Gravel Sub-Base, Perimeter Drain Stone & Bedding Sand".to_string(),
+            category: "masonry_concrete".to_string(),
+            specification: "Washed #57 crushed stone drainage base under slab & foundation drains + concrete sand".to_string(),
+            quantity: round_dp(gravel_tonnes + sand_tonnes, 1),
+            unit: "tonne".to_string(),
+        },
+        ExtractedComponentSpec {
+            name: "Complete 2x6 Wood Framing Lumber, Engineered Floor Joists, Roof Trusses & OSB Sheathing".to_string(),
+            category: "framing".to_string(),
+            specification: "Kiln-dried 2x6 exterior & 2x4 interior framing, engineered I-joists, prefabricated roof trusses & 7/16-in OSB sheathing".to_string(),
+            quantity: round_dp(cond, 0),
+            unit: "framing_sqft".to_string(),
+        },
+    ]
+}
+
+fn build_ceiling_items(resolved: &BuildSpecOptions, cond: f64) -> Vec<ExtractedComponentSpec> {
+    let ceil_area = round_dp(cond * 0.96, 0).max(150.0);
+    match resolved.ceiling_type.as_str() {
+        "pop_ceiling" => vec![ExtractedComponentSpec {
+            name: "POP (Plaster of Paris) Decorative Cast Ceiling".to_string(),
+            category: "ceiling".to_string(),
+            specification: "Casting POP bags, hemp fiber, recessed cove moldings, cornices & wall screeding".to_string(),
+            quantity: ceil_area,
+            unit: "sq_ft".to_string(),
+        }],
+        "suspended_grid" => vec![ExtractedComponentSpec {
+            name: "Suspended Acoustic / Gypsum Grid Ceiling System".to_string(),
+            category: "ceiling".to_string(),
+            specification: "Galvanized T-bar suspension grid, hanger wires & moisture-resistant ceiling tiles".to_string(),
+            quantity: ceil_area,
+            unit: "sq_ft".to_string(),
+        }],
+        "pop_and_suspended" => {
+            let pop_area = round_dp(ceil_area * 0.55, 0);
+            let susp_area = round_dp(ceil_area - pop_area, 0).max(50.0);
+            vec![
+                ExtractedComponentSpec {
+                    name: "POP (Plaster of Paris) Ceiling — Living, Dining & Primary Suite".to_string(),
+                    category: "ceiling".to_string(),
+                    specification: "Custom cast POP recessed ceiling with LED cove trim & fiber reinforcement".to_string(),
+                    quantity: pop_area,
+                    unit: "sq_ft".to_string(),
+                },
+                ExtractedComponentSpec {
+                    name: "Suspended Grid Ceiling — Bedrooms, Baths & Corridors".to_string(),
+                    category: "ceiling".to_string(),
+                    specification: "Suspended gypsum/acoustic ceiling grid tiles with galvanized runners".to_string(),
+                    quantity: susp_area,
+                    unit: "sq_ft".to_string(),
+                },
+            ]
+        }
+        "pvc_ceiling" => vec![ExtractedComponentSpec {
+            name: "PVC Interlocking Ceiling Panels & Timber Battens".to_string(),
+            category: "ceiling".to_string(),
+            specification: "Waterproof PVC ceiling boards, edge trims & treated wood noggins".to_string(),
+            quantity: ceil_area,
+            unit: "sq_ft".to_string(),
+        }],
+        _ => vec![ExtractedComponentSpec {
+            name: "Gypsum Plasterboard / Drywall Ceiling Assembly (5/8-in Fire-Rated)".to_string(),
+            category: "ceiling".to_string(),
+            specification: "5/8-in ceiling drywall, corner bead, tape, Level-4 joint compound & primer".to_string(),
+            quantity: ceil_area,
+            unit: "sq_ft".to_string(),
+        }],
+    }
+}
+
+fn build_roofing_items(resolved: &BuildSpecOptions, foot: f64) -> Vec<ExtractedComponentSpec> {
+    let roof_sqft = round_dp(foot * 1.30, 0).max(250.0);
+    let roof_squares = round_dp(roof_sqft / 100.0, 1).max(5.0);
+    match resolved.roofing_type.as_str() {
+        "longspan_aluminum" => vec![ExtractedComponentSpec {
+            name: "Long-Span Aluminum / Stone-Coated Steel Roofing & Trusses".to_string(),
+            category: "roofing".to_string(),
+            specification: "0.55mm oven-baked aluminum / Gerard stone-coated sheets, ridge caps & hardwood/steel trusses".to_string(),
+            quantity: roof_sqft,
+            unit: "sq_ft".to_string(),
+        }],
+        "standing_seam_metal" => vec![ExtractedComponentSpec {
+            name: "Standing Seam Architectural Metal Roof System".to_string(),
+            category: "roofing".to_string(),
+            specification: "24-gauge Kynar-coated standing seam panels, synthetic underlayment & flashing".to_string(),
+            quantity: roof_sqft,
+            unit: "sq_ft".to_string(),
+        }],
+        "clay_concrete_tile" => vec![ExtractedComponentSpec {
+            name: "Interlocking Clay / Concrete Roof Tiles & Battens".to_string(),
+            category: "roofing".to_string(),
+            specification: "Heavy-duty clay/concrete roof tiles, waterproof membrane & treated battens".to_string(),
+            quantity: roof_sqft,
+            unit: "sq_ft".to_string(),
+        }],
+        "flat_concrete_roof" => vec![ExtractedComponentSpec {
+            name: "Flat Reinforced Concrete Roof Slab & Bitumen Waterproofing".to_string(),
+            category: "roofing".to_string(),
+            specification: "Screed-to-fall roof deck, torch-on waterproofing membrane, parapet flashing & roof drains".to_string(),
+            quantity: roof_sqft,
+            unit: "sq_ft".to_string(),
+        }],
+        _ => vec![ExtractedComponentSpec {
+            name: "Architectural Asphalt Shingle Roof System (30-Yr Laminated, Underlayment & Gutters)".to_string(),
+            category: "roofing".to_string(),
+            specification: "Class-A laminated shingles, ice & water shield, synthetic underlayment, drip edge, ridge vent & seamless gutters".to_string(),
+            quantity: roof_squares,
+            unit: "roof_square".to_string(),
+        }],
+    }
+}
+
+fn build_openings_items(resolved: &BuildSpecOptions, cond: f64) -> Vec<ExtractedComponentSpec> {
+    let est_windows = round_dp(cond / 145.0, 0).max(8.0);
+    let est_doors = round_dp(cond / 155.0, 0).max(8.0);
+    let ext_doors = round_dp(est_doors * 0.22, 0).clamp(2.0, 4.0);
+    let int_doors = (est_doors - ext_doors).max(5.0);
+
+    let (d_name, d_spec) = match resolved.doors_type.as_str() {
+        "security_steel_flush" => (
+            "Armored Steel Security Exterior & Veneered Flush Interior Doors",
+            "Multi-point lock armored steel entry doors + veneered flush interior doors, frames & hardware",
+        ),
+        "hardwood_panel" => (
+            "Solid Hardwood / Mahogany Panel Doors & Frames",
+            "Seasoned solid hardwood paneled doors, frames, mortise locks & architectural hardware",
+        ),
+        "aluminum_glass" => (
+            "Architectural Aluminum & Tempered Glass Doors",
+            "Powder-coated thermal aluminum sliding/pivot doors with laminated safety glass",
+        ),
+        _ => (
+            "Insulated Entry, Patio/Garage & Solid-Core Interior Doors + Hardware",
+            "Pre-hung insulated fiberglass entry, sliding patio/garage door + solid-core interior doors & locksets",
+        ),
+    };
+
+    let (w_name, w_spec) = match resolved.windows_type.as_str() {
+        "aluminum_casement" => (
+            "Powder-Coated Aluminum Casement / Sliding Windows",
+            "Anodized/powder-coated aluminum frames, tinted reflective glass, fly screens & security bars",
+        ),
+        "thermal_clad_wood" => (
+            "Thermal-Break Aluminum / Clad Wood Architectural Windows",
+            "Low-E argon-filled architectural casement & picture windows",
+        ),
+        _ => (
+            "Energy Star Double-Pane Low-E Vinyl (uPVC) Windows",
+            "Double-glazed argon-filled Low-E insulated windows with flashing & exterior trim",
+        ),
+    };
+
+    vec![
+        ExtractedComponentSpec {
+            name: w_name.to_string(),
+            category: "windows_doors".to_string(),
+            specification: w_spec.to_string(),
+            quantity: est_windows,
+            unit: "window".to_string(),
+        },
+        ExtractedComponentSpec {
+            name: d_name.to_string(),
+            category: "windows_doors".to_string(),
+            specification: format!(
+                "{} exterior + {} interior — {}",
+                ext_doors as i64, int_doors as i64, d_spec
+            ),
+            quantity: est_doors,
+            unit: "door".to_string(),
+        },
+    ]
+}
+
+fn build_plumbing_items(
+    resolved: &BuildSpecOptions,
+    cond: f64,
+    include_fire_sprinkler: bool,
+) -> Vec<ExtractedComponentSpec> {
+    let fixture_assemblies = round_dp(cond / 250.0, 0).max(7.0);
+    let mut items = match resolved.plumbing_type.as_str() {
+        "borehole_tank_septic" => vec![
+            ExtractedComponentSpec {
+                name: "Concealed PPR/PVC Plumbing Rough-In, Sanitary Fixtures & Water Heaters".to_string(),
+                category: "plumbing".to_string(),
+                specification: "Pressure PPR hot/cold supply, PVC waste/soil pipes, WC suites, mixers, vanities & heaters".to_string(),
+                quantity: fixture_assemblies,
+                unit: "fixture_assembly".to_string(),
+            },
+            ExtractedComponentSpec {
+                name: "Borehole Drilling, Submersible Pump, Overhead Tank & Septic/Soakaway".to_string(),
+                category: "plumbing".to_string(),
+                specification: "Complete independent water supply (borehole, stanchion, tank, pump) + septic tank & soakaway pit".to_string(),
+                quantity: 1.0,
+                unit: "borehole_system".to_string(),
+            },
+        ],
+        "premium_copper_tankless" => vec![ExtractedComponentSpec {
+            name: "Premium Copper / PEX-A Plumbing, Tankless Heater & Designer Bath/Kitchen Fixtures".to_string(),
+            category: "plumbing".to_string(),
+            specification: "Manifold PEX-A/copper supply, DWV piping, tankless water heater, tiled showers & architectural fixtures".to_string(),
+            quantity: fixture_assemblies,
+            unit: "fixture_assembly".to_string(),
+        }],
+        _ => vec![ExtractedComponentSpec {
+            name: "Complete PEX / PVC Plumbing Rough-In, Water Heater, Bath & Kitchen Fixtures".to_string(),
+            category: "plumbing".to_string(),
+            specification: "Whole-house supply manifold, DWV vent/waste piping, water heater, 3-bath/kitchen/laundry rough-in & trim".to_string(),
+            quantity: fixture_assemblies,
+            unit: "fixture_assembly".to_string(),
+        }],
+    };
+
+    if include_fire_sprinkler {
+        items.push(ExtractedComponentSpec {
+            name: "Mandatory NFPA 13D Automatic Residential Fire Sprinkler System".to_string(),
+            category: "plumbing".to_string(),
+            specification: "CPVC/PEX fire sprinkler piping, recessed concealed heads, riser valve, backflow preventer & hydraulic calc".to_string(),
+            quantity: round_dp(cond, 0),
+            unit: "sprinkler_sqft".to_string(),
+        });
+    }
+    items
+}
+
+fn build_electrical_items(resolved: &BuildSpecOptions, cond: f64) -> Vec<ExtractedComponentSpec> {
+    match resolved.electrical_type.as_str() {
+        "solar_inverter_ready" => vec![
+            ExtractedComponentSpec {
+                name: "Concealed Conduit Wiring, Distribution Board & Recessed LED Lighting Package".to_string(),
+                category: "electrical".to_string(),
+                specification: "PVC conduit, copper armored cable, MCB distribution panel, earthing, switches, sockets & fixtures".to_string(),
+                quantity: round_dp(cond, 0),
+                unit: "elec_sqft".to_string(),
+            },
+            ExtractedComponentSpec {
+                name: "Solar / Hybrid Inverter Backup Pre-Wire, Changeover & Surge Protection".to_string(),
+                category: "electrical".to_string(),
+                specification: "Dedicated inverter sub-circuit, automatic changeover switch, solar roof conduit & earthing rod".to_string(),
+                quantity: 1.0,
+                unit: "solar_prewire".to_string(),
+            },
+        ],
+        "smart_three_phase" => vec![ExtractedComponentSpec {
+            name: "3-Phase 200A Panel, Copper Conduit Wiring, Smart Switches & LED Lighting Package".to_string(),
+            category: "electrical".to_string(),
+            specification: "3-phase load center, whole-house surge arrestor, CAT6/smart dimmers & architectural LED fixtures".to_string(),
+            quantity: round_dp(cond, 0),
+            unit: "elec_sqft".to_string(),
+        }],
+        _ => vec![ExtractedComponentSpec {
+            name: "Complete Electrical Package — 200A Main Panel, Copper Wiring, Breakers & Lighting".to_string(),
+            category: "electrical".to_string(),
+            specification: "200A service entrance & panel, copper NM-B/conduit rough-in, AFCI/GFCI breakers, smoke alarms & LED fixtures".to_string(),
+            quantity: round_dp(cond, 0),
+            unit: "elec_sqft".to_string(),
+        }],
+    }
+}
+
+fn build_permit_items(
+    resolved: &BuildSpecOptions,
+    cond: f64,
+    permit_specs: Option<&PermitSpecsDetected>,
+) -> Vec<ExtractedComponentSpec> {
+    if resolved.permit_scope == "none" {
+        return Vec::new();
+    }
+    let size_factor = round_dp(cond / 2000.0, 2).max(1.0);
+    let mut items = vec![ExtractedComponentSpec {
+        name: "County Building & Grading Permits, Architectural Plan Review & DPIE Fees".to_string(),
+        category: "permits_approvals".to_string(),
+        specification: "Municipal/county plan check, structural stamping, zoning clearance & building/grading permits".to_string(),
+        quantity: size_factor,
+        unit: "permit_pkg".to_string(),
+    }];
+    if resolved.permit_scope == "full_permits" {
+        let has_wssc = permit_specs.is_some_and(|p| p.has_wssc_or_public_utility_tap);
+        let has_geo = permit_specs.is_some_and(|p| p.has_geotech_certification);
+        items.push(ExtractedComponentSpec {
+            name: if has_wssc {
+                "Public Water & Sewer Connection Charges (WSSC Utility Tap & Hookup)"
+            } else {
+                "Municipal Water, Sewer & Utility Connection Tap Fees"
+            }
+            .to_string(),
+            category: "permits_approvals".to_string(),
+            specification: "System development / water & sewer connection tap charges, meter set & utility hookup permits".to_string(),
+            quantity: size_factor,
+            unit: "utility_tap_pkg".to_string(),
+        });
+        items.push(ExtractedComponentSpec {
+            name: if has_geo {
+                "Licensed Geotechnical Engineer Soil Testing, Footing Certification & Stage Inspections"
+            } else {
+                "Stage Code Inspections, Soil Bearing / Geotech Testing & Stormwater Review"
+            }
+            .to_string(),
+            category: "permits_approvals".to_string(),
+            specification: "Licensed soils engineer bearing-capacity testing/certification letter, SWM & MEP/structural inspections".to_string(),
+            quantity: size_factor,
+            unit: "geotech_pkg".to_string(),
+        });
+    }
+    items
+}
+
+fn build_debris_items(resolved: &BuildSpecOptions, cond: f64, foot: f64) -> Vec<ExtractedComponentSpec> {
+    if resolved.debris_scope == "none" {
+        return Vec::new();
+    }
+    let debris_loads = (cond / 550.0).ceil().max(3.0);
+    let mut items = vec![ExtractedComponentSpec {
+        name: "Construction Debris Collection, Roll-Off Dumpster / Skip Hire & Waste Hauling".to_string(),
+        category: "debris_waste".to_string(),
+        specification: "30-yard roll-off dumpster rentals, timber/masonry rubble hauling & approved landfill tipping fees".to_string(),
+        quantity: debris_loads,
+        unit: "debris_load".to_string(),
+    }];
+    if resolved.debris_scope == "full_debris_haul" {
+        let clear_loads = (foot / 800.0).ceil().max(2.0);
+        items.push(ExtractedComponentSpec {
+            name: "Site Clearing, Excavation Spoil Haulage & Final Post-Build Cleanout".to_string(),
+            category: "debris_waste".to_string(),
+            specification: "Lot clearing, excess footing/basement spoil tipper haulage & broom-clean handover cleanup".to_string(),
+            quantity: clear_loads,
+            unit: "debris_load".to_string(),
+        });
+    }
+    items
+}
+
+pub fn reconcile_labor_trades(
+    existing_labor: &[ExtractedLaborHint],
+    resolved: &BuildSpecOptions,
+    cond: f64,
+    include_fire_sprinkler: bool,
+) -> Vec<ExtractedLaborHint> {
+    let is_masonry = matches!(
+        resolved.structure_type.as_str(),
+        "cement_block_rc" | "clay_brick_rc"
+    );
+    let is_special_ceiling = matches!(
+        resolved.ceiling_type.as_str(),
+        "pop_ceiling" | "suspended_grid" | "pop_and_suspended"
+    );
+
+    let mut canonical_trades: Vec<(&str, &[&str], f64)> = vec![
+        (
+            "Site Excavation, Grading & Silt/Sediment Control",
+            &["excavat", "site", "grading"],
+            round_dp(cond * 0.068, 1).max(48.0),
+        ),
+        (
+            if is_masonry {
+                "Masonry, Blockwork, Concrete Foundation & Steel Rebar Fixing"
+            } else {
+                "Concrete Foundation, Basement Walls, Footings & Rebar"
+            },
+            &["concrete", "foundation", "masonry", "blockwork", "rebar"],
+            round_dp(cond * if is_masonry { 0.22 } else { 0.120 }, 1).max(90.0),
+        ),
+        (
+            if is_masonry {
+                "Formwork Carpentry, Roof Trusses & Timber Framing"
+            } else {
+                "Rough Carpentry, Structural Framing, Trusses & Sheathing"
+            },
+            &["framing", "carpentry", "framer", "formwork"],
+            round_dp(cond * if is_masonry { 0.13 } else { 0.235 }, 1).max(105.0),
+        ),
+        (
+            "Roofing, Brick Veneer / Siding & Exterior Envelope",
+            &["roof", "siding", "exterior", "brick"],
+            round_dp(cond * 0.112, 1).max(72.0),
+        ),
+        (
+            "Plumbing Rough-In, DWV & 3-Bath / Kitchen Trim-Out",
+            &["plumb"],
+            round_dp(cond * 0.088, 1).max(60.0),
+        ),
+        (
+            "Electrical Rough-In, 200A Service Panel & Lighting Trim",
+            &["electr"],
+            round_dp(cond * 0.092, 1).max(65.0),
+        ),
+        (
+            "HVAC Ductwork & Climate-Zone Equipment Installation",
+            &["hvac", "mechanical"],
+            round_dp(cond * 0.060, 1).max(48.0),
+        ),
+        (
+            if is_special_ceiling {
+                "POP / Suspended Ceiling, Insulation & Wall Plastering"
+            } else {
+                "Insulation, Drywall Hanging, Taping & Ceiling Finish"
+            },
+            &["ceiling", "pop", "drywall", "insulation", "plaster"],
+            round_dp(cond * 0.120, 1).max(80.0),
+        ),
+        (
+            "Interior Cabinetry, Flooring, Doors, Trim, Stairs & Painting",
+            &["interior", "trim", "cabinet", "floor", "paint", "finish"],
+            round_dp(cond * 0.132, 1).max(90.0),
+        ),
+        (
+            "Debris Hauling, Site Safety & Final Cleanout",
+            &["debris", "cleanout", "waste"],
+            round_dp(cond * 0.032, 1).max(26.0),
+        ),
+    ];
+
+    if include_fire_sprinkler {
+        canonical_trades.insert(
+            5,
+            (
+                "NFPA 13D Fire Sprinkler Piping & Head Installation",
+                &["sprinkler", "fire"],
+                round_dp(cond * 0.028, 1).max(32.0),
+            ),
+        );
+    }
+
+    let mut reconciled = Vec::with_capacity(canonical_trades.len());
+    for (trade_name, keywords, baseline_hours) in canonical_trades {
+        let mut matched_hours = 0.0_f64;
+        for h in existing_labor {
+            let low = h.trade.to_lowercase();
+            if keywords.iter().any(|k| low.contains(k)) {
+                matched_hours += h.hours;
+            }
+        }
+        let final_hours = if matched_hours >= baseline_hours * 0.85 {
+            round_dp(matched_hours.min(baseline_hours * 1.75), 1)
+        } else {
+            baseline_hours
+        };
+        reconciled.push(ExtractedLaborHint {
+            trade: trade_name.to_string(),
+            hours: final_hours,
+        });
+    }
+    reconciled
+}
+
+pub fn apply_build_spec_to_extraction(
+    data: &ExtractedDiagramData,
+    spec: Option<&BuildSpecOptions>,
+    location: &LocationResponse,
+    reconcile_full_takeoff: bool,
+    permit_specs: Option<&PermitSpecsDetected>,
+    mandatory_fire_sprinkler: bool,
+) -> (ExtractedDiagramData, Option<BuildSpecOptions>) {
+    let explicit = has_explicit_spec_choices(spec);
+    if !explicit && !reconcile_full_takeoff {
+        return (data.clone(), None);
+    }
+
+    let effective_spec = spec
+        .cloned()
+        .unwrap_or_else(|| BuildSpecOptions {
+            display_currency: location.currency_code.clone(),
+            ..Default::default()
+        });
+    let mut summary = data.building_summary.clone();
+
+    if let Some(st) = effective_spec.override_stories.filter(|&v| (1..=20).contains(&v)) {
+        summary.stories = st;
+    }
+
+    if let Some(area) = effective_spec.override_area.filter(|&a| a > 0.0) {
+        let mult = if effective_spec.override_area_unit == "sq_m" {
+            SQM_TO_SQFT
+        } else {
+            1.0
+        };
+        let target_sqft = round_dp(area * mult, 2).max(120.0);
+        summary.conditioned_sqft = target_sqft;
+        summary.footprint_sqft = round_dp(target_sqft / (summary.stories.max(1) as f64), 2).max(100.0);
+    } else if let Some(det) = permit_specs.and_then(|p| p.detected_sqft).filter(|&s| s >= 400.0) {
+        summary.conditioned_sqft = round_dp(det, 2);
+        if let Some(upper) = permit_specs.and_then(|p| p.upper_sqft).filter(|&u| u >= 200.0) {
+            summary.footprint_sqft = round_dp(upper, 2);
+            if permit_specs.and_then(|p| p.lower_sqft).is_some() && summary.stories < 2 {
+                summary.stories = 2;
+            }
+        } else {
+            summary.footprint_sqft = round_dp(summary.conditioned_sqft / (summary.stories.max(1) as f64), 2).max(100.0);
+        }
+    } else {
+        let max_cond = summary.footprint_sqft * (summary.stories as f64) * 1.10;
+        if summary.conditioned_sqft > max_cond {
+            summary.conditioned_sqft = round_dp(summary.footprint_sqft * (summary.stories as f64), 2);
+        }
+    }
+
+    let resolved = resolve_build_spec(&effective_spec, location);
+    let cond = summary.conditioned_sqft;
+    let foot = summary.footprint_sqft;
+    let stories = summary.stories;
+
+    let include_sprinkler =
+        mandatory_fire_sprinkler || permit_specs.is_some_and(|p| p.has_fire_sprinkler_nfpa13d);
+    let has_brick_front = permit_specs.is_some_and(|p| p.has_brick_veneer);
+
+    let mut comps = data.components.clone();
+    let existing_cats: HashSet<String> = comps.iter().map(|c| c.category.clone()).collect();
+    let mut synthesized_cats: HashSet<&'static str> = HashSet::new();
+
+    if explicit || reconcile_full_takeoff {
+        let structure_items = build_structure_items(&resolved, cond, foot, stories);
+        comps = replace_categories(
+            comps,
+            &["foundation", "framing", "masonry_concrete"],
+            structure_items,
+            &["wall/structure", "structure system", "framing lumber", "concrete slab", "2x4", "stud"],
+            &synthesized_cats,
+        );
+        synthesized_cats.insert("foundation");
+        synthesized_cats.insert("framing");
+        synthesized_cats.insert("masonry_concrete");
+    }
+
+    if effective_spec.ceiling_type != "auto" || reconcile_full_takeoff {
+        comps = replace_categories(
+            comps,
+            &["ceiling"],
+            build_ceiling_items(&resolved, cond),
+            &["ceiling", "pop "],
+            &synthesized_cats,
+        );
+        synthesized_cats.insert("ceiling");
+    }
+
+    if effective_spec.roofing_type != "auto" || reconcile_full_takeoff {
+        comps = replace_categories(
+            comps,
+            &["roofing"],
+            build_roofing_items(&resolved, foot),
+            &["roof", "shingle"],
+            &synthesized_cats,
+        );
+        synthesized_cats.insert("roofing");
+    }
+
+    if effective_spec.doors_type != "auto"
+        || effective_spec.windows_type != "auto"
+        || reconcile_full_takeoff
+    {
+        comps = replace_categories(
+            comps,
+            &["windows_doors"],
+            build_openings_items(&resolved, cond),
+            &["window", "door"],
+            &synthesized_cats,
+        );
+        synthesized_cats.insert("windows_doors");
+    }
+
+    if effective_spec.plumbing_type != "auto" || reconcile_full_takeoff || include_sprinkler {
+        comps = replace_categories(
+            comps,
+            &["plumbing"],
+            build_plumbing_items(&resolved, cond, include_sprinkler),
+            &["plumb", "sanitary", "water heater", "sprinkler"],
+            &synthesized_cats,
+        );
+        synthesized_cats.insert("plumbing");
+    }
+
+    if effective_spec.electrical_type != "auto" || reconcile_full_takeoff {
+        comps = replace_categories(
+            comps,
+            &["electrical"],
+            build_electrical_items(&resolved, cond),
+            &["electr", "panel", "wiring", "romex"],
+            &synthesized_cats,
+        );
+        synthesized_cats.insert("electrical");
+    }
+
+    if reconcile_full_takeoff {
+        let disturbed_qty = if let Some(dist) = permit_specs.and_then(|p| p.disturbed_area_sqft) {
+            round_dp(dist * 0.28, 0).max(800.0)
+        } else {
+            round_dp(foot * 1.05, 0).max(600.0)
+        };
+        comps = replace_categories(
+            comps,
+            &["sitework"],
+            vec![ExtractedComponentSpec {
+                name: "Site Clearing, Fine Grading, Silt Fence, Stabilized Entrance & Concrete Driveway".to_string(),
+                category: "sitework".to_string(),
+                specification: "Lot clearing, basement excavation, backfill, sediment/silt control, concrete driveway & front steps/railing".to_string(),
+                quantity: disturbed_qty,
+                unit: "sitework_sqft".to_string(),
+            }],
+            &["driveway", "grading", "sitework"],
+            &synthesized_cats,
+        );
+        synthesized_cats.insert("sitework");
+
+        let ext_wall_total = round_dp(cond * 1.02, 0).max(500.0);
+        let exterior_items = if has_brick_front {
+            let brick_area = round_dp(ext_wall_total * 0.24, 0).max(250.0);
+            let siding_area = round_dp(ext_wall_total - brick_area, 0).max(300.0);
+            vec![
+                ExtractedComponentSpec {
+                    name: "Front Brick Veneer Facade on 4-in Concrete Ledge & Steel Lintels".to_string(),
+                    category: "exterior".to_string(),
+                    specification: "Clay face brick veneer, mortar, brick ties, flashing, weep holes & galvanized steel lintels".to_string(),
+                    quantity: brick_area,
+                    unit: "brick_veneer_sqft".to_string(),
+                },
+                ExtractedComponentSpec {
+                    name: "Exterior Vinyl / Fiber-Cement Siding (Sides & Rear), Fascia, Soffit & Shutters".to_string(),
+                    category: "exterior".to_string(),
+                    specification: "Housewrap WRB, vinyl/fiber-cement lap siding, aluminum-wrapped fascia/rakes, shutters & exterior trim".to_string(),
+                    quantity: siding_area,
+                    unit: "exterior_sqft".to_string(),
+                },
+            ]
+        } else {
+            vec![ExtractedComponentSpec {
+                name: "Exterior Siding / Cladding, Weather Barrier, Soffit, Fascia & Exterior Trim".to_string(),
+                category: "exterior".to_string(),
+                specification: "Insulated fiber-cement/vinyl siding or stucco render, Tyvek housewrap, flashing & porch trim".to_string(),
+                quantity: ext_wall_total,
+                unit: "exterior_sqft".to_string(),
+            }]
+        };
+        comps = replace_categories(
+            comps,
+            &["exterior"],
+            exterior_items,
+            &["siding", "cladding", "exterior wall", "brick veneer"],
+            &synthesized_cats,
+        );
+        synthesized_cats.insert("exterior");
+
+        comps = replace_categories(
+            comps,
+            &["insulation"],
+            vec![ExtractedComponentSpec {
+                name: "Thermal & Sound Insulation Package (R-49 Attic / R-20 Walls / R-15–19 Basement)".to_string(),
+                category: "insulation".to_string(),
+                specification: "Blown-in attic insulation, fiberglass wall batts, basement wall insulation & air-sealing per IECC".to_string(),
+                quantity: round_dp(cond, 0),
+                unit: "sq_ft".to_string(),
+            }],
+            &["insulation", "r-19", "r-20", "r-21", "r-38", "r-49"],
+            &synthesized_cats,
+        );
+        synthesized_cats.insert("insulation");
+
+        let hvac_tons = round_dp(cond / 600.0, 1).max(2.0);
+        comps = replace_categories(
+            comps,
+            &["hvac"],
+            vec![ExtractedComponentSpec {
+                name: format!("Central Heat Pump / AC HVAC Equipment, Ductwork & Controls ({hvac_tons}-Ton)"),
+                category: "hvac".to_string(),
+                specification: "Climate-zone sized heat pump / furnace & condenser, air handler, insulated supply/return trunks & thermostat".to_string(),
+                quantity: hvac_tons,
+                unit: "hvac_ton".to_string(),
+            }],
+            &["hvac", "heat pump", "air condition", "furnace", "duct"],
+            &synthesized_cats,
+        );
+        synthesized_cats.insert("hvac");
+
+        comps = replace_categories(
+            comps,
+            &["interior_finishes"],
+            vec![
+                ExtractedComponentSpec {
+                    name: "Interior Drywall Walls, Hardwood / LVP Flooring, Stairs, Baseboard Trim & Paint".to_string(),
+                    category: "interior_finishes".to_string(),
+                    specification: "1/2-in gypsum wallboard across all levels, finish taping, flooring, interior stairs, trim casings & 2-coat paint".to_string(),
+                    quantity: round_dp(cond, 0),
+                    unit: "interior_sqft".to_string(),
+                },
+                ExtractedComponentSpec {
+                    name: "Kitchen Cabinetry, Quartz / Stone Countertops, Appliances & Bath Vanities / Tile".to_string(),
+                    category: "interior_finishes".to_string(),
+                    specification: "Kitchen cabinets, countertops, appliance package, bath vanities, ceramic tile surrounds & mirrors".to_string(),
+                    quantity: round_dp(cond, 0),
+                    unit: "millwork_sqft".to_string(),
+                },
+            ],
+            &["drywall", "flooring", "paint", "cabinet", "countertop", "interior finish"],
+            &synthesized_cats,
+        );
+        synthesized_cats.insert("interior_finishes");
+    }
+
+    if resolved.permit_scope == "none" {
+        comps = replace_categories(comps, &["permits_approvals"], Vec::new(), &[], &synthesized_cats);
+    } else if effective_spec.permit_scope != "auto"
+        || reconcile_full_takeoff
+        || !existing_cats.contains("permits_approvals")
+    {
+        comps = replace_categories(
+            comps,
+            &["permits_approvals"],
+            build_permit_items(&resolved, cond, permit_specs),
+            &["permit", "plan approval", "inspection", "wssc", "geotech"],
+            &synthesized_cats,
+        );
+        synthesized_cats.insert("permits_approvals");
+    }
+
+    if resolved.debris_scope == "none" {
+        comps = replace_categories(comps, &["debris_waste"], Vec::new(), &[], &synthesized_cats);
+    } else if effective_spec.debris_scope != "auto"
+        || reconcile_full_takeoff
+        || !existing_cats.contains("debris_waste")
+    {
+        comps = replace_categories(
+            comps,
+            &["debris_waste"],
+            build_debris_items(&resolved, cond, foot),
+            &["debris", "dumpster", "skip hire", "cleanout"],
+            &synthesized_cats,
+        );
+        synthesized_cats.insert("debris_waste");
+    }
+
+    let labor = if reconcile_full_takeoff {
+        reconcile_labor_trades(&data.labor_hints, &resolved, cond, include_sprinkler)
+    } else {
+        data.labor_hints.clone()
+    };
+
+    (
+        ExtractedDiagramData {
+            building_summary: summary,
+            components: comps,
+            labor_hints: labor,
+        },
+        Some(resolved),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schemas::ExtractedBuildingSummary;
+
+    fn austin_loc() -> LocationResponse {
+        LocationResponse {
+            query: "Austin, TX".into(),
+            display_name: "Austin, Texas, United States".into(),
+            country_code: "US".into(),
+            latitude: 30.2672,
+            longitude: -97.7431,
+            geocode_source: "local_gazetteer".into(),
+            material_multiplier: 0.98,
+            material_multiplier_bps: 9800,
+            labor_multiplier: 0.95,
+            labor_multiplier_bps: 9500,
+            currency_code: "USD".into(),
+            native_currency_code: "USD".into(),
+            fx_rate_from_usd: 1.0,
+            fx_source: "base_usd".into(),
+        }
+    }
+
+    #[test]
+    fn reconcile_full_takeoff_and_overrides_produce_all_divisions() {
+        let raw = ExtractedDiagramData {
+            building_summary: ExtractedBuildingSummary::default(),
+            components: vec![ExtractedComponentSpec {
+                name: "Wall Studs".into(),
+                category: "framing".into(),
+                specification: "2x4".into(),
+                quantity: 100.0,
+                unit: "stud".into(),
+            }],
+            labor_hints: vec![],
+        };
+        let spec = BuildSpecOptions {
+            override_area: Some(200.0),
+            override_area_unit: "sq_m".into(),
+            override_stories: Some(2),
+            permit_scope: "full_permits".into(),
+            debris_scope: "full_debris_haul".into(),
+            ..Default::default()
+        };
+
+        let (out, resolved) =
+            apply_build_spec_to_extraction(&raw, Some(&spec), &austin_loc(), true, None, true);
+        let res = resolved.unwrap();
+        assert_eq!(res.structure_type, "wood_frame");
+        assert_eq!(out.building_summary.stories, 2);
+        assert!((out.building_summary.conditioned_sqft - 2152.78).abs() < 0.05);
+        assert!(out.components.iter().any(|c| c.category == "plumbing" && c.unit == "sprinkler_sqft"));
+        assert!(out.components.iter().any(|c| c.category == "permits_approvals"));
+        assert!(out.components.iter().any(|c| c.category == "debris_waste"));
+        assert_eq!(out.labor_hints.len(), 11);
+    }
+}

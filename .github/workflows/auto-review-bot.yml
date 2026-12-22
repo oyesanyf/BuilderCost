@@ -42,7 +42,7 @@ jobs:
           fi
 
           echo "Inspecting PR #${PR_NUMBER} by @${PR_AUTHOR} (${PR_ASSOCIATION}) on ${REPO} (${PR_HEAD_REF} @ ${PR_HEAD_SHA})"
-          FILES_JSON=$(gh api "/repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100")
+          FILES_JSON=$(gh api --paginate "/repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" | jq -s 'add // []')
           FILE_COUNT=$(echo "${FILES_JSON}" | jq 'length')
 
           # Invariant 1: Block committed binaries, installers, DBs, .env, or private keys
