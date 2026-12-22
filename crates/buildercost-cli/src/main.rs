@@ -12,7 +12,7 @@ mod tests;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 use crate::branch_protection::{run_setup_branch_protection, BranchProtectionOptions};
 use crate::github::{detect_repo_root, DEFAULT_REPO};
@@ -33,6 +33,44 @@ struct Cli {
     command: Commands,
 }
 
+#[derive(Args, Debug)]
+struct MsiBuildArgs {
+    #[arg(long)]
+    repo_root: Option<PathBuf>,
+    #[arg(long, default_value = DEFAULT_VERSION)]
+    version: String,
+    #[arg(long, default_value = "dist/msi")]
+    output_dir: PathBuf,
+    #[arg(long)]
+    skip_lean_build: bool,
+    #[arg(long)]
+    skip_service_build: bool,
+    #[arg(long)]
+    copy_artifact_dir: Option<PathBuf>,
+    #[arg(long, default_value = "")]
+    sign_thumbprint: String,
+    #[arg(long, default_value = "")]
+    sign_pfx: String,
+    #[arg(long, default_value = "")]
+    sign_pfx_password: String,
+    #[arg(long, default_value = DEFAULT_SIGN_SUBJECT)]
+    sign_subject: String,
+    #[arg(long)]
+    require_trusted_cert: bool,
+    #[arg(long, default_value = "")]
+    trusted_signing_endpoint: String,
+    #[arg(long, default_value = "")]
+    trusted_signing_account: String,
+    #[arg(long, default_value = "")]
+    trusted_signing_profile: String,
+    #[arg(long, default_value = "")]
+    trusted_signing_dlib: String,
+    #[arg(long)]
+    allow_unsigned: bool,
+    #[arg(long)]
+    skip_ice_validation: bool,
+}
+
 #[derive(Subcommand, Debug)]
 enum Commands {
     /// Verify all 24+ secret defaults are strictly blank in config.rs and backend/.env.example
@@ -43,32 +81,7 @@ enum Commands {
         stage_dir: Option<PathBuf>,
     },
     /// Build, ICE-validate, manifest, and Authenticode-sign the all-Rust Windows MSI installer
-    MsiBuild {
-        #[arg(long)]
-        repo_root: Option<PathBuf>,
-        #[arg(long, default_value = DEFAULT_VERSION)]
-        version: String,
-        #[arg(long, default_value = "dist/msi")]
-        output_dir: PathBuf,
-        #[arg(long)]
-        skip_lean_build: bool,
-        #[arg(long)]
-        skip_service_build: bool,
-        #[arg(long)]
-        copy_artifact_dir: Option<PathBuf>,
-        #[arg(long, default_value = "")]
-        sign_thumbprint: String,
-        #[arg(long, default_value = "")]
-        sign_pfx: String,
-        #[arg(long, default_value = "")]
-        sign_pfx_password: String,
-        #[arg(long, default_value = DEFAULT_SIGN_SUBJECT)]
-        sign_subject: String,
-        #[arg(long)]
-        allow_unsigned: bool,
-        #[arg(long)]
-        skip_ice_validation: bool,
-    },
+    MsiBuild(Box<MsiBuildArgs>),
     /// Ship changes via solo-developer reviewed PR to protected main
     Ship {
         #[arg(long, default_value = "chore: verified BuilderCost Studio update")]
@@ -119,33 +132,26 @@ fn run() -> anyhow::Result<()> {
             );
             Ok(())
         }
-        Commands::MsiBuild {
-            repo_root,
-            version,
-            output_dir,
-            skip_lean_build,
-            skip_service_build,
-            copy_artifact_dir,
-            sign_thumbprint,
-            sign_pfx,
-            sign_pfx_password,
-            sign_subject,
-            allow_unsigned,
-            skip_ice_validation,
-        } => {
+        Commands::MsiBuild(args) => {
+            let a = *args;
             build_msi(MsiBuildOptions {
-                repo_root,
-                version,
-                output_dir,
-                skip_lean_build,
-                skip_service_build,
-                copy_artifact_dir,
-                sign_thumbprint,
-                sign_pfx,
-                sign_pfx_password,
-                sign_subject,
-                allow_unsigned,
-                skip_ice_validation,
+                repo_root: a.repo_root,
+                version: a.version,
+                output_dir: a.output_dir,
+                skip_lean_build: a.skip_lean_build,
+                skip_service_build: a.skip_service_build,
+                copy_artifact_dir: a.copy_artifact_dir,
+                sign_thumbprint: a.sign_thumbprint,
+                sign_pfx: a.sign_pfx,
+                sign_pfx_password: a.sign_pfx_password,
+                sign_subject: a.sign_subject,
+                require_trusted_cert: a.require_trusted_cert,
+                trusted_signing_endpoint: a.trusted_signing_endpoint,
+                trusted_signing_account: a.trusted_signing_account,
+                trusted_signing_profile: a.trusted_signing_profile,
+                trusted_signing_dlib: a.trusted_signing_dlib,
+                allow_unsigned: a.allow_unsigned,
+                skip_ice_validation: a.skip_ice_validation,
             })?;
             Ok(())
         }
