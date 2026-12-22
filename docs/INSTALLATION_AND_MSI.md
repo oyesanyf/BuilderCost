@@ -4,7 +4,7 @@ This guide explains how to install and run BuilderCost Studio via the **self-con
 
 ---
 
-## 1. Self-Contained Signed Windows Service MSI Installer (`BuilderCostStudio-1.2.5-x64.msi`)
+## 1. Self-Contained Signed Windows Service MSI Installer (`BuilderCostStudio-1.2.6-x64.msi`)
 
 ### What Is Packaged Inside the MSI?
 
@@ -38,18 +38,18 @@ There is **zero Python `.venv`**, **zero `pip install`**, **zero Node.js `server
 ### Installing, Checking & Uninstalling
 
 ```powershell
-# Interactive install: double-click BuilderCostStudio-1.2.5-x64.msi (UAC Shield prompt -> instant startup)
+# Interactive install: double-click BuilderCostStudio-1.2.6-x64.msi (UAC Shield prompt -> instant startup)
 # Silent IT deployment:
-msiexec /i dist\msi\BuilderCostStudio-1.2.5-x64.msi /qn
+msiexec /i dist\msi\BuilderCostStudio-1.2.6-x64.msi /qn
 
 # Check installation, service status, Lean validator binary, and runtime URL via JSON (zero popup):
 "C:\Program Files\BuilderCost Studio\BuilderCostService.exe" --check-only
 
 # Verify Authenticode digital signature & RFC 3161 timestamp:
-Get-AuthenticodeSignature dist\msi\BuilderCostStudio-1.2.5-x64.msi | Format-List
+Get-AuthenticodeSignature dist\msi\BuilderCostStudio-1.2.6-x64.msi | Format-List
 
 # Uninstall cleanly:
-msiexec /x dist\msi\BuilderCostStudio-1.2.5-x64.msi
+msiexec /x dist\msi\BuilderCostStudio-1.2.6-x64.msi
 ```
 
 ---
@@ -78,17 +78,37 @@ If another application (or another BuilderCost Studio session) is already occupy
 - **WiX Toolset v5** (`dotnet tool install --global wix --version 5.0.2`)
 - Compiled Lean 4 validator binary (`lean_validator\.lake\build\bin\buildercost_validator.exe` — built automatically by `buildercost-cli msi-build` if absent and `lake` is installed)
 
-### One-Command All-Rust MSI Build (With Explicit File Counting, ICE Validation & Signing)
+### One-Command All-Rust MSI Build (With Explicit File Counting, ICE Validation & Public-CA Signing)
 
 ```powershell
-cargo run -q -p buildercost-cli -- msi-build --version 1.2.5 --output-dir dist/msi
+# Option A: Sign with Microsoft Artifact Signing (Azure Trusted Signing — passes Windows 11 Smart App Control)
+cargo run -q -p buildercost-cli -- msi-build --version 1.2.6 --output-dir dist/msi `
+  --trusted-signing-endpoint https://eus.codesigning.azure.net/ `
+  --trusted-signing-account <your-signing-account> `
+  --trusted-signing-profile <your-public-trust-profile> `
+  --require-trusted-cert
+
+# Option B: Sign with a publicly trusted CA PFX or Windows Certificate Store thumbprint (DigiCert / Sectigo / GlobalSign)
+cargo run -q -p buildercost-cli -- msi-build --version 1.2.6 --output-dir dist/msi `
+  --sign-pfx C:\certs\public-codesign.pfx --sign-pfx-password <password> --require-trusted-cert
+
+# Option C: Local dev build (falls back to a local self-signed cert when no public CA is configured)
+cargo run -q -p buildercost-cli -- msi-build --version 1.2.6 --output-dir dist/msi
 ```
 
+#### GitHub Actions Public-CA Secrets (for Smart-App-Control-Trusted CI Releases)
+
+Configure **either** of these secret sets in `Settings -> Secrets and variables -> Actions`:
+- **Microsoft Artifact Signing (Recommended):** `AZURE_TRUSTED_SIGNING_ENDPOINT`, `AZURE_TRUSTED_SIGNING_ACCOUNT`, `AZURE_TRUSTED_SIGNING_PROFILE`, `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`
+- **Public CA PFX:** `MSI_SIGN_PFX_BASE64` (base64-encoded `.pfx`), `MSI_SIGN_PFX_PASSWORD`
+
+When either secret set is present, CI automatically sets `MSI_REQUIRE_TRUSTED_CERT=1` so `BuilderCostService.exe`, `buildercost_validator.exe`, and `BuilderCostStudio-1.2.6-x64.msi` must verify as `Status = Valid` (publicly trusted root) before upload.
+
 What `buildercost-cli msi-build` guarantees:
-1. Builds `BuilderCostService.exe` (`cargo build --release -p buildercost-launcher`) and verifies `IMAGE_SUBSYSTEM_WINDOWS_GUI == 2`.
+1. Compiles Win32 `VERSIONINFO` + `favicon.ico` via Windows SDK `rc.exe`, links them into `BuilderCostService.exe` (`cargo rustc --release -p buildercost-launcher --bin BuilderCostService -- -C link-arg=...`), and verifies `IMAGE_SUBSYSTEM_WINDOWS_GUI == 2`.
 2. Verifies all 24+ secret fields are strictly blank (`verify_blank_secret_defaults`).
 3. Stages a clean, reproducible payload in `dist/msi-stage` — strictly excluding `.git`, `.venv`, `node_modules`, `.env`, `*.db*`, `*.pfx`, `*.key`, `*.pem`, `*.cmd`, `*.bat`, `*.ps1`, `*.py`, `*.cs`, and temporary files.
-4. Authenticode-signs `BuilderCostService.exe` and `buildercost_validator.exe` (SHA-256 + RFC 3161 timestamp).
+4. Authenticode-signs `BuilderCostService.exe` and `buildercost_validator.exe` (SHA-256 + RFC 3161 timestamp via Microsoft Artifact Signing, PFX, or Certificate Store), enforces `--require-trusted-cert` when enabled, and runs `verify_staged_executables_launchable` (`BuilderCostService.exe --check-only` + `buildercost_validator.exe`) so any Windows Smart App Control / Application Control (`os error 4551`) block fails closed before MSI compilation.
 5. Explicitly enumerates & counts every file and directory into `dist/msi-gen/GeneratedPayload.wxs` with HKCU `RegistryValue` KeyPaths (zero ICE38 errors) and `<RemoveFolder On="uninstall" />` (zero ICE64 errors).
 6. Compiles **`dist/msi/BuilderCostStudio-<Version>-x64.msi`** using `wix build -arch x64`, verifies the MSI `File` table row count matches the staged file count 1:1, verifies `MSIFASTINSTALL` skips VSS snapshots and shortcuts do not point to scripts, and runs `wix msi validate`.
 7. Authenticode-signs the `.msi`, computes the `.sha256` checksum, and writes `BuilderCostStudio-<Version>-x64.manifest.json`.

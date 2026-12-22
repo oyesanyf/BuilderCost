@@ -227,18 +227,53 @@ jobs:
         shell: pwsh
         run: cargo test -p buildercost-cli
 
+      - name: Install Microsoft Artifact Signing Client (When Configured)
+        shell: pwsh
+        env:
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:AZURE_TRUSTED_SIGNING_ENDPOINT)) {
+            Write-Host "AZURE_TRUSTED_SIGNING_ENDPOINT not configured; using PFX secret or local cert."
+            exit 0
+          }
+          $pkgDir = Join-Path $env:TEMP 'trusted-signing-client'
+          New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+          $nupkg = Join-Path $pkgDir 'Microsoft.Trusted.Signing.Client.nupkg'
+          Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Trusted.Signing.Client' -OutFile $nupkg -UseBasicParsing
+          Expand-Archive -Path $nupkg -DestinationPath $pkgDir -Force
+          $dlib = Get-ChildItem -Path $pkgDir -Recurse -Filter 'Azure.CodeSigning.Dlib.dll' |
+            Where-Object { $_.FullName -match 'x64' } |
+            Select-Object -First 1 -ExpandProperty FullName
+          if (-not $dlib) {
+            throw "Azure.CodeSigning.Dlib.dll (x64) not found in Microsoft.Trusted.Signing.Client package"
+          }
+          "AZURE_TRUSTED_SIGNING_DLIB=$dlib" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Configured Microsoft Artifact Signing dlib: $dlib"
+
       - name: Build, ICE-Validate & Sign Self-Contained BuilderCost Studio MSI
         shell: pwsh
         env:
           MSI_SIGN_PFX_BASE64: ${{ secrets.MSI_SIGN_PFX_BASE64 }}
           MSI_SIGN_PFX_PASSWORD: ${{ secrets.MSI_SIGN_PFX_PASSWORD }}
-        run: cargo run -q -p buildercost-cli -- msi-build --version 1.2.5 --output-dir dist/msi --skip-lean-build
+          AZURE_TRUSTED_SIGNING_ENDPOINT: ${{ secrets.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          AZURE_TRUSTED_SIGNING_PROFILE: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not [string]::IsNullOrWhiteSpace($env:AZURE_TRUSTED_SIGNING_ENDPOINT) -or -not [string]::IsNullOrWhiteSpace($env:MSI_SIGN_PFX_BASE64)) {
+            $env:MSI_REQUIRE_TRUSTED_CERT = '1'
+          }
+          cargo run -q -p buildercost-cli -- msi-build --version 1.2.6 --output-dir dist/msi --skip-lean-build
 
       - name: Live Windows Service MSI Install, Upgrade Over Running Service, Health Check & Clean Uninstall E2E
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $msi = (Resolve-Path 'dist/msi/BuilderCostStudio-1.2.5-x64.msi').Path
+          $msi = (Resolve-Path 'dist/msi/BuilderCostStudio-1.2.6-x64.msi').Path
 
           # 1. Build prior v1.2.0 MSI reusing compiled BuilderCostService.exe so we prove auto-uninstall + clean upgrade!
           Write-Host "Building prior v1.2.0 MSI to test auto-uninstall & upgrade over running service..."
@@ -287,7 +322,7 @@ jobs:
             throw "Timed out waiting for prior BuilderCostStudio Windows Service HTTP health endpoints."
           }
 
-          # 2. Install signed v1.2.5 MSI DIRECTLY OVER THE RUNNING v1.2.0 SERVICE
+          # 2. Install signed v1.2.6 MSI DIRECTLY OVER THE RUNNING v1.2.0 SERVICE
           Write-Host "Upgrading directly to signed $msi over running BuilderCostStudio service..."
           $upgradeSw = [System.Diagnostics.Stopwatch]::StartNew()
           $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', 'LAUNCH_BROWSER_ON_INSTALL=0', '/l*v', 'dist/msi/ci-upgrade.log') -Wait -PassThru
@@ -309,8 +344,8 @@ jobs:
           }
 
           $arpEntries = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'BuilderCost Studio' })
-          if ($arpEntries.Count -ne 1 -or $arpEntries[0].DisplayVersion -ne '1.2.5') {
-            throw "Expected exactly 1 ARP entry at version 1.2.5 after upgrade, got count=$($arpEntries.Count) versions=$($arpEntries.DisplayVersion -join ',')"
+          if ($arpEntries.Count -ne 1 -or $arpEntries[0].DisplayVersion -ne '1.2.6') {
+            throw "Expected exactly 1 ARP entry at version 1.2.6 after upgrade, got count=$($arpEntries.Count) versions=$($arpEntries.DisplayVersion -join ',')"
           }
           Write-Host "Verified auto-uninstall of prior MSI: single ARP entry at version $($arpEntries[0].DisplayVersion)"
 
@@ -328,10 +363,10 @@ jobs:
             if (Test-Path 'C:\ProgramData\BuilderCostStudio\logs\service.log') {
               Get-Content 'C:\ProgramData\BuilderCostStudio\logs\service.log' -Tail 100
             }
-            throw "Timed out waiting for upgraded v1.2.5 BuilderCostStudio Windows Service HTTP health endpoints."
+            throw "Timed out waiting for upgraded v1.2.6 BuilderCostStudio Windows Service HTTP health endpoints."
           }
 
-          # 3. Clean uninstall of v1.2.5
+          # 3. Clean uninstall of v1.2.6
           Write-Host "Uninstalling $msi cleanly..."
           $u = Start-Process msiexec.exe -ArgumentList @('/x', "`"$msi`"", '/qn', '/l*v', 'dist/msi/ci-uninstall.log') -Wait -PassThru
           if ($u.ExitCode -ne 0) {

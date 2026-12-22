@@ -35,6 +35,10 @@ Follow these invariants and steps whenever modifying or verifying the all-Rust W
 8. **Zero-Touch PATH & Secrets**:
    - Never add `<Environment Id="PATH" ...>` to WiX XML.
    - Verify all 24+ secret defaults are strictly blank before staging (`verify_blank_secret_defaults`).
+9. **Windows 11 Smart App Control Public-CA Code Signing & Win32 `VERSIONINFO`**:
+   - Windows 11 Smart App Control (`VerifiedAndReputablePolicyState = 1`, CodeIntegrity Event `3077`/`3118`) requires `Requested Signing Level = 2` (a **publicly trusted Authenticode Code Signing certificate**); unsigned or local self-signed executables fail with `0xc0e90002` (`os error 4551`) -> **MSI Error 1920** during `StartServices`.
+   - Production releases MUST be signed with either **Microsoft Artifact Signing (Azure Trusted Signing)** (`--trusted-signing-endpoint` / `--trusted-signing-account` / `--trusted-signing-profile` or `AZURE_TRUSTED_SIGNING_*` env vars) OR a publicly trusted CA `.pfx`/cert store thumbprint (`--sign-pfx` / `MSI_SIGN_PFX_BASE64` / `--sign-thumbprint`) with `--require-trusted-cert` (`MSI_REQUIRE_TRUSTED_CERT=1`) so self-signed `UnknownError` fails closed.
+   - `buildercost-cli msi-build` MUST compile Win32 `VERSIONINFO` (`ProductName`, `FileDescription`, `OriginalFilename = BuilderCostService.exe`, `FileVersion`) and `frontend/public/favicon.ico` via Windows SDK `rc.exe` + `cargo rustc -- -C link-arg=...` (avoiding unsigned `build.rs` build-script binaries), and MUST run `verify_staged_executables_launchable()` against staged signed binaries before `wix build`.
 
 ## Steps
 

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -398,12 +398,114 @@ pub fn is_fatal_non_tsa_signtool_error(detail: &str) -> bool {
     FATAL_MARKERS.iter().any(|m| low.contains(m))
 }
 
+pub const AZURE_TRUSTED_SIGNING_TSA: &str = "http://timestamp.acs.microsoft.com";
+
+/// Generate a Win32 `.rc` resource script embedding `VERSIONINFO` metadata and optional
+/// application icon (`favicon.ico`) into `BuilderCostService.exe` via Windows SDK `rc.exe`.
+pub fn generate_service_rc_source(version: &str, icon_path: Option<&Path>) -> String {
+    let clean = version.split('-').next().unwrap_or(version);
+    let mut parts = clean.split('.').map(|p| p.parse::<u16>().unwrap_or(0));
+    let maj = parts.next().unwrap_or(1);
+    let min = parts.next().unwrap_or(0);
+    let pat = parts.next().unwrap_or(0);
+    let bld = parts.next().unwrap_or(0);
+    let ver_str = format!("{maj}.{min}.{pat}.{bld}");
+
+    let icon_line = match icon_path {
+        Some(p) => {
+            let escaped = p.to_string_lossy().replace('\\', "\\\\");
+            format!("1 ICON \"{escaped}\"\r\n")
+        }
+        None => String::new(),
+    };
+
+    format!(
+        "#pragma code_page(65001)\r\n\
+{icon_line}\
+1 VERSIONINFO\r\n\
+FILEVERSION {maj},{min},{pat},{bld}\r\n\
+PRODUCTVERSION {maj},{min},{pat},{bld}\r\n\
+FILEFLAGSMASK 0x3fL\r\n\
+FILEFLAGS 0x0L\r\n\
+FILEOS 0x40004L\r\n\
+FILETYPE 0x1L\r\n\
+FILESUBTYPE 0x0L\r\n\
+BEGIN\r\n\
+    BLOCK \"StringFileInfo\"\r\n\
+    BEGIN\r\n\
+        BLOCK \"040904B0\"\r\n\
+        BEGIN\r\n\
+            VALUE \"CompanyName\", \"BuilderCost Studio\\0\"\r\n\
+            VALUE \"FileDescription\", \"BuilderCost Studio Native Rust Service & Web UI Host\\0\"\r\n\
+            VALUE \"FileVersion\", \"{ver_str}\\0\"\r\n\
+            VALUE \"InternalName\", \"BuilderCostService\\0\"\r\n\
+            VALUE \"LegalCopyright\", \"Copyright (c) BuilderCost Studio\\0\"\r\n\
+            VALUE \"OriginalFilename\", \"BuilderCostService.exe\\0\"\r\n\
+            VALUE \"ProductName\", \"BuilderCost Studio\\0\"\r\n\
+            VALUE \"ProductVersion\", \"{ver_str}\\0\"\r\n\
+        END\r\n\
+    END\r\n\
+    BLOCK \"VarFileInfo\"\r\n\
+    BEGIN\r\n\
+        VALUE \"Translation\", 0x0409, 1200\r\n\
+    END\r\n\
+END\r\n"
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustedSigningConfig {
+    pub endpoint: String,
+    pub account_name: String,
+    pub certificate_profile_name: String,
+    pub dlib_path: PathBuf,
+}
+
+/// Build the SignTool `/dmdf` metadata JSON required by Microsoft Artifact Signing
+/// (`Azure.CodeSigning.Dlib.dll`).
+pub fn build_trusted_signing_metadata_json(cfg: &TrustedSigningConfig) -> Result<String> {
+    let endpoint = cfg.endpoint.trim();
+    let account = cfg.account_name.trim();
+    let profile = cfg.certificate_profile_name.trim();
+    if endpoint.is_empty() || !endpoint.starts_with("https://") {
+        bail!(
+            "Invalid Microsoft Artifact Signing endpoint '{}' (must start with https://).",
+            cfg.endpoint
+        );
+    }
+    if account.is_empty() {
+        bail!("Microsoft Artifact Signing account name must not be empty.");
+    }
+    if profile.is_empty() {
+        bail!("Microsoft Artifact Signing certificate profile name must not be empty.");
+    }
+    let payload = serde_json::json!({
+        "Endpoint": endpoint,
+        "CodeSigningAccountName": account,
+        "CertificateProfileName": profile,
+    });
+    Ok(serde_json::to_string_pretty(&payload)?)
+}
+
 /// Strict allowlist verification of parsed `Get-AuthenticodeSignature` metadata.
+#[cfg(test)]
 pub fn validate_authenticode_info(
     info: &AuthenticodeInfo,
     target_label: &str,
     expected_thumbprint: Option<&str>,
     now_utc: Option<DateTime<Utc>>,
+) -> Result<()> {
+    validate_authenticode_info_strict(info, target_label, expected_thumbprint, now_utc, false)
+}
+
+/// Strict allowlist verification of parsed `Get-AuthenticodeSignature` metadata with optional
+/// public-CA trust enforcement (`require_trusted_root = true` rejects self-signed `UnknownError`).
+pub fn validate_authenticode_info_strict(
+    info: &AuthenticodeInfo,
+    target_label: &str,
+    expected_thumbprint: Option<&str>,
+    now_utc: Option<DateTime<Utc>>,
+    require_trusted_root: bool,
 ) -> Result<()> {
     let signer_thumb = info.signer_thumbprint.trim();
     if info.signature_type != "Authenticode" || signer_thumb.is_empty() {
@@ -439,6 +541,12 @@ pub fn validate_authenticode_info(
     match info.status.as_str() {
         "Valid" => {}
         "UnknownError" => {
+            if require_trusted_root {
+                bail!(
+                    "Publicly trusted Code Signing certificate required on {target_label}, but signature terminated in an untrusted/self-signed root (Status=UnknownError). Windows 11 Smart App Control requires a publicly trusted Code Signing certificate (e.g., Microsoft Artifact Signing or DigiCert/Sectigo/GlobalSign): {:?}",
+                    info
+                );
+            }
             let msg_low = info.status_message.to_ascii_lowercase();
             let is_untrusted_root = msg_low
                 .contains("terminated in a root certificate which is not trusted")

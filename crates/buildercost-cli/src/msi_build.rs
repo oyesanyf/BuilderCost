@@ -11,10 +11,11 @@ use serde_json::{json, Value};
 use crate::github::detect_repo_root;
 use crate::secrets::verify_blank_secret_defaults;
 use crate::wix_util::{
-    decode_base64, generate_wix_payload_fragment, is_fatal_non_tsa_signtool_error,
-    is_forbidden_staged_dirname, is_forbidden_staged_filename, normalize_thumbprint,
-    parse_wix_ice_output, sha256_file, validate_authenticode_info, AuthenticodeInfo, SigningResult,
-    DEFAULT_DESCRIPTION, DEFAULT_INFO_URL, DEFAULT_SIGN_FRIENDLY_NAME,
+    build_trusted_signing_metadata_json, decode_base64, generate_service_rc_source,
+    generate_wix_payload_fragment, is_fatal_non_tsa_signtool_error, is_forbidden_staged_dirname,
+    is_forbidden_staged_filename, normalize_thumbprint, parse_wix_ice_output, sha256_file,
+    validate_authenticode_info_strict, AuthenticodeInfo, SigningResult, TrustedSigningConfig,
+    AZURE_TRUSTED_SIGNING_TSA, DEFAULT_DESCRIPTION, DEFAULT_INFO_URL, DEFAULT_SIGN_FRIENDLY_NAME,
     SERVICE_EXE_NAME, TIMESTAMP_SERVERS, WINDOWS_SERVICE_DISPLAY_NAME, WINDOWS_SERVICE_NAME,
 };
 
@@ -33,6 +34,11 @@ pub struct MsiBuildOptions {
     pub sign_pfx: String,
     pub sign_pfx_password: String,
     pub sign_subject: String,
+    pub require_trusted_cert: bool,
+    pub trusted_signing_endpoint: String,
+    pub trusted_signing_account: String,
+    pub trusted_signing_profile: String,
+    pub trusted_signing_dlib: String,
     pub allow_unsigned: bool,
     pub skip_ice_validation: bool,
 }
@@ -62,6 +68,171 @@ impl Drop for TempPfxGuard {
         let _ = fs::remove_file(&self.pfx_path);
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+struct TempDirGuard {
+    dir: PathBuf,
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn env_flag_truthy(name: &str) -> bool {
+    std::env::var(name)
+        .ok()
+        .map(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn resolve_trusted_signing_dlib(explicit: &str) -> Result<PathBuf> {
+    let trimmed = explicit.trim();
+    if !trimmed.is_empty() {
+        let p = PathBuf::from(trimmed);
+        if p.is_file() {
+            return Ok(p);
+        }
+        bail!(
+            "Microsoft Artifact Signing dlib not found at explicit path: {}",
+            p.display()
+        );
+    }
+    if let Ok(env_p) = std::env::var("AZURE_TRUSTED_SIGNING_DLIB") {
+        let t = env_p.trim();
+        if !t.is_empty() {
+            let p = PathBuf::from(t);
+            if p.is_file() {
+                return Ok(p);
+            }
+            bail!(
+                "AZURE_TRUSTED_SIGNING_DLIB points to missing file: {}",
+                p.display()
+            );
+        }
+    }
+
+    let mut search_roots = Vec::new();
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        if !local_app.trim().is_empty() {
+            search_roots.push(
+                PathBuf::from(&local_app)
+                    .join("Microsoft")
+                    .join("MicrosoftArtifactSigningClientTools"),
+            );
+            search_roots.push(
+                PathBuf::from(&local_app)
+                    .join("Microsoft")
+                    .join("MicrosoftTrustedSigningClientTools"),
+            );
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        if !profile.trim().is_empty() {
+            search_roots.push(
+                PathBuf::from(&profile)
+                    .join(".nuget")
+                    .join("packages")
+                    .join("microsoft.trusted.signing.client"),
+            );
+        }
+    }
+
+    let mut candidates = Vec::new();
+    for root in search_roots {
+        if !root.is_dir() {
+            continue;
+        }
+        let mut stack = vec![root];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("Azure.CodeSigning.Dlib.dll"))
+                {
+                    let norm = p.to_string_lossy().to_ascii_lowercase();
+                    if norm.contains("\\x64\\") || norm.contains("/x64/") || !norm.contains("\\x86\\")
+                    {
+                        candidates.push(p);
+                    }
+                }
+            }
+        }
+    }
+    candidates.sort();
+    candidates.pop().ok_or_else(|| {
+        anyhow!(
+            "Microsoft Artifact Signing configured, but Azure.CodeSigning.Dlib.dll was not found. Install the Microsoft.Trusted.Signing.Client NuGet package or pass --trusted-signing-dlib / AZURE_TRUSTED_SIGNING_DLIB."
+        )
+    })
+}
+
+fn sign_file_with_trusted_signing(
+    target_path: &Path,
+    signtool_exe: &Path,
+    dlib_path: &Path,
+    metadata_path: &Path,
+    description: &str,
+) -> Result<String> {
+    if !target_path.is_file() {
+        bail!("Cannot sign missing file: {}", target_path.display());
+    }
+    let args = vec![
+        "sign".to_string(),
+        "/v".to_string(),
+        "/fd".to_string(),
+        "SHA256".to_string(),
+        "/tr".to_string(),
+        AZURE_TRUSTED_SIGNING_TSA.to_string(),
+        "/td".to_string(),
+        "SHA256".to_string(),
+        "/d".to_string(),
+        description.to_string(),
+        "/du".to_string(),
+        DEFAULT_INFO_URL.to_string(),
+        "/dlib".to_string(),
+        dlib_path.to_string_lossy().into_owned(),
+        "/dmdf".to_string(),
+        metadata_path.to_string_lossy().into_owned(),
+        target_path.to_string_lossy().into_owned(),
+    ];
+    let res = command(signtool_exe)
+        .args(&args)
+        .output()
+        .with_context(|| {
+            format!(
+                "Failed spawning signtool with Microsoft Artifact Signing for {}",
+                target_path.display()
+            )
+        })?;
+    if !res.status.success() {
+        let err_s = String::from_utf8_lossy(&res.stderr);
+        let out_s = String::from_utf8_lossy(&res.stdout);
+        let detail = if !err_s.trim().is_empty() {
+            err_s.trim().to_string()
+        } else {
+            out_s.trim().to_string()
+        };
+        bail!(
+            "Microsoft Artifact Signing failed for {} (exit {:?}): {detail}",
+            target_path.file_name().unwrap_or_default().to_string_lossy(),
+            res.status.code()
+        );
+    }
+    Ok(AZURE_TRUSTED_SIGNING_TSA.to_string())
 }
 
 fn find_in_path(candidates: &[&str]) -> Option<PathBuf> {
@@ -216,22 +387,119 @@ pub fn ensure_lean_binary(repo_root: &Path, skip_lean_build: bool) -> Result<Pat
     Ok(lean_bin)
 }
 
-pub fn build_service_host(repo_root: &Path, skip_service_build: bool) -> Result<PathBuf> {
+fn resolve_rc_exe() -> Option<PathBuf> {
+    if let Some(p) = find_in_path(&["rc.exe", "rc"]) {
+        return Some(p);
+    }
+    let pf86 = std::env::var("ProgramFiles(x86)")
+        .unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
+    let kits_root = PathBuf::from(&pf86)
+        .join("Windows Kits")
+        .join("10")
+        .join("bin");
+    if kits_root.is_dir() {
+        let mut ver_dirs: Vec<PathBuf> = fs::read_dir(&kits_root)
+            .ok()?
+            .filter_map(|e| e.ok().map(|x| x.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        ver_dirs.sort();
+        ver_dirs.reverse();
+        for arch in ["x64", "x86"] {
+            for vd in &ver_dirs {
+                let cand = vd.join(arch).join("rc.exe");
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn build_service_host(
+    repo_root: &Path,
+    version: &str,
+    skip_service_build: bool,
+) -> Result<PathBuf> {
     let service_bin = repo_root
         .join("dist")
         .join("service-bin")
         .join(SERVICE_EXE_NAME);
 
     if !skip_service_build {
+        let mut res_link_arg: Option<String> = None;
+        if cfg!(windows) {
+            if let Some(rc_exe) = resolve_rc_exe() {
+                let gen_dir = repo_root.join("dist").join("msi-gen");
+                fs::create_dir_all(&gen_dir)?;
+                let icon_path = repo_root
+                    .join("frontend")
+                    .join("public")
+                    .join("favicon.ico");
+                let rc_src = generate_service_rc_source(
+                    version,
+                    if icon_path.is_file() {
+                        Some(icon_path.as_path())
+                    } else {
+                        None
+                    },
+                );
+                let rc_path = gen_dir.join("buildercost_service.rc");
+                let res_path = gen_dir.join("buildercost_service.res");
+                fs::write(&rc_path, rc_src.as_bytes())?;
+                let rc_out = command(&rc_exe)
+                    .args([
+                        "/nologo",
+                        "/fo",
+                        &res_path.to_string_lossy(),
+                        &rc_path.to_string_lossy(),
+                    ])
+                    .output()
+                    .with_context(|| format!("Failed executing {}", rc_exe.display()))?;
+                if !rc_out.status.success() || !res_path.is_file() {
+                    bail!(
+                        "rc.exe failed compiling Win32 VERSIONINFO resource (exit {:?}): {}",
+                        rc_out.status.code(),
+                        String::from_utf8_lossy(&rc_out.stderr).trim()
+                    );
+                }
+                println!(
+                    "[MSI] Compiled Win32 VERSIONINFO + icon resource via {} ({})",
+                    rc_exe.display(),
+                    res_path.display()
+                );
+                res_link_arg = Some(res_path.to_string_lossy().into_owned());
+            }
+        }
+
         println!("[MSI] Compiling native Rust Windows Service host ({SERVICE_EXE_NAME})...");
-        let status = command("cargo")
-            .args(["build", "--release", "-p", "buildercost-launcher"])
-            .current_dir(repo_root)
-            .status()
-            .context("Failed running `cargo build --release -p buildercost-launcher`")?;
+        let status = if let Some(res_arg) = res_link_arg.as_deref() {
+            command("cargo")
+                .args([
+                    "rustc",
+                    "--release",
+                    "-p",
+                    "buildercost-launcher",
+                    "--bin",
+                    "BuilderCostService",
+                    "--",
+                    "-C",
+                    &format!("link-arg={res_arg}"),
+                ])
+                .current_dir(repo_root)
+                .status()
+                .context("Failed running `cargo rustc --release -p buildercost-launcher`")?
+        } else {
+            command("cargo")
+                .args(["build", "--release", "-p", "buildercost-launcher"])
+                .current_dir(repo_root)
+                .status()
+                .context("Failed running `cargo build --release -p buildercost-launcher`")?
+        };
         if !status.success() {
             bail!(
-                "cargo build --release -p buildercost-launcher failed (exit {:?})",
+                "Building buildercost-launcher release binary failed (exit {:?})",
                 status.code()
             );
         }
@@ -840,62 +1108,84 @@ fn sign_file_with_signtool(
     if !target_path.is_file() {
         bail!("Cannot sign missing file: {}", target_path.display());
     }
-    let mut base_args = vec![
-        "sign".to_string(),
-        "/fd".to_string(),
-        "SHA256".to_string(),
-        "/d".to_string(),
-        description.to_string(),
-        "/du".to_string(),
-        DEFAULT_INFO_URL.to_string(),
-    ];
-    if let Some(pfx) = pfx_path {
-        base_args.push("/f".to_string());
-        base_args.push(pfx.to_string_lossy().into_owned());
-        if let Some(pw) = pfx_unlock.filter(|s| !s.is_empty()) {
-            base_args.push("/p".to_string());
-            base_args.push(pw.to_string());
+    let build_base_args = |use_machine_store: bool| -> Result<Vec<String>> {
+        let mut base = vec![
+            "sign".to_string(),
+            "/fd".to_string(),
+            "SHA256".to_string(),
+            "/d".to_string(),
+            description.to_string(),
+            "/du".to_string(),
+            DEFAULT_INFO_URL.to_string(),
+        ];
+        if let Some(pfx) = pfx_path {
+            base.push("/f".to_string());
+            base.push(pfx.to_string_lossy().into_owned());
+            if let Some(pw) = pfx_unlock.filter(|s| !s.is_empty()) {
+                base.push("/p".to_string());
+                base.push(pw.to_string());
+            }
+        } else if let Some(tp) = thumbprint.filter(|s| !s.is_empty()) {
+            let norm = normalize_thumbprint(tp)?;
+            if use_machine_store {
+                base.push("/sm".to_string());
+            }
+            base.push("/s".to_string());
+            base.push("My".to_string());
+            base.push("/sha1".to_string());
+            base.push(norm);
+        } else {
+            bail!("Either thumbprint or pfx_path must be supplied for signing.");
         }
-    } else if let Some(tp) = thumbprint.filter(|s| !s.is_empty()) {
-        let norm = normalize_thumbprint(tp)?;
-        base_args.push("/s".to_string());
-        base_args.push("My".to_string());
-        base_args.push("/sha1".to_string());
-        base_args.push(norm);
-    } else {
-        bail!("Either thumbprint or pfx_path must be supplied for signing.");
-    }
+        Ok(base)
+    };
 
+    let mut base_args = build_base_args(false)?;
     let target_str = target_path.to_string_lossy().into_owned();
     let mut last_err = String::new();
-    for tsa in TIMESTAMP_SERVERS {
-        let mut args = base_args.clone();
-        args.push("/tr".to_string());
-        args.push(tsa.to_string());
-        args.push("/td".to_string());
-        args.push("SHA256".to_string());
-        args.push(target_str.clone());
-        let res = command(signtool_exe)
-            .args(&args)
-            .output()
-            .with_context(|| format!("Failed spawning signtool for {}", target_path.display()))?;
-        if res.status.success() {
-            return Ok(tsa.to_string());
+    let mut tried_machine_store = false;
+
+    'store_retry: loop {
+        for tsa in TIMESTAMP_SERVERS {
+            let mut args = base_args.clone();
+            args.push("/tr".to_string());
+            args.push(tsa.to_string());
+            args.push("/td".to_string());
+            args.push("SHA256".to_string());
+            args.push(target_str.clone());
+            let res = command(signtool_exe)
+                .args(&args)
+                .output()
+                .with_context(|| format!("Failed spawning signtool for {}", target_path.display()))?;
+            if res.status.success() {
+                return Ok(tsa.to_string());
+            }
+            let err_s = String::from_utf8_lossy(&res.stderr);
+            let out_s = String::from_utf8_lossy(&res.stdout);
+            last_err = if !err_s.trim().is_empty() {
+                err_s.trim().to_string()
+            } else {
+                out_s.trim().to_string()
+            };
+            if pfx_path.is_none()
+                && !tried_machine_store
+                && last_err
+                    .to_ascii_lowercase()
+                    .contains("no certificates were found")
+            {
+                tried_machine_store = true;
+                base_args = build_base_args(true)?;
+                continue 'store_retry;
+            }
+            if is_fatal_non_tsa_signtool_error(&last_err) {
+                bail!(
+                    "signtool sign failed for {} (exit {:?}): {last_err}",
+                    target_path.file_name().unwrap_or_default().to_string_lossy(),
+                    res.status.code()
+                );
+            }
         }
-        let err_s = String::from_utf8_lossy(&res.stderr);
-        let out_s = String::from_utf8_lossy(&res.stdout);
-        last_err = if !err_s.trim().is_empty() {
-            err_s.trim().to_string()
-        } else {
-            out_s.trim().to_string()
-        };
-        if is_fatal_non_tsa_signtool_error(&last_err) {
-            bail!(
-                "signtool sign failed for {} (exit {:?}): {last_err}",
-                target_path.file_name().unwrap_or_default().to_string_lossy(),
-                res.status.code()
-            );
-        }
+        break;
     }
 
     println!(
@@ -924,6 +1214,7 @@ fn sign_file_with_signtool(
 fn verify_authenticode_signature(
     target_path: &Path,
     expected_thumbprint: Option<&str>,
+    require_trusted_root: bool,
 ) -> Result<AuthenticodeInfo> {
     let ps_script = r#"
 $ErrorActionPreference = 'Stop'
@@ -962,7 +1253,13 @@ if ($sig.SignerCertificate) {
         .to_string();
     let info: AuthenticodeInfo = serde_json::from_str(&last_line)
         .with_context(|| format!("Invalid JSON from Get-AuthenticodeSignature: {last_line}"))?;
-    validate_authenticode_info(&info, &target_str, expected_thumbprint, None)?;
+    validate_authenticode_info_strict(
+        &info,
+        &target_str,
+        expected_thumbprint,
+        None,
+        require_trusted_root,
+    )?;
     Ok(info)
 }
 
@@ -1440,7 +1737,7 @@ pub fn build_msi(opts: MsiBuildOptions) -> Result<(PathBuf, PathBuf, PathBuf)> {
     ensure_wix_ui_extension(&wix_exe)?;
 
     let lean_bin = ensure_lean_binary(&repo_root, opts.skip_lean_build)?;
-    let service_bin = build_service_host(&repo_root, opts.skip_service_build)?;
+    let service_bin = build_service_host(&repo_root, &opts.version, opts.skip_service_build)?;
 
     let stage_dir = repo_root.join("dist").join("msi-stage");
     let gen_wxs = repo_root
@@ -1494,7 +1791,37 @@ pub fn build_msi(opts: MsiBuildOptions) -> Result<(PathBuf, PathBuf, PathBuf)> {
         std::env::var("MSI_SIGN_PFX_PASSWORD").unwrap_or_default()
     };
     let mut _temp_pfx_guard: Option<TempPfxGuard> = None;
+    let mut _temp_ts_guard: Option<TempDirGuard> = None;
     let mut public_cer_path: Option<PathBuf> = None;
+    let mut resolved_trusted_signing: Option<(PathBuf, PathBuf)> = None;
+
+    let ts_endpoint = if !opts.trusted_signing_endpoint.trim().is_empty() {
+        opts.trusted_signing_endpoint.trim().to_string()
+    } else {
+        std::env::var("AZURE_TRUSTED_SIGNING_ENDPOINT")
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let ts_account = if !opts.trusted_signing_account.trim().is_empty() {
+        opts.trusted_signing_account.trim().to_string()
+    } else {
+        std::env::var("AZURE_TRUSTED_SIGNING_ACCOUNT")
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let ts_profile = if !opts.trusted_signing_profile.trim().is_empty() {
+        opts.trusted_signing_profile.trim().to_string()
+    } else {
+        std::env::var("AZURE_TRUSTED_SIGNING_PROFILE")
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let require_trusted_root = opts.require_trusted_cert
+        || env_flag_truthy("MSI_REQUIRE_TRUSTED_CERT")
+        || !ts_endpoint.is_empty();
 
     if !opts.allow_unsigned {
         let st = resolve_signtool_exe()?;
@@ -1514,7 +1841,32 @@ pub fn build_msi(opts: MsiBuildOptions) -> Result<(PathBuf, PathBuf, PathBuf)> {
             .trim()
             .to_string();
 
-        if !pfx_arg.is_empty() {
+        if !ts_endpoint.is_empty() || !ts_account.is_empty() || !ts_profile.is_empty() {
+            let dlib = resolve_trusted_signing_dlib(&opts.trusted_signing_dlib)?;
+            let ts_cfg = TrustedSigningConfig {
+                endpoint: ts_endpoint.clone(),
+                account_name: ts_account.clone(),
+                certificate_profile_name: ts_profile.clone(),
+                dlib_path: dlib.clone(),
+            };
+            let metadata_json = build_trusted_signing_metadata_json(&ts_cfg)?;
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "buildercost_ts_{}_{}",
+                std::process::id(),
+                Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            ));
+            fs::create_dir_all(&tmp_dir)?;
+            let metadata_path = tmp_dir.join("trusted_signing_metadata.json");
+            fs::write(&metadata_path, metadata_json.as_bytes())?;
+            resolved_trusted_signing = Some((dlib.clone(), metadata_path));
+            _temp_ts_guard = Some(TempDirGuard { dir: tmp_dir });
+            println!(
+                "[MSI] Microsoft Artifact Signing configured (account={}, profile={}, dlib={}).",
+                ts_account,
+                ts_profile,
+                dlib.display()
+            );
+        } else if !pfx_arg.is_empty() {
             let p = PathBuf::from(&pfx_arg);
             if !p.is_file() {
                 bail!("Signing PFX file not found: {}", p.display());
@@ -1537,6 +1889,11 @@ pub fn build_msi(opts: MsiBuildOptions) -> Result<(PathBuf, PathBuf, PathBuf)> {
                 pfx_path,
             });
         } else if resolved_thumbprint.is_empty() {
+            if require_trusted_root {
+                bail!(
+                    "--require-trusted-cert / MSI_REQUIRE_TRUSTED_CERT is enabled, refusing to fall back to a local self-signed certificate. Configure Microsoft Artifact Signing (AZURE_TRUSTED_SIGNING_ENDPOINT / ACCOUNT / PROFILE), a trusted PFX (--sign-pfx / MSI_SIGN_PFX_BASE64), or a trusted cert store thumbprint (--sign-thumbprint / MSI_SIGN_THUMBPRINT)."
+                );
+            }
             let cer_out = output_dir.join("BuilderCostStudio-CodeSigning.cer");
             let (tp, _resolved_subject) = ensure_local_codesign_cert(
                 &opts.sign_subject,
@@ -1564,22 +1921,26 @@ pub fn build_msi(opts: MsiBuildOptions) -> Result<(PathBuf, PathBuf, PathBuf)> {
                 "BuilderCost Studio Lean 4 Formal Validator",
             ),
         ] {
-            let exe_tsa = sign_file_with_signtool(
-                &exe_path,
-                &st,
-                if resolved_thumbprint.is_empty() {
-                    None
-                } else {
-                    Some(&resolved_thumbprint)
-                },
-                resolved_pfx.as_deref(),
-                if resolved_pfx_unlock.is_empty() {
-                    None
-                } else {
-                    Some(&resolved_pfx_unlock)
-                },
-                exe_desc,
-            )?;
+            let exe_tsa = if let Some((dlib, metadata)) = resolved_trusted_signing.as_ref() {
+                sign_file_with_trusted_signing(&exe_path, &st, dlib, metadata, exe_desc)?
+            } else {
+                sign_file_with_signtool(
+                    &exe_path,
+                    &st,
+                    if resolved_thumbprint.is_empty() {
+                        None
+                    } else {
+                        Some(&resolved_thumbprint)
+                    },
+                    resolved_pfx.as_deref(),
+                    if resolved_pfx_unlock.is_empty() {
+                        None
+                    } else {
+                        Some(&resolved_pfx_unlock)
+                    },
+                    exe_desc,
+                )?
+            };
             let exe_sig = verify_authenticode_signature(
                 &exe_path,
                 if resolved_thumbprint.is_empty() {
@@ -1587,6 +1948,7 @@ pub fn build_msi(opts: MsiBuildOptions) -> Result<(PathBuf, PathBuf, PathBuf)> {
                 } else {
                     Some(&resolved_thumbprint)
                 },
+                require_trusted_root,
             )?;
             println!(
                 "[MSI] Signed staged executable {}: status={}, tsa={}, thumbprint={}",
@@ -1597,6 +1959,8 @@ pub fn build_msi(opts: MsiBuildOptions) -> Result<(PathBuf, PathBuf, PathBuf)> {
             );
         }
     }
+
+    verify_staged_executables_launchable(&stage_dir)?;
 
     let (dir_rel_list, file_entries) = generate_wix_payload_fragment(&stage_dir, &gen_wxs)?;
     let total_bytes: u64 = file_entries.iter().map(|e| e.size).sum();
@@ -1683,22 +2047,32 @@ pub fn build_msi(opts: MsiBuildOptions) -> Result<(PathBuf, PathBuf, PathBuf)> {
     if !opts.allow_unsigned {
         if let Some(st) = signtool_exe.as_deref() {
             println!("[MSI] Authenticode-signing {msi_name} with SHA-256 + RFC 3161 timestamp...");
-            let msi_tsa = sign_file_with_signtool(
-                &msi_path,
-                st,
-                if resolved_thumbprint.is_empty() {
-                    None
-                } else {
-                    Some(&resolved_thumbprint)
-                },
-                resolved_pfx.as_deref(),
-                if resolved_pfx_unlock.is_empty() {
-                    None
-                } else {
-                    Some(&resolved_pfx_unlock)
-                },
-                DEFAULT_DESCRIPTION,
-            )?;
+            let msi_tsa = if let Some((dlib, metadata)) = resolved_trusted_signing.as_ref() {
+                sign_file_with_trusted_signing(
+                    &msi_path,
+                    st,
+                    dlib,
+                    metadata,
+                    DEFAULT_DESCRIPTION,
+                )?
+            } else {
+                sign_file_with_signtool(
+                    &msi_path,
+                    st,
+                    if resolved_thumbprint.is_empty() {
+                        None
+                    } else {
+                        Some(&resolved_thumbprint)
+                    },
+                    resolved_pfx.as_deref(),
+                    if resolved_pfx_unlock.is_empty() {
+                        None
+                    } else {
+                        Some(&resolved_pfx_unlock)
+                    },
+                    DEFAULT_DESCRIPTION,
+                )?
+            };
             let sig_info = verify_authenticode_signature(
                 &msi_path,
                 if resolved_thumbprint.is_empty() {
@@ -1706,6 +2080,7 @@ pub fn build_msi(opts: MsiBuildOptions) -> Result<(PathBuf, PathBuf, PathBuf)> {
                 } else {
                     Some(&resolved_thumbprint)
                 },
+                require_trusted_root,
             )?;
             if public_cer_path.is_none() {
                 let cer = export_public_cer_from_signed_file(
@@ -1763,6 +2138,7 @@ pub fn build_msi(opts: MsiBuildOptions) -> Result<(PathBuf, PathBuf, PathBuf)> {
             "warning_count": ice_warnings.len(),
         },
         "signing": signing_result,
+        "staged_exe_smoke_test_passed": true,
         "directories": dir_rel_list,
         "files": file_entries,
     });
@@ -1825,4 +2201,85 @@ pub fn build_msi(opts: MsiBuildOptions) -> Result<(PathBuf, PathBuf, PathBuf)> {
     println!("============================================================");
 
     Ok((msi_path, sha_path, manifest_path))
+}
+
+/// Execute the staged (and signed, when signing is enabled) executables BEFORE `wix build`
+/// so Windows Smart App Control / WDAC / AppLocker blocks (`os error 4551`) or runtime startup
+/// regressions fail closed at packaging time rather than producing an MSI that hits Error 1920.
+pub fn verify_staged_executables_launchable(stage_dir: &Path) -> Result<()> {
+    #[cfg(not(windows))]
+    {
+        let _ = stage_dir;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    {
+        let svc_exe = stage_dir.join(SERVICE_EXE_NAME);
+        let svc_out = command(&svc_exe)
+            .arg("--check-only")
+            .output()
+            .with_context(|| {
+                format!(
+                    "Failed executing staged {} --check-only (possible Windows Application Control policy block / os error 4551)",
+                    svc_exe.display()
+                )
+            })?;
+        let svc_stdout = String::from_utf8_lossy(&svc_out.stdout);
+        let svc_stderr = String::from_utf8_lossy(&svc_out.stderr);
+        if !svc_out.status.success() {
+            bail!(
+                "Staged {} --check-only exited with {:?}.\nSTDOUT: {}\nSTDERR: {}",
+                svc_exe.display(),
+                svc_out.status.code(),
+                svc_stdout.trim(),
+                svc_stderr.trim()
+            );
+        }
+        let parsed: Value = serde_json::from_str(svc_stdout.trim()).with_context(|| {
+            format!(
+                "Staged {} --check-only did not emit valid JSON: {}",
+                svc_exe.display(),
+                svc_stdout.trim()
+            )
+        })?;
+        if parsed.get("rust_native").and_then(Value::as_bool) != Some(true)
+            || parsed.get("server_embedded").and_then(Value::as_bool) != Some(true)
+            || parsed.get("lean_exe_exists").and_then(Value::as_bool) != Some(true)
+        {
+            bail!(
+                "Staged {} --check-only JSON invariant failed: {}",
+                svc_exe.display(),
+                parsed
+            );
+        }
+
+        let lean_exe = stage_dir
+            .join("lean_validator")
+            .join(".lake")
+            .join("build")
+            .join("bin")
+            .join("buildercost_validator.exe");
+        let lean_out = command(&lean_exe).output().with_context(|| {
+            format!(
+                "Failed executing staged {} (possible Windows Smart App Control / Application Control os error 4551 block)",
+                lean_exe.display()
+            )
+        })?;
+        let lean_stderr = String::from_utf8_lossy(&lean_out.stderr);
+        if !lean_stderr.contains("Usage: buildercost_validator") {
+            bail!(
+                "Staged {} smoke probe unexpected output (code={:?}, stderr={})",
+                lean_exe.display(),
+                lean_out.status.code(),
+                lean_stderr.trim()
+            );
+        }
+
+        println!(
+            "[MSI] Verified staged signed executables launch cleanly (zero Smart App Control / os error 4551 blocks): {} --check-only & buildercost_validator.exe.",
+            SERVICE_EXE_NAME
+        );
+        Ok(())
+    }
 }

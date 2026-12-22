@@ -9,10 +9,12 @@ use crate::msi_build::{stage_payload, verify_staged_payload};
 use crate::release_msi::build_release_notes;
 use crate::secrets::verify_blank_secret_defaults;
 use crate::wix_util::{
-    decode_base64, deterministic_guid, deterministic_id, generate_wix_payload_fragment,
-    is_fatal_non_tsa_signtool_error, is_forbidden_staged_dirname, is_forbidden_staged_filename,
-    normalize_thumbprint, parse_wix_ice_output, sha1_digest, validate_authenticode_info,
-    AuthenticodeInfo, SERVICE_COMPONENT_ID, SERVICE_EXE_NAME, SERVICE_FILE_ID,
+    build_trusted_signing_metadata_json, decode_base64, deterministic_guid, deterministic_id,
+    generate_service_rc_source, generate_wix_payload_fragment, is_fatal_non_tsa_signtool_error,
+    is_forbidden_staged_dirname, is_forbidden_staged_filename, normalize_thumbprint,
+    parse_wix_ice_output, sha1_digest, validate_authenticode_info,
+    validate_authenticode_info_strict, AuthenticodeInfo, TrustedSigningConfig,
+    SERVICE_COMPONENT_ID, SERVICE_EXE_NAME, SERVICE_FILE_ID,
 };
 
 fn unique_temp_dir(prefix: &str) -> PathBuf {
@@ -940,4 +942,86 @@ fn release_service_binary_uses_windows_gui_subsystem_when_present() {
         subsystem, 2,
         "BuilderCostService.exe must use IMAGE_SUBSYSTEM_WINDOWS_GUI (2) to guarantee zero DOS console windows; got {subsystem}"
     );
+}
+
+#[test]
+fn trusted_signing_metadata_json_and_strict_trusted_cert_gate_work() {
+    let cfg = TrustedSigningConfig {
+        endpoint: "https://eus.codesigning.azure.net/".to_string(),
+        account_name: "buildercost-signing".to_string(),
+        certificate_profile_name: "buildercost-public-trust".to_string(),
+        dlib_path: PathBuf::from(r"C:\tools\Azure.CodeSigning.Dlib.dll"),
+    };
+    let meta = build_trusted_signing_metadata_json(&cfg).expect("valid config must serialize");
+    let parsed: serde_json::Value = serde_json::from_str(&meta).unwrap();
+    assert_eq!(parsed["Endpoint"], "https://eus.codesigning.azure.net/");
+    assert_eq!(parsed["CodeSigningAccountName"], "buildercost-signing");
+    assert_eq!(
+        parsed["CertificateProfileName"],
+        "buildercost-public-trust"
+    );
+
+    let mut bad_endpoint = cfg.clone();
+    bad_endpoint.endpoint = "http://insecure.example.com".to_string();
+    assert!(build_trusted_signing_metadata_json(&bad_endpoint).is_err());
+
+    let now = Utc::now();
+    let valid_ca = AuthenticodeInfo {
+        status: "Valid".to_string(),
+        status_message: "Signature verified.".to_string(),
+        signature_type: "Authenticode".to_string(),
+        signer_thumbprint: "0123456789ABCDEF0123456789ABCDEF01234567".to_string(),
+        signer_subject: "CN=BuilderCost Studio, O=BuilderCost Studio, C=US".to_string(),
+        signer_not_before_utc: (now - ChronoDuration::days(1)).to_rfc3339(),
+        signer_not_after_utc: (now + ChronoDuration::days(365)).to_rfc3339(),
+        has_code_signing_eku: true,
+        timestamper_subject: "CN=Microsoft Public RSA Timestamping CA 2020".to_string(),
+    };
+    validate_authenticode_info_strict(&valid_ca, "BuilderCostService.exe", None, Some(now), true)
+        .expect("Public CA Valid signature must pass strict trusted-root gate");
+
+    let mut self_signed = valid_ca.clone();
+    self_signed.status = "UnknownError".to_string();
+    self_signed.status_message =
+        "A certificate chain processed, but terminated in a root certificate which is not trusted by the trust provider (0x800b0109)."
+            .to_string();
+    let err = validate_authenticode_info_strict(
+        &self_signed,
+        "BuilderCostService.exe",
+        None,
+        Some(now),
+        true,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("Smart App Control") && err.contains("Publicly trusted"),
+        "Strict gate must reject self-signed root with actionable message: {err}"
+    );
+}
+
+#[test]
+fn service_rc_generator_embeds_win32_versioninfo_and_icon() {
+    let icon = PathBuf::from(r"D:\repo\frontend\public\favicon.ico");
+    let rc = generate_service_rc_source("1.2.6", Some(&icon));
+    for required in [
+        "1 ICON \"D:\\\\repo\\\\frontend\\\\public\\\\favicon.ico\"",
+        "1 VERSIONINFO",
+        "FILEVERSION 1,2,6,0",
+        "PRODUCTVERSION 1,2,6,0",
+        "VALUE \"CompanyName\", \"BuilderCost Studio\\0\"",
+        "VALUE \"FileDescription\", \"BuilderCost Studio Native Rust Service & Web UI Host\\0\"",
+        "VALUE \"OriginalFilename\", \"BuilderCostService.exe\\0\"",
+        "VALUE \"ProductName\", \"BuilderCost Studio\\0\"",
+        "VALUE \"FileVersion\", \"1.2.6.0\\0\"",
+    ] {
+        assert!(
+            rc.contains(required),
+            "Missing Win32 VERSIONINFO entry '{required}' in generated RC script:\n{rc}"
+        );
+    }
+
+    let rc_no_icon = generate_service_rc_source("2.3.4-beta", None);
+    assert!(!rc_no_icon.contains("1 ICON"));
+    assert!(rc_no_icon.contains("FILEVERSION 2,3,4,0"));
 }
