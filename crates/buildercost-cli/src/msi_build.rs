@@ -1860,12 +1860,7 @@ pub fn build_msi(opts: MsiBuildOptions) -> Result<(PathBuf, PathBuf, PathBuf)> {
             fs::write(&metadata_path, metadata_json.as_bytes())?;
             resolved_trusted_signing = Some((dlib.clone(), metadata_path));
             _temp_ts_guard = Some(TempDirGuard { dir: tmp_dir });
-            println!(
-                "[MSI] Microsoft Artifact Signing configured (account={}, profile={}, dlib={}).",
-                ts_account,
-                ts_profile,
-                dlib.display()
-            );
+            println!("[MSI] Microsoft Artifact Signing configured (public-trust mode enabled).");
         } else if !pfx_arg.is_empty() {
             let p = PathBuf::from(&pfx_arg);
             if !p.is_file() {
