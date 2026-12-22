@@ -487,6 +487,9 @@ def test_windows_wmi_hang_guard_active_on_backend_import() -> None:
     import platform
     import app  # noqa: F401
 
-    if os.name == "nt" and hasattr(platform, "_wmi"):
-        assert getattr(platform, "_wmi") is None
+    if os.name == "nt" and hasattr(platform, "_wmi_query"):
+        with pytest.raises(OSError):
+            platform._wmi_query("OS", "Version")  # type: ignore[attr-defined]
+        rel, ver, _, _ = platform.win32_ver()
+        assert isinstance(rel, str) and isinstance(ver, str)
     assert platform.system() in ("Windows", "Linux", "Darwin")

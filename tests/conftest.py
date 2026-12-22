@@ -9,8 +9,13 @@ import socket
 import sys
 import threading
 
-if os.name == "nt" and hasattr(platform, "_wmi"):
-    platform._wmi = None  # type: ignore[attr-defined]
+
+def _disabled_wmi_query(*_args, **_kwargs):
+    raise OSError("WMI query disabled in test harness")
+
+
+if os.name == "nt" and hasattr(platform, "_wmi_query"):
+    platform._wmi_query = _disabled_wmi_query  # type: ignore[attr-defined]
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional

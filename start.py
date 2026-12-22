@@ -22,9 +22,15 @@ import json
 import os
 import platform
 
-if os.name == "nt" and hasattr(platform, "_wmi"):
-    # Prevent stalled Windows WMI RPC from hanging platform.system() during service/launcher startup.
-    platform._wmi = None  # type: ignore[attr-defined]
+
+def _disabled_wmi_query(*_args, **_kwargs):
+    raise OSError("WMI query disabled to prevent stalled winmgmt RPC hangs")
+
+
+if os.name == "nt" and hasattr(platform, "_wmi_query"):
+    # Prevent stalled Windows WMI RPC from hanging platform.system() during service/launcher startup
+    # across CPython 3.12-3.14 (stdlib catches OSError and falls back to sys.getwindowsversion()).
+    platform._wmi_query = _disabled_wmi_query  # type: ignore[attr-defined]
 import shutil
 import signal
 import socket
