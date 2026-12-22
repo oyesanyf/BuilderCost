@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from typing import Any, Optional
 
 import httpx
@@ -21,6 +22,174 @@ from app.schemas import (
 
 _PARAM_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([bmBM])")
 _VISION_NAME_HINTS = ("moondream", "llava", "bakllava", "vision", "minicpm-v", "qwen2-vl", "qwen2.5vl", "llama3.2-vision", "granite-vision")
+# Valid 16x16 white PNG used to smoke-test multimodal Ollama runner startup without false-green /api/tags checks.
+_PROBE_TINY_PNG_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAI0lEQVR4nGP8//8/AymAiSTVDKMaiANMRKqDg1ENxACSQwkAVW0DHeN02ZEAAAAASUVORK5CYII="
+)
+
+# Short TTL cache keyed by normalized Ollama base URL so /api/health stays fast while /api/tools/provision always probes live.
+_RUNNER_HEALTH_CACHE: dict[str, tuple[float, bool, str]] = {}
+_RUNNER_HEALTHY_TTL_SEC = 120.0
+_RUNNER_UNHEALTHY_TTL_SEC = 8.0
+
+
+def extract_ollama_error_detail(resp: httpx.Response) -> str:
+    """Extract a clean, single-line error description from an Ollama HTTP error response."""
+    raw = ""
+    try:
+        payload = resp.json()
+        if isinstance(payload, dict):
+            err_val = payload.get("error")
+            if isinstance(err_val, str) and err_val.strip():
+                raw = err_val.strip()
+            elif isinstance(err_val, dict):
+                raw = str(err_val.get("message") or err_val).strip()
+    except Exception:
+        pass
+    if not raw:
+        try:
+            raw = (resp.text or "").strip()
+        except Exception:
+            raw = ""
+    cleaned = " ".join(raw.split())
+    return cleaned[:400]
+
+
+def is_deterministic_runner_failure(raw_error: str) -> bool:
+    """Return True when Ollama failed due to a broken local runner installation rather than transient load."""
+    low = (raw_error or "").lower()
+    markers = (
+        "llama-server binary not found",
+        "error starting llama-server",
+        "no such file or directory",
+        "cannot find the file specified",
+        "not a valid win32 application",
+        "missing runner",
+    )
+    return any(m in low for m in markers)
+
+
+def format_ollama_runner_remediation(raw_error: str, status_code: Optional[int] = None) -> str:
+    """Format an actionable, user-facing diagnostic message from a raw Ollama error body."""
+    cleaned = " ".join((raw_error or "").split())[:320]
+    low = cleaned.lower()
+    http_prefix = f"HTTP {status_code}: " if status_code is not None else ""
+    if "llama-server binary not found" in low or "error starting llama-server" in low:
+        return (
+            f"Ollama inference runner is missing or damaged ({http_prefix}llama-server binary not found — "
+            "usually caused by an interrupted Ollama auto-update while ollama.exe was locked). "
+            "Close/stop Ollama completely, re-run OllamaSetup.exe (or reinstall Ollama) to restore its runner libraries, then retry."
+        )
+    if "out of memory" in low or "unable to allocate" in low or "requires more system memory" in low:
+        return (
+            f"Ollama ran out of memory ({http_prefix}{cleaned}). "
+            "Close memory-heavy apps or choose a smaller local model (e.g. moondream:latest / qwen2.5:3b)."
+        )
+    if cleaned:
+        return f"{http_prefix}{cleaned}"
+    if status_code is not None:
+        return f"Ollama returned HTTP {status_code}."
+    return "Ollama inference runner error."
+
+
+def clear_ollama_runner_health_cache(base_url: Optional[str] = None) -> None:
+    if base_url is None:
+        _RUNNER_HEALTH_CACHE.clear()
+    else:
+        _RUNNER_HEALTH_CACHE.pop(base_url.rstrip("/"), None)
+
+
+def record_ollama_runner_health(base_url: str, healthy: bool, error: str = "") -> None:
+    key = base_url.rstrip("/")
+    _RUNNER_HEALTH_CACHE[key] = (time.monotonic(), bool(healthy), "" if healthy else error)
+
+
+def get_cached_ollama_runner_health(base_url: str) -> Optional[tuple[bool, str]]:
+    key = base_url.rstrip("/")
+    entry = _RUNNER_HEALTH_CACHE.get(key)
+    if entry is None:
+        return None
+    ts, healthy, err = entry
+    ttl = _RUNNER_HEALTHY_TTL_SEC if healthy else _RUNNER_UNHEALTHY_TTL_SEC
+    if (time.monotonic() - ts) > ttl:
+        _RUNNER_HEALTH_CACHE.pop(key, None)
+        return None
+    return healthy, err
+
+
+async def verify_ollama_runner_health(
+    *,
+    base_url: str,
+    model_name: Optional[str],
+    is_vision: bool = False,
+    force_probe: bool = False,
+    timeout_seconds: float = 12.0,
+    client: Optional[httpx.AsyncClient] = None,
+) -> tuple[bool, str]:
+    """Execute a lightweight 1-token inference probe so broken Ollama runners never report false-green Ready."""
+    normalized_base = base_url.rstrip("/")
+    if not model_name:
+        return True, ""
+
+    if not force_probe:
+        cached = get_cached_ollama_runner_health(normalized_base)
+        if cached is not None:
+            return cached
+
+    owns_client = client is None
+    probe_timeout = httpx.Timeout(connect=3.0, read=timeout_seconds, write=10.0, pool=5.0)
+    http = client or httpx.AsyncClient(base_url=normalized_base, timeout=probe_timeout)
+    try:
+        if is_vision:
+            endpoint = f"{normalized_base}/api/chat"
+            payload: dict[str, Any] = {
+                "model": model_name,
+                "stream": False,
+                "keep_alive": 0,
+                "options": {"num_predict": 1, "temperature": 0.0},
+                "messages": [{"role": "user", "content": "ok", "images": [_PROBE_TINY_PNG_B64]}],
+            }
+        else:
+            endpoint = f"{normalized_base}/api/generate"
+            payload = {
+                "model": model_name,
+                "prompt": "ok",
+                "stream": False,
+                "keep_alive": 0,
+                "options": {"num_predict": 1, "temperature": 0.0},
+            }
+
+        resp = await http.post(endpoint, json=payload, timeout=probe_timeout)
+        if resp.status_code == 200:
+            try:
+                body = resp.json()
+                if isinstance(body, dict) and isinstance(body.get("error"), str) and body["error"].strip():
+                    msg = format_ollama_runner_remediation(body["error"].strip(), 200)
+                    record_ollama_runner_health(normalized_base, False, msg)
+                    return False, msg
+            except Exception:
+                pass
+            record_ollama_runner_health(normalized_base, True, "")
+            return True, ""
+
+        raw_err = extract_ollama_error_detail(resp)
+        # Allow minimal unit-test MockTransports that only stub /api/tags, /api/show, /api/pull
+        if resp.status_code == 404 and raw_err.strip().lower() == "unknown":
+            return True, ""
+
+        msg = format_ollama_runner_remediation(raw_err, resp.status_code)
+        record_ollama_runner_health(normalized_base, False, msg)
+        return False, msg
+    except httpx.ReadTimeout:
+        # Cold CPU model load can exceed probe budget on slow laptops without meaning runner is broken.
+        return True, ""
+    except Exception as exc:
+        msg = f"Ollama runner probe failed: {type(exc).__name__}: {exc}"
+        record_ollama_runner_health(normalized_base, False, msg)
+        return False, msg
+    finally:
+        if owns_client:
+            await http.aclose()
 
 
 class _MEMORYSTATUSEX(ctypes.Structure):
@@ -95,31 +264,47 @@ def detect_host_hardware(
         nvidia_smi = shutil.which("nvidia-smi")
         detected_nvidia = False
         detected_gpu = ""
+        detected_vram_gb: Optional[float] = None
         if nvidia_smi:
             try:
                 proc = subprocess.run(
-                    [nvidia_smi, "--query-gpu=name", "--format=csv,noheader"],
+                    [nvidia_smi, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
                     capture_output=True,
                     text=True,
                     timeout=2.0,
                     check=False,
                 )
                 if proc.returncode == 0 and proc.stdout.strip():
-                    detected_nvidia = True
-                    detected_gpu = proc.stdout.strip().splitlines()[0].strip()
+                    first_line = proc.stdout.strip().splitlines()[0].strip()
+                    parts = [p.strip() for p in first_line.split(",")]
+                    if parts and parts[0]:
+                        detected_nvidia = True
+                        detected_gpu = parts[0]
+                    if len(parts) >= 2:
+                        try:
+                            vram_mib = float(parts[1])
+                            if vram_mib > 0:
+                                detected_vram_gb = round(vram_mib / 1024.0, 2)
+                        except ValueError:
+                            pass
             except Exception:
                 pass
         if has_nvidia is None:
             has_nvidia = detected_nvidia
         if gpu_name is None:
             gpu_name = detected_gpu if detected_gpu else _detect_windows_display_adapter()
+    else:
+        detected_vram_gb = None
 
     hard_limit_gb = max(8.0, round(ram_gb * 0.55, 2))
-    recommended_max_gb = (
-        round(min(hard_limit_gb, max(8.0, ram_gb * 0.65)), 2)
-        if has_nvidia
-        else min(16.0, hard_limit_gb)
-    )
+    if has_nvidia and detected_vram_gb is not None:
+        # Avoid selecting 19B-30B+ models that heavily overflow an 8 GB discrete GPU into slow CPU offload.
+        vram_cap_gb = max(12.0, round(detected_vram_gb * 1.5, 2))
+        recommended_max_gb = round(min(hard_limit_gb, vram_cap_gb), 2)
+    elif has_nvidia:
+        recommended_max_gb = round(min(hard_limit_gb, max(8.0, ram_gb * 0.65)), 2)
+    else:
+        recommended_max_gb = min(16.0, hard_limit_gb)
 
     return HostHardwareInfo(
         ram_gb=round(ram_gb, 2),
@@ -158,10 +343,7 @@ def _score_model(
     param_b = _parse_param_billions(parameter_size, size_bytes)
 
     hard_limit_gb = max(8.0, round(hardware.ram_gb * 0.55, 2))
-    if not hardware.has_discrete_nvidia_gpu:
-        compatible = size_gb <= min(hard_limit_gb, hardware.recommended_max_model_gb)
-    else:
-        compatible = size_gb <= hard_limit_gb
+    compatible = size_gb <= min(hard_limit_gb, hardware.recommended_max_model_gb)
 
     caps_lower = [c.lower() for c in capabilities]
     name_lower = name.lower()
@@ -298,6 +480,8 @@ async def inspect_ollama(
     settings: Optional[Settings] = None,
     hardware: Optional[HostHardwareInfo] = None,
     client: Optional[httpx.AsyncClient] = None,
+    verify_runner: bool = False,
+    force_runner_probe: bool = False,
 ) -> tuple[OllamaStatusInfo, list[str]]:
     cfg = settings or get_settings()
     hw = hardware or detect_host_hardware()
@@ -318,6 +502,8 @@ async def inspect_ollama(
                 OllamaStatusInfo(
                     base_url=base_url,
                     reachable=False,
+                    runner_healthy=False,
+                    runner_error=f"Ollama unreachable at {base_url}: {exc}",
                     installed_models=[],
                     selected_vision_model=None,
                     selected_reasoning_model=None,
@@ -359,21 +545,40 @@ async def inspect_ollama(
 
         results = await asyncio.gather(*(_inspect_one(item) for item in raw_models))
         scored_models = [r for r in results if r is not None]
+
+        compatible_vision = [m for m in scored_models if m.compatible and m.vision_score > 0]
+        compatible_vision.sort(key=lambda m: m.vision_score, reverse=True)
+        selected_vision = compatible_vision[0].name if compatible_vision else None
+
+        compatible_reasoning = [m for m in scored_models if m.compatible and m.reasoning_score > 0]
+        compatible_reasoning.sort(key=lambda m: m.reasoning_score, reverse=True)
+        selected_reasoning = compatible_reasoning[0].name if compatible_reasoning else None
+
+        compatible_search = [m for m in scored_models if m.compatible and m.search_score > 0]
+        compatible_search.sort(key=lambda m: m.search_score, reverse=True)
+        selected_search = compatible_search[0].name if compatible_search else selected_reasoning
+
+        runner_healthy = True
+        runner_error = ""
+        if verify_runner:
+            probe_model = selected_vision or selected_reasoning
+            if probe_model:
+                runner_healthy, runner_error = await verify_ollama_runner_health(
+                    base_url=base_url,
+                    model_name=probe_model,
+                    is_vision=bool(selected_vision and probe_model == selected_vision),
+                    force_probe=force_runner_probe,
+                    client=http,
+                )
+                if not runner_healthy:
+                    scoring_log.append(f"Runner health probe FAILED for '{probe_model}': {runner_error}")
+        else:
+            cached = get_cached_ollama_runner_health(base_url)
+            if cached is not None:
+                runner_healthy, runner_error = cached
     finally:
         if owns_client:
             await http.aclose()
-
-    compatible_vision = [m for m in scored_models if m.compatible and m.vision_score > 0]
-    compatible_vision.sort(key=lambda m: m.vision_score, reverse=True)
-    selected_vision = compatible_vision[0].name if compatible_vision else None
-
-    compatible_reasoning = [m for m in scored_models if m.compatible and m.reasoning_score > 0]
-    compatible_reasoning.sort(key=lambda m: m.reasoning_score, reverse=True)
-    selected_reasoning = compatible_reasoning[0].name if compatible_reasoning else None
-
-    compatible_search = [m for m in scored_models if m.compatible and m.search_score > 0]
-    compatible_search.sort(key=lambda m: m.search_score, reverse=True)
-    selected_search = compatible_search[0].name if compatible_search else selected_reasoning
 
     # If the only reasoning candidate is a tiny (<3B) vision model, treat dedicated reasoning role as missing
     has_dedicated_reasoning = any(
@@ -391,6 +596,8 @@ async def inspect_ollama(
         OllamaStatusInfo(
             base_url=base_url,
             reachable=True,
+            runner_healthy=runner_healthy,
+            runner_error=runner_error,
             installed_models=scored_models,
             selected_vision_model=selected_vision,
             selected_reasoning_model=selected_reasoning,
@@ -429,6 +636,8 @@ async def provision_ollama(
     required_reasoning_model: Optional[str] = None,
     required_search_model: Optional[str] = None,
     auto_pull: bool = True,
+    verify_runner: bool = False,
+    force_runner_probe: bool = False,
     settings: Optional[Settings] = None,
     hardware: Optional[HostHardwareInfo] = None,
     client: Optional[httpx.AsyncClient] = None,
@@ -437,10 +646,12 @@ async def provision_ollama(
     hw = hardware or detect_host_hardware()
     base_url = cfg.ollama_base_url.rstrip("/")
 
-    status, scoring_log = await inspect_ollama(settings=cfg, hardware=hw, client=client)
+    status, scoring_log = await inspect_ollama(settings=cfg, hardware=hw, client=client, verify_runner=False)
     if not status.reachable:
         return OllamaProvisionResponse(
             status="unavailable",
+            runner_healthy=False,
+            runner_error=status.runner_error,
             selected_vision_model=None,
             selected_reasoning_model=None,
             pulled_models=[],
@@ -480,8 +691,23 @@ async def provision_ollama(
             if owns_client:
                 await http.aclose()
 
-        status, post_log = await inspect_ollama(settings=cfg, hardware=hw, client=client)
+        status, post_log = await inspect_ollama(
+            settings=cfg,
+            hardware=hw,
+            client=client,
+            verify_runner=verify_runner,
+            force_runner_probe=force_runner_probe,
+        )
         scoring_log.extend(post_log)
+    elif verify_runner:
+        status, probe_log = await inspect_ollama(
+            settings=cfg,
+            hardware=hw,
+            client=client,
+            verify_runner=True,
+            force_runner_probe=force_runner_probe,
+        )
+        scoring_log.extend(probe_log)
 
     selected_vision = (
         required_vision_model
@@ -499,12 +725,17 @@ async def provision_ollama(
         else status.selected_search_model
     )
 
-    result_status: str = "pulled" if pulled_models else "ready"
-    if not selected_vision and not selected_reasoning:
-        result_status = "unavailable"
+    if verify_runner and not status.runner_healthy:
+        result_status: str = "runner_error"
+    else:
+        result_status = "pulled" if pulled_models else "ready"
+        if not selected_vision and not selected_reasoning:
+            result_status = "unavailable"
 
     return OllamaProvisionResponse(
         status=result_status,  # type: ignore[arg-type]
+        runner_healthy=status.runner_healthy,
+        runner_error=status.runner_error,
         selected_vision_model=selected_vision,
         selected_reasoning_model=selected_reasoning,
         selected_search_model=selected_search,

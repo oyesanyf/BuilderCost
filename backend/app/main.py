@@ -31,7 +31,13 @@ from app.estimator import (
 from app.excel_report import build_certified_excel_workbook
 from app.geocoder import geocode_location, list_supported_currencies
 from app.lean_bridge import is_lean_validator_ready, validate_with_lean
-from app.ollama_provisioner import check_ollama_reachable, detect_host_hardware, inspect_ollama, provision_ollama
+from app.ollama_provisioner import (
+    check_ollama_reachable,
+    detect_host_hardware,
+    get_cached_ollama_runner_health,
+    inspect_ollama,
+    provision_ollama,
+)
 from app.parallel_runner import get_worker_counts, run_in_io_pool
 from app.persistence import get_store, is_valid_estimate_id
 from app.pricing_engine import (
@@ -121,11 +127,19 @@ def _should_auto_apply_plan_address(user_location: str, detected_address: Option
 @app.get("/api/health", response_model=HealthResponse)
 async def health(cfg: Settings = Depends(get_settings)) -> HealthResponse:
     ollama_ok = await check_ollama_reachable(settings=cfg)
+    ollama_runner_healthy = ollama_ok
+    ollama_error = ""
+    if ollama_ok:
+        cached = get_cached_ollama_runner_health(cfg.ollama_base_url)
+        if cached is not None:
+            ollama_runner_healthy, ollama_error = cached
     default_provider = cfg.paid_ai_provider.strip() or "ollama"
     return HealthResponse(
         status="ok",
         lean_validator_ready=is_lean_validator_ready(cfg),
         ollama_reachable=ollama_ok,
+        ollama_runner_healthy=ollama_runner_healthy,
+        ollama_error=ollama_error,
         default_ai_provider=default_provider,
     )
 
@@ -133,7 +147,7 @@ async def health(cfg: Settings = Depends(get_settings)) -> HealthResponse:
 @app.get("/api/providers/status", response_model=ProvidersStatusResponse)
 async def providers_status(cfg: Settings = Depends(get_settings)) -> ProvidersStatusResponse:
     hw = detect_host_hardware()
-    ollama_info, _ = await inspect_ollama(settings=cfg, hardware=hw)
+    ollama_info, _ = await inspect_ollama(settings=cfg, hardware=hw, verify_runner=True)
     paid_raw = cfg.paid_provider_public_status()
     paid_models = {
         name: PaidProviderPublicStatus(**info) for name, info in paid_raw.items()
@@ -170,6 +184,8 @@ async def ollama_provision(
         required_reasoning_model=req.required_reasoning_model,
         required_search_model=req.required_search_model,
         auto_pull=req.auto_pull,
+        verify_runner=True,
+        force_runner_probe=True,
         settings=cfg,
     )
 

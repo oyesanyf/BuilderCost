@@ -90,7 +90,18 @@ def test_product_wxs_registers_windows_service_browser_launch_and_remember_prope
     legacy_seq = root.find(f".//{WIX_NS}InstallUISequence/{WIX_NS}Custom[@Action='UninstallLegacyPerUserMsi']")
     assert legacy_seq is not None
     assert legacy_seq.attrib["Before"] == "ExecuteAction"
-    assert legacy_seq.attrib.get("Condition") == "NOT Installed"
+    legacy_cond = legacy_seq.attrib.get("Condition") or ""
+    assert "NOT Installed" in legacy_cond
+    assert "LEGACY_PER_USER_INSTALLFOLDER" in legacy_cond
+
+    # Fast cabinet extraction (mszip instead of slow LZX high) and fast-install flags (skip multi-minute VSS restore)
+    media = root.find(f".//{WIX_NS}MediaTemplate")
+    assert media is not None
+    assert media.attrib.get("EmbedCab") == "yes"
+    assert media.attrib.get("CompressionLevel") == "mszip"
+
+    # Zero-touch PATH invariant: never mutate HKCU/HKLM PATH via WiX <Environment>
+    assert root.findall(f".//{WIX_NS}Environment") == []
 
     exec_seq = root.find(f".//{WIX_NS}InstallExecuteSequence/{WIX_NS}Custom[@Action='LaunchBrowserAfterInstall']")
     assert exec_seq is not None
@@ -100,6 +111,14 @@ def test_product_wxs_registers_windows_service_browser_launch_and_remember_prope
     # Automatic UAC elevation wizard (WixUI_Minimal + MSIUSEREALADMINDETECTION=1, no Privileged LaunchCondition blocking UAC)
     props = {el.attrib["Id"]: el.attrib.get("Value", "") for el in root.findall(f".//{WIX_NS}Property")}
     assert props.get("MSIUSEREALADMINDETECTION") == "1"
+    fast_flags = int(props.get("MSIFASTINSTALL", "0"))
+    assert (fast_flags & 1) != 0, "MSIFASTINSTALL must set bit 1 to skip slow Windows System Restore VSS snapshots"
+    assert (fast_flags & 4) != 0, "MSIFASTINSTALL must set bit 4 to reduce UI progress message overhead"
+
+    legacy_searches = root.findall(f".//{WIX_NS}Property[@Id='LEGACY_PER_USER_INSTALLFOLDER']/{WIX_NS}RegistrySearch")
+    assert len(legacy_searches) == 1
+    assert legacy_searches[0].attrib["Root"] == "HKCU"
+    assert legacy_searches[0].attrib["Name"] == "InstallFolder"
     wix_ui = root.find(".//{http://wixtoolset.org/schemas/v4/wxs/ui}WixUI")
     assert wix_ui is not None
     assert wix_ui.attrib.get("Id") in ("WixUI_Minimal", "WixUI_InstallDir")
@@ -538,3 +557,164 @@ def test_compile_service_host_and_check_only_on_windows(tmp_path: Path) -> None:
     assert info["start_py_exists"] is True
     assert Path(info["python_exe"]).is_file()
     assert Path(info["node_exe"]).is_file()
+
+
+def test_lean_lakefile_enables_symbol_stripping_for_fast_msi() -> None:
+    lakefile = (ROOT_DIR / "lean_validator" / "lakefile.toml").read_text(encoding="utf-8")
+    assert 'name = "buildercost_validator"' in lakefile
+    assert re.search(r'moreLinkArgs\s*=\s*\[[^\]]*"-s"', lakefile), (
+        "lean_validator/lakefile.toml must pass '-s' in moreLinkArgs to strip ~35 MB dead COFF symbols for fast MSI installs"
+    )
+
+
+def test_node_modules_staging_prunes_non_runtime_bloat_while_preserving_express(tmp_path: Path) -> None:
+    mod = _load_build_msi()
+    src_nm = tmp_path / "src_nm"
+    dst_nm = tmp_path / "dst_nm"
+
+    # Runtime files that MUST survive staging
+    (src_nm / "express").mkdir(parents=True)
+    (src_nm / "express" / "package.json").write_text('{"name":"express","main":"index.js"}', encoding="utf-8")
+    (src_nm / "express" / "index.js").write_text("module.exports = () => 'ok';\n", encoding="utf-8")
+    (src_nm / "express" / "LICENSE").write_text("MIT\n", encoding="utf-8")
+    (src_nm / "qs" / "lib").mkdir(parents=True)
+    (src_nm / "qs" / "lib" / "parse.js").write_text("module.exports = {};\n", encoding="utf-8")
+
+    # Non-runtime bloat that MUST be excluded from MSI Components
+    (src_nm / "qs" / "test").mkdir(parents=True)
+    (src_nm / "qs" / "test" / "parse.js").write_text("/* huge test suite */\n", encoding="utf-8")
+    (src_nm / "qs" / ".github" / "workflows").mkdir(parents=True)
+    (src_nm / "qs" / ".github" / "workflows" / "ci.yml").write_text("name: ci\n", encoding="utf-8")
+    (src_nm / "qs" / "CHANGELOG.md").write_text("# changelog\n", encoding="utf-8")
+    (src_nm / "qs" / ".eslintrc").write_text("{}\n", encoding="utf-8")
+    (src_nm / "qs" / ".nycrc").write_text("{}\n", encoding="utf-8")
+    (src_nm / "qs" / ".editorconfig").write_text("root = true\n", encoding="utf-8")
+    (src_nm / "qs" / "Makefile").write_text("all:\n", encoding="utf-8")
+    (src_nm / "express" / "docs").mkdir(parents=True)
+    (src_nm / "express" / "docs" / "guide.md").write_text("# docs\n", encoding="utf-8")
+    (src_nm / "iconv-lite" / "types").mkdir(parents=True)
+    (src_nm / "iconv-lite" / "types" / "index.d.ts").write_text("export {};\n", encoding="utf-8")
+
+    copied = mod.copy_tree_clean(
+        src_nm,
+        dst_nm,
+        exclude_dirs=mod.NODE_MODULES_EXCLUDE_DIRS,
+        exclude_suffixes=mod.NODE_MODULES_EXCLUDE_SUFFIXES,
+        exclude_names=mod.NODE_MODULES_EXCLUDE_NAMES,
+    )
+    assert copied == 4
+    assert (dst_nm / "express" / "package.json").is_file()
+    assert (dst_nm / "express" / "index.js").is_file()
+    assert (dst_nm / "express" / "LICENSE").is_file()
+    assert (dst_nm / "qs" / "lib" / "parse.js").is_file()
+
+    # Excluded bloat & ghost empty directories must NOT exist
+    for forbidden in (
+        dst_nm / "qs" / "test",
+        dst_nm / "qs" / ".github",
+        dst_nm / "qs" / "CHANGELOG.md",
+        dst_nm / "qs" / ".eslintrc",
+        dst_nm / "qs" / ".nycrc",
+        dst_nm / "qs" / ".editorconfig",
+        dst_nm / "qs" / "Makefile",
+        dst_nm / "express" / "docs",
+        dst_nm / "iconv-lite" / "types",
+        dst_nm / "iconv-lite",
+    ):
+        assert not forbidden.exists(), f"Non-runtime bloat leaked into staged node_modules: {forbidden}"
+
+    # When real frontend/node_modules is present, verify dramatic file-count reduction AND Express boots cleanly
+    real_nm = ROOT_DIR / "frontend" / "node_modules"
+    if (real_nm / "express").is_dir():
+        real_dst = tmp_path / "real_stage" / "node_modules"
+        raw_count = sum(1 for p in real_nm.rglob("*") if p.is_file())
+        staged_count = mod.copy_tree_clean(
+            real_nm,
+            real_dst,
+            exclude_dirs=mod.NODE_MODULES_EXCLUDE_DIRS,
+            exclude_suffixes=mod.NODE_MODULES_EXCLUDE_SUFFIXES,
+            exclude_names=mod.NODE_MODULES_EXCLUDE_NAMES,
+        )
+        assert staged_count < raw_count * 0.65, (
+            f"Expected node_modules pruning to remove >35% non-runtime bloat (raw={raw_count}, staged={staged_count})"
+        )
+        # Verify pruned Express still requires cleanly in Node.js (must reside under a directory named 'node_modules')
+        node_check = subprocess.run(
+            ["node", "-e", "const express = require(process.argv[1]); if (typeof express !== 'function') process.exit(2);", str(real_dst / "express")],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert node_check.returncode == 0, f"Pruned express failed to load: {node_check.stderr}"
+
+
+def test_workspace_skills_exist_with_valid_frontmatter_for_all_steps() -> None:
+    expected_skills = (
+        "buildercost-msi-fast-install",
+        "buildercost-ollama-runner-health",
+        "buildercost-estimation-and-lean4",
+        "buildercost-test-and-ship",
+    )
+    skills_root = ROOT_DIR / ".agents" / "skills"
+    assert skills_root.is_dir(), f"Expected workspace skills directory at {skills_root}"
+
+    for skill_name in expected_skills:
+        skill_md = skills_root / skill_name / "SKILL.md"
+        assert skill_md.is_file(), f"Missing workspace skill file: {skill_md}"
+        content = skill_md.read_text(encoding="utf-8")
+        assert "\ufffd" not in content, f"Replacement character U+FFFD found in {skill_md}"
+        assert not any(ord(ch) < 32 and ch not in ("\n", "\r", "\t") for ch in content), (
+            f"Control character found in {skill_md}"
+        )
+        assert content.startswith("---\n"), f"Skill missing YAML frontmatter start: {skill_md}"
+        fm_end = content.find("\n---\n", 4)
+        assert fm_end > 4, f"Skill missing YAML frontmatter closing delimiter: {skill_md}"
+        frontmatter = content[4:fm_end]
+        assert f"name: {skill_name}" in frontmatter
+        assert "description:" in frontmatter
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Full WiX v5 MSI build & ICE validation test requires Windows")
+def test_full_msi_build_ice_validation_and_fast_tables_when_wix_available(tmp_path: Path) -> None:
+    import json
+    import time
+
+    mod = _load_build_msi()
+    try:
+        mod.resolve_wix_exe()
+    except RuntimeError:
+        pytest.skip("WiX Toolset v5 ('wix.exe') not installed in this local environment")
+
+    lean_bin = ROOT_DIR / "lean_validator" / ".lake" / "build" / "bin" / "buildercost_validator.exe"
+    if not lean_bin.is_file() or not (ROOT_DIR / "frontend" / "node_modules" / "express").is_dir():
+        pytest.skip("Prebuilt Lean binary or frontend/node_modules not present locally")
+
+    out_dir = tmp_path / "msi-out"
+    t0 = time.monotonic()
+    msi_path, sha_path, manifest_path = mod.build_msi(
+        version=mod.DEFAULT_VERSION,
+        output_dir=out_dir,
+        skip_lean_build=True,
+        skip_npm_install=True,
+        allow_unsigned=True,
+        skip_ice_validation=False,
+    )
+    elapsed = time.monotonic() - t0
+
+    assert msi_path.is_file() and msi_path.stat().st_size > 1_000_000
+    assert sha_path.is_file()
+    assert manifest_path.is_file()
+    assert elapsed < 120.0, f"MSI build + ICE validation took too long ({elapsed:.1f}s)"
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["ice_validation"]["executed"] is True
+    assert manifest["ice_validation"]["error_count"] == 0
+    assert manifest["total_files"] == manifest["msi_file_table_rows"]
+    assert manifest["total_files"] <= 380, (
+        f"Staged MSI file count regressed ({manifest['total_files']} > 380; baseline before pruning was 552); check node_modules pruning!"
+    )
+    assert manifest["windows_service"]["uac_auto_elevation"] is True
+    assert (manifest["windows_service"]["fast_install_flags"] & 1) != 0
+    assert manifest["msi_size_bytes"] < 45 * 1024 * 1024, (
+        f"MSI unexpectedly bloated ({manifest['msi_size_bytes'] / (1024 * 1024):.1f} MB)"
+    )

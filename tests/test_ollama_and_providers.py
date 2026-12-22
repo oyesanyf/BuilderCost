@@ -136,6 +136,8 @@ def test_live_ollama_status_if_reachable(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_paid_provider_blank_api_key_rejected_400(
     monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
+    monkeypatch.delenv(f"{provider.upper()}_API_KEY", raising=False)
+    monkeypatch.delenv("PAID_AI_PROVIDER", raising=False)
     client = make_backend_client(monkeypatch)
     png_path = FIXTURES_DIR / "sample_house_2story.png"
     with png_path.open("rb") as f:
@@ -333,3 +335,89 @@ def test_ollama_unreachable_returns_502_with_nonempty_detail(
     err = resp.json()
     assert err["error"] == "PROVIDER_UPSTREAM_ERROR"
     assert isinstance(err["message"], str) and len(err["message"].strip()) > 10
+
+
+def test_ollama_error_extraction_and_remediation_helpers() -> None:
+    import httpx
+    from app.ollama_provisioner import (
+        extract_ollama_error_detail,
+        format_ollama_runner_remediation,
+        is_deterministic_runner_failure,
+    )
+
+    missing_runner_msg = (
+        "error starting llama-server: llama-server binary not found "
+        "(checked: C:\\Users\\test\\AppData\\Local\\Programs\\Ollama\\llama-server.exe)"
+    )
+    resp_500 = httpx.Response(500, json={"error": missing_runner_msg})
+    extracted = extract_ollama_error_detail(resp_500)
+    assert "llama-server binary not found" in extracted
+    assert is_deterministic_runner_failure(extracted) is True
+
+    remediation = format_ollama_runner_remediation(extracted, 500)
+    assert "HTTP 500" in remediation
+    assert "OllamaSetup.exe" in remediation
+
+    oom_remediation = format_ollama_runner_remediation("model requires more system memory (12.0 GiB) than is available", 500)
+    assert "out of memory" in oom_remediation.lower()
+    assert is_deterministic_runner_failure("model requires more system memory") is False
+
+
+def test_ollama_broken_runner_http_500_surfaces_actionable_detail_and_fails_fast(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    broken_err = (
+        "error starting llama-server: llama-server binary not found "
+        "(checked: C:\\Users\\demo\\AppData\\Local\\Programs\\Ollama\\llama-server.exe)"
+    )
+    png_path = FIXTURES_DIR / "sample_house_2story.png"
+
+    with MockAIHTTPServer(models=STANDARD_HARDWARE_OLLAMA_MODELS) as mock:
+        mock.state.force_ollama_runner_500 = broken_err
+        client = make_backend_client(monkeypatch, ollama_url=mock.base_url)
+
+        # 1. /api/providers/status must NOT report runner_healthy=True when /api/tags is 200 but runner returns HTTP 500
+        prov_status = client.get("/api/providers/status")
+        assert prov_status.status_code == 200, prov_status.text
+        odata = prov_status.json()["ollama"]
+        assert odata["reachable"] is True
+        assert odata["runner_healthy"] is False
+        assert "llama-server binary not found" in odata["runner_error"]
+        assert "OllamaSetup.exe" in odata["runner_error"]
+
+        # 2. /api/providers/ollama/provision must report runner_error, never 'ready'
+        prov_res = client.post("/api/providers/ollama/provision", json={"auto_pull": False})
+        assert prov_res.status_code == 200, prov_res.text
+        pdata = prov_res.json()
+        assert pdata["status"] == "runner_error"
+        assert pdata["runner_healthy"] is False
+        assert "llama-server binary not found" in pdata["runner_error"]
+
+        # 3. /api/health must reflect the cached runner failure honestly
+        health_res = client.get("/api/health")
+        assert health_res.status_code == 200
+        hdata = health_res.json()
+        assert hdata["ollama_reachable"] is True
+        assert hdata["ollama_runner_healthy"] is False
+        assert "llama-server binary not found" in hdata["ollama_error"]
+
+        # 4. /api/estimate must surface the real Ollama error + repair hint (never bare 'HTTP 500.') and fail fast without retrying
+        chat_calls_before = sum(1 for r in mock.state.requests if r["path"] == "/api/chat")
+        with png_path.open("rb") as f:
+            est_res = client.post(
+                "/api/estimate",
+                files={"diagram": ("sample_house_2story.png", f, "image/png")},
+                data={
+                    "location": "Austin, TX, USA",
+                    "ai_provider": "ollama",
+                    "auto_pull_ollama": "false",
+                    "allow_live_pricing": "false",
+                },
+            )
+        chat_calls_after = sum(1 for r in mock.state.requests if r["path"] == "/api/chat")
+        assert est_res.status_code == 502, est_res.text
+        err_json = est_res.json()
+        assert err_json["error"] == "PROVIDER_UPSTREAM_ERROR"
+        assert "llama-server binary not found" in err_json["message"]
+        assert "OllamaSetup.exe" in err_json["message"]
+        assert chat_calls_after - chat_calls_before == 1, "Deterministic missing-runner 500 must fail fast without retrying"

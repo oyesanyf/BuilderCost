@@ -59,7 +59,7 @@ SERVICE_COMPONENT_GUID = "F2E4D6C8-1A3B-4C5D-8E7F-9A0B1C2D3E4F"
 SERVICE_FILE_ID = "Fil_BuilderCostServiceExe"
 LEAN_BIN = REPO_ROOT / "lean_validator" / ".lake" / "build" / "bin" / "buildercost_validator.exe"
 
-DEFAULT_VERSION = "1.2.2"
+DEFAULT_VERSION = "1.2.3"
 WIX_UI_EXTENSION = "WixToolset.UI.wixext/5.0.2"
 DEFAULT_SIGN_SUBJECT = "CN=BuilderCost Studio (oyesanyf), O=BuilderCost Studio, C=US"
 DEFAULT_SIGN_FRIENDLY_NAME = "BuilderCost Studio Code Signing"
@@ -132,6 +132,46 @@ FORBIDDEN_STAGE_SUFFIXES = (
     ".log",
 )
 DYNAMIC_SECRET_KEYWORDS = ("api_key", "secret", "token", "password")
+
+NODE_MODULES_EXCLUDE_DIRS = (
+    ".bin",
+    ".cache",
+    ".github",
+    "__pycache__",
+    "test",
+    "tests",
+    "__tests__",
+    "docs",
+    "doc",
+    "example",
+    "examples",
+)
+NODE_MODULES_EXCLUDE_SUFFIXES = (
+    ".map",
+    ".ts",
+    ".md",
+    ".markdown",
+    ".yml",
+    ".yaml",
+    ".eslintrc",
+    ".nycrc",
+    ".editorconfig",
+    ".npmignore",
+    ".jshintrc",
+    ".gitattributes",
+) + FORBIDDEN_STAGE_SUFFIXES
+NODE_MODULES_EXCLUDE_NAMES = (
+    ".eslintrc",
+    ".eslintrc.json",
+    ".eslintrc.js",
+    ".nycrc",
+    ".editorconfig",
+    ".npmignore",
+    ".jshintrc",
+    ".gitattributes",
+    ".travis.yml",
+    "Makefile",
+)
 
 WIX_NS = "http://wixtoolset.org/schemas/v4/wxs"
 
@@ -535,8 +575,9 @@ def stage_payload(
         copy_tree_clean(
             nm_src,
             dst / "frontend" / "node_modules",
-            exclude_dirs=(".bin", ".cache", "__pycache__"),
-            exclude_suffixes=(".map", ".ts") + FORBIDDEN_STAGE_SUFFIXES,
+            exclude_dirs=NODE_MODULES_EXCLUDE_DIRS,
+            exclude_suffixes=NODE_MODULES_EXCLUDE_SUFFIXES,
+            exclude_names=NODE_MODULES_EXCLUDE_NAMES,
         )
     elif require_node_modules:
         raise FileNotFoundError(f"Required frontend/node_modules missing: {nm_src}")
@@ -1217,7 +1258,7 @@ $si = $db.GetType().InvokeMember('SummaryInformation', 'GetProperty', $null, $db
 $wordCount = [int]$si.GetType().InvokeMember('Property', 'GetProperty', $null, $si, @(15))
 
 $props = @{}
-$vp = $db.OpenView("SELECT Property, Value FROM Property WHERE Property='ALLUSERS' OR Property='MSIUSEREALADMINDETECTION' OR Property='LAUNCH_BROWSER_ON_INSTALL'")
+$vp = $db.OpenView("SELECT Property, Value FROM Property WHERE Property='ALLUSERS' OR Property='MSIUSEREALADMINDETECTION' OR Property='LAUNCH_BROWSER_ON_INSTALL' OR Property='MSIFASTINSTALL'")
 $vp.Execute()
 while ($null -ne ($r = $vp.Fetch())) {
     $props[(Get-MsiString $r 1)] = (Get-MsiString $r 2)
@@ -1342,6 +1383,14 @@ foreach ($obj in @($vp, $vlc, $vctrl, $v1, $v2, $v3, $v4, $si, $db, $wi)) {
         raise RuntimeError(f"MSI missing ALLUSERS=1 property for per-machine UAC elevation: {props}")
     if str(props.get("MSIUSEREALADMINDETECTION")) != "1":
         raise RuntimeError(f"MSI missing MSIUSEREALADMINDETECTION=1 property: {props}")
+    try:
+        fast_install_flags = int(str(props.get("MSIFASTINSTALL", "0")).strip() or "0")
+    except ValueError:
+        fast_install_flags = 0
+    if (fast_install_flags & 1) == 0:
+        raise RuntimeError(
+            f"MSI missing MSIFASTINSTALL with bit 1 (skip slow VSS System Restore point): {props}"
+        )
 
     launch_conds = _norm_strs(data.get("launch_conditions"))
     for cond in launch_conds:
@@ -1388,6 +1437,7 @@ foreach ($obj in @($vp, $vlc, $vctrl, $v1, $v2, $v3, $v4, $si, $db, $wi)) {
         "startup_type": "auto",
         "service_control_event": int(str(matching_control[0]["event"])),
         "uac_auto_elevation": True,
+        "fast_install_flags": fast_install_flags,
         "summary_word_count": word_count,
         "uac_shield_controls": shield_controls,
         "auto_open_browser_on_install": True,

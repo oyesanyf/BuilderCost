@@ -4,9 +4,18 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import socket
 import sys
 import threading
+
+
+def _disabled_wmi_query(*_args, **_kwargs):
+    raise OSError("WMI query disabled in test harness")
+
+
+if os.name == "nt" and hasattr(platform, "_wmi_query"):
+    platform._wmi_query = _disabled_wmi_query  # type: ignore[attr-defined]
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -282,6 +291,7 @@ class MockAIServerState:
         self.pulled_models: List[str] = []
         self.requests: List[Dict[str, Any]] = []
         self.force_paid_auth_error: bool = False
+        self.force_ollama_runner_500: Optional[str] = None
         self.extraction_payload: Dict[str, Any] = json.loads(json.dumps(DEFAULT_EXTRACTION_JSON))
         self.stage2_responses: List[str] = []
 
@@ -377,6 +387,9 @@ class MockAIHTTPServer:
                     return
 
                 if parsed.path in ("/api/chat", "/api/generate"):
+                    if state.force_ollama_runner_500:
+                        self._send_json(500, {"error": state.force_ollama_runner_500})
+                        return
                     has_images = bool(body.get("images")) or any(
                         bool(msg.get("images")) for msg in body.get("messages", []) if isinstance(msg, dict)
                     )
@@ -487,12 +500,16 @@ def make_backend_client(monkeypatch: pytest.MonkeyPatch, ollama_url: Optional[st
 
 @pytest.fixture(autouse=True)
 def _clear_settings_cache() -> None:
-    if "app.config" in sys.modules:
-        get_settings = getattr(sys.modules["app.config"], "get_settings", None)
-        if get_settings is not None and hasattr(get_settings, "cache_clear"):
-            get_settings.cache_clear()
+    def _clear() -> None:
+        if "app.config" in sys.modules:
+            get_settings = getattr(sys.modules["app.config"], "get_settings", None)
+            if get_settings is not None and hasattr(get_settings, "cache_clear"):
+                get_settings.cache_clear()
+        if "app.ollama_provisioner" in sys.modules:
+            clear_cache = getattr(sys.modules["app.ollama_provisioner"], "clear_ollama_runner_health_cache", None)
+            if clear_cache is not None:
+                clear_cache()
+
+    _clear()
     yield
-    if "app.config" in sys.modules:
-        get_settings = getattr(sys.modules["app.config"], "get_settings", None)
-        if get_settings is not None and hasattr(get_settings, "cache_clear"):
-            get_settings.cache_clear()
+    _clear()

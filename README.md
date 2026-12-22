@@ -47,7 +47,7 @@ flowchart LR
 
 ### Option 1: Signed Windows Service MSI Installer (Recommended for Windows)
 
-1. Download **`BuilderCostStudio-1.2.2-x64.msi`** from [GitHub Releases](https://github.com/oyesanyf/BuilderCost/releases/latest) (or build it locally via `python installer/build_msi.py`).
+1. Download **`BuilderCostStudio-1.2.3-x64.msi`** from [GitHub Releases](https://github.com/oyesanyf/BuilderCost/releases/latest) (or build it locally via `python installer/build_msi.py`).
 2. Double-click the `.msi`, check Accept, and click **Install** (with the Windows UAC Shield) — Windows **automatically prompts for Administrator elevation (UAC)** so you simply click **Yes**. It installs into `C:\Program Files\BuilderCost Studio`, registers and automatically starts the **`BuilderCostStudio`** Windows Service (`services.msc`), stores persistent SQLite data/logs in `C:\ProgramData\BuilderCostStudio`, and **automatically opens the Web UI in your default browser** once startup finishes.
 3. Anytime later, double-click the **BuilderCost Studio** Desktop or Start Menu shortcut to connect immediately to the running `BuilderCostStudio` Windows Service in your browser. Manage the service via `services.msc` or uninstall cleanly from Windows Settings.
 

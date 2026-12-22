@@ -138,6 +138,16 @@ def default_which(name: str, path_env: Optional[str] = None) -> Optional[str]:
                     ]
                 )
             candidates.append(Path(prog_files) / "Ollama" / "ollama.exe")
+            # Under LocalSystem Windows Service, LOCALAPPDATA points to systemprofile; inspect per-user installs too.
+            sys_drive = os.environ.get("SystemDrive", "C:")
+            users_root = Path(f"{sys_drive}\\Users")
+            if users_root.is_dir():
+                try:
+                    for user_dir in sorted(users_root.iterdir()):
+                        if user_dir.is_dir():
+                            candidates.append(user_dir / "AppData" / "Local" / "Programs" / "Ollama" / "ollama.exe")
+                except OSError:
+                    pass
         elif platform.system() == "Darwin":
             candidates.extend(
                 [
@@ -189,6 +199,8 @@ async def inspect_all_tools(
     which_fn: Optional[WhichFn] = None,
     ollama_client: Optional[httpx.AsyncClient] = None,
     workspace_dir: Optional[Path] = None,
+    verify_ollama_runner: bool = True,
+    force_ollama_runner_probe: bool = False,
 ) -> ToolsStatusResponse:
     cfg = settings or get_settings()
     runner = run_cmd or default_run_cmd
@@ -237,17 +249,28 @@ async def inspect_all_tools(
         binary_path=str(validator_exe),
     )
 
-    # Ollama service & models
+    # Ollama service & models (with real runner inference probe so broken runners never report false-green Ready)
     ollama_exe = which("ollama", os.environ.get("PATH"))
-    ollama_info, _ = await inspect_ollama(settings=cfg, client=ollama_client)
+    ollama_info, _ = await inspect_ollama(
+        settings=cfg,
+        client=ollama_client,
+        verify_runner=verify_ollama_runner,
+        force_runner_probe=force_ollama_runner_probe,
+    )
     ollama_service = OllamaServiceToolStatus(
-        ready=ollama_info.reachable,
+        ready=ollama_info.reachable and ollama_info.runner_healthy,
         binary_found=bool(ollama_exe),
         reachable=ollama_info.reachable,
         base_url=ollama_info.base_url,
+        runner_healthy=ollama_info.runner_healthy,
+        runner_error=ollama_info.runner_error,
     )
     ollama_models = OllamaModelsToolStatus(
-        ready=ollama_info.reachable and (len(ollama_info.missing_required_roles) == 0),
+        ready=(
+            ollama_info.reachable
+            and ollama_info.runner_healthy
+            and (len(ollama_info.missing_required_roles) == 0)
+        ),
         selected_vision_model=ollama_info.selected_vision_model,
         selected_reasoning_model=ollama_info.selected_reasoning_model,
         selected_search_model=ollama_info.selected_search_model,
@@ -524,6 +547,7 @@ async def provision_all_tools(
         which_fn=which,
         ollama_client=ollama_client,
         workspace_dir=ws,
+        verify_ollama_runner=False,
     )
 
     # 1. Lean 4 toolchain + validator binary
@@ -601,7 +625,14 @@ async def provision_all_tools(
         which_fn=which,
         ollama_client=ollama_client,
         workspace_dir=ws,
+        verify_ollama_runner=True,
+        force_ollama_runner_probe=True,
     )
+
+    if refreshed.ollama_service.reachable and not refreshed.ollama_service.runner_healthy:
+        err_msg = refreshed.ollama_service.runner_error or "Ollama inference runner failed live health probe."
+        if err_msg not in errors:
+            errors.append(err_msg)
 
     if refreshed.overall_ready and not errors:
         status: str = "provisioned" if actions_taken else "ready"

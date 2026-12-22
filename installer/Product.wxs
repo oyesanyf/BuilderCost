@@ -19,18 +19,29 @@
       DowngradeErrorMessage="A newer version of [ProductName] is already installed."
       Schedule="afterInstallInitialize" />
 
-    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="mszip" />
 
     <Icon Id="BuilderCostIcon.ico" SourceFile="!(bindpath.StageDir)\frontend\public\favicon.ico" />
     <Property Id="ARPPRODUCTICON" Value="BuilderCostIcon.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/oyesanyf/BuilderCost" />
     <Property Id="ARPHELPLINK" Value="https://github.com/oyesanyf/BuilderCost/blob/main/README.md" />
-    <Property Id="ARPCOMMENTS" Value="AI &amp; Lean 4 formally verified building construction cost estimator with BuilderCostStudio Windows Service, SQLite persistence, 13 free &amp; paid APIs, Developer Price Review, 6-sheet Excel report, room coding, and Continuous RL." />
+    <Property Id="ARPCOMMENTS" Value="AI &amp; Lean 4 formally verified building construction cost estimator with BuilderCostStudio Windows Service, SQLite persistence, 13 free &amp; paid APIs, Developer Price Review, 9-sheet Excel report, room coding, and Continuous RL." />
     <Property Id="MSIUSEREALADMINDETECTION" Value="1" />
+    <!-- Skip multi-minute VSS System Restore snapshot (1), extra non-file costing (2), and excess UI progress chatter (4) while preserving MSI transactional rollback -->
+    <Property Id="MSIFASTINSTALL" Value="7" />
     <Property Id="LAUNCH_BROWSER_ON_INSTALL" Value="1" Secure="yes" />
     <WixVariable Id="WixUILicenseRtf" Value="installer\BuilderCostLicense.rtf" />
 
     <ui:WixUI Id="WixUI_Minimal" />
+
+    <Property Id="LEGACY_PER_USER_INSTALLFOLDER" Secure="yes">
+      <RegistrySearch
+        Id="FindLegacyPerUserInstallFolder"
+        Root="HKCU"
+        Key="Software\BuilderCostStudio"
+        Name="InstallFolder"
+        Type="raw" />
+    </Property>
 
     <Property Id="REMEMBERED_INSTALLFOLDER" Secure="yes">
       <RegistrySearch
@@ -91,7 +102,7 @@
       <Custom
         Action="UninstallLegacyPerUserMsi"
         Before="ExecuteAction"
-        Condition="NOT Installed" />
+        Condition="NOT Installed AND LEGACY_PER_USER_INSTALLFOLDER" />
       <Custom
         Action="LaunchBrowserAfterInstall"
         After="ExecuteAction"
