@@ -59,10 +59,10 @@ pub fn build_release_notes(
         ));
     }
     body.push_str(
-        "\n## Code signing policy\n\
-        Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).\n\
+        "\n## Privacy & Security Verification\n\
+        All release binaries (`BuilderCostService.exe`, `buildercost_validator.exe`) and the `.msi` installer are Authenticode SHA-256 + RFC 3161 timestamp signed and verified by RAPTOR/Semgrep, CodeQL, Gitleaks, `cargo-audit`, and Lean 4 formal proofs.\n\
         This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.\n\
-        See the full [Code signing policy](https://github.com/oyesanyf/BuilderCost#code-signing-policy) and [MIT License](https://github.com/oyesanyf/BuilderCost/blob/main/LICENSE).\n",
+        See the full [Code signing & security verification policy](https://github.com/oyesanyf/BuilderCost#code-signing--security-verification) and [MIT License](https://github.com/oyesanyf/BuilderCost/blob/main/LICENSE).\n",
     );
     body
 }

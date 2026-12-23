@@ -42,6 +42,9 @@
         <button id="simple-mode-btn" type="button" class="btn btn-topbar btn-sm" title="Toggle clean Simple View vs. Full Controls" aria-pressed="false">
           <span id="simple-mode-label">Simple View</span>
         </button>
+        <button id="expand-results-btn" type="button" class="btn btn-topbar btn-sm" data-testid="expand-results-btn" title="Hide the left setup sidebar so estimate views expand to full width" aria-pressed="false">
+          <span id="expand-results-label">⤢ Expand Results</span>
+        </button>
         <button id="theme-toggle-btn" type="button" class="btn btn-topbar btn-sm" title="Quick switch light / dark mode" aria-pressed="false">
           <span id="theme-toggle-label">Midnight Mode</span>
         </button>
@@ -322,7 +325,7 @@
       </ol>
       <div class="session-toolbar">
         <span id="session-status-badge" class="session-badge mono" data-testid="session-status-badge" hidden>Session Restored</span>
-        <button id="save-estimate-btn" type="button" class="btn btn-accent-teal btn-sm" data-testid="save-estimate-btn" title="Save current prices, checkmarks, and Lean 4 verified estimate to SQLite database" hidden>Save</button>
+        <button id="save-estimate-btn" type="button" class="btn btn-secondary btn-sm" data-testid="save-estimate-btn" title="All prices and checkmarks are saved to SQLite. Click to force-save now." hidden>✓ Saved</button>
         <select id="recent-sessions-select" class="session-select" data-testid="recent-sessions-select" aria-label="Switch saved estimate from SQLite history" hidden>
           <option value="">Saved Estimates (SQLite)...</option>
         </select>
@@ -987,6 +990,7 @@
                 <button id="export-json-btn" type="button" class="btn btn-secondary btn-sm">Export JSON</button>
                 <button id="preview-report-btn" type="button" class="btn btn-secondary btn-sm" data-testid="preview-report-btn">Preview Certified Report</button>
                 <button id="print-report-btn" type="button" class="btn btn-accent-teal btn-sm" data-testid="print-report-btn">Print Lean 4 Report</button>
+                <button type="button" class="btn btn-ghost btn-sm card-expand-btn" data-expand-card="cost-analytics-card" data-testid="expand-cost-analytics-btn" aria-expanded="false" title="Expand Cost Distribution to full screen">⤢ Expand</button>
               </div>
             </div>
             <div class="quick-jump-row" aria-label="Quick section jump">
@@ -997,6 +1001,7 @@
               <button type="button" class="jump-pill" data-jump="labor-card">Trade Labor</button>
               <button type="button" class="jump-pill" data-jump="rl-card">Continuous RL</button>
               <button type="button" class="jump-pill" data-jump="lean-details-panel">Lean 4 Proof</button>
+              <button id="expand-results-inline-btn" type="button" class="jump-pill jump-pill-expand" data-testid="expand-results-inline-btn" aria-pressed="false" title="Hide the left setup panel to view all results at full width">⤢ Expand Full Width</button>
             </div>
             <div class="analytics-grid">
               <div class="donut-panel">
@@ -1021,15 +1026,18 @@
                 <span id="room-count-tag" class="tag tag-blue mono">0 rooms</span>
                 <span id="plan-quality-tag" class="tag tag-emerald mono" hidden></span>
               </div>
-              <button id="toggle-room-overlay-btn" type="button" class="btn btn-secondary btn-sm" data-testid="toggle-room-overlay-btn">
-                Show Clean Enhanced Plan
-              </button>
+              <div class="action-toolbar">
+                <button id="toggle-room-overlay-btn" type="button" class="btn btn-secondary btn-sm" data-testid="toggle-room-overlay-btn">
+                  Show Clean Enhanced Plan
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm card-expand-btn" data-expand-card="room-schedule-card" data-testid="expand-room-schedule-btn" aria-expanded="false" title="Expand Room-Coded Plan &amp; Schedule to full screen">⤢ Expand</button>
+              </div>
             </div>
             <div class="room-plan-layout">
               <div class="room-plan-img-wrap">
                 <img id="room-coded-plan-img" data-testid="room-coded-plan-img" class="room-coded-plan-img" alt="Room-coded architectural floor plan" />
               </div>
-              <div class="table-scroll">
+              <div class="table-scroll" role="region" tabindex="0" aria-label="Architectural room schedule table">
                 <table class="data-table compact-table" data-testid="room-schedule-table">
                   <thead>
                     <tr>
@@ -1054,10 +1062,13 @@
                 <span id="benchmark-year-tag" class="tag tag-violet mono">2026</span>
                 <span id="benchmark-alignment-tag" class="tag tag-emerald mono">In Range</span>
               </div>
-              <span id="benchmark-range-summary" class="mono muted"></span>
+              <div class="action-toolbar">
+                <span id="benchmark-range-summary" class="mono muted"></span>
+                <button type="button" class="btn btn-ghost btn-sm card-expand-btn" data-expand-card="benchmark-card" data-testid="expand-benchmark-btn" aria-expanded="false" title="Expand Regional Benchmark to full screen">⤢ Expand</button>
+              </div>
             </div>
             <div id="benchmark-drivers-wrap" class="drivers-chip-row" hidden></div>
-            <div class="table-scroll">
+            <div class="table-scroll" role="region" tabindex="0" aria-label="5-phase regional construction benchmark table">
               <table class="data-table compact-table" data-testid="benchmark-phase-table">
                 <thead>
                   <tr>
@@ -1131,32 +1142,36 @@
                   <button type="button" class="filter-pill" data-mat-filter="unagreed">Not Agreed</button>
                   <button type="button" class="filter-pill" data-mat-filter="edited">Edited</button>
                 </div>
+                <button type="button" class="btn btn-ghost btn-sm card-expand-btn" data-expand-card="materials-card" data-testid="expand-materials-btn" aria-expanded="false" title="Expand Itemized Materials table to full screen">⤢ Expand</button>
               </div>
             </div>
 
-            <!-- Developer Price Review, Approval Checkboxes & Regenerate Estimate Bar -->
+            <!-- Developer Price Review, Approval Checkboxes & Recalculation Bar -->
             <div id="price-review-bar" class="price-review-bar" data-testid="price-review-bar">
-              <div class="price-review-left">
-                <span class="price-review-title">Developer Price Review</span>
-                <span id="review-agreement-summary" class="tag tag-blue mono" data-testid="review-agreement-summary">Agreed: 0/0</span>
-                <span id="agreements-autosave-badge" class="tag tag-emerald mono" data-testid="agreements-autosave-badge" hidden>Autosaved ✓</span>
-                <span id="pending-edits-badge" class="tag tag-amber mono" data-testid="pending-edits-badge" hidden>0 edits pending</span>
+              <div class="price-review-head-col">
+                <div class="price-review-left">
+                  <span class="price-review-title">Price &amp; Quantity Review</span>
+                  <span id="review-agreement-summary" class="tag tag-blue mono" data-testid="review-agreement-summary">Agreed: 0/0</span>
+                  <span id="agreements-autosave-badge" class="tag tag-emerald mono" data-testid="agreements-autosave-badge" hidden>Autosaved to SQLite ✓</span>
+                  <span id="pending-edits-badge" class="tag tag-amber mono" data-testid="pending-edits-badge" hidden>0 edits pending</span>
+                </div>
+                <p class="price-review-hint">Edit any Qty, Unit Price, or Labor Rate below — totals recalculate, re-verify in Lean 4, and save automatically.</p>
               </div>
               <div class="price-review-actions">
                 <button id="check-all-agreed-btn" type="button" class="btn btn-ghost btn-sm" data-testid="check-all-agreed-btn">Check All Agreed</button>
                 <button id="uncheck-all-agreed-btn" type="button" class="btn btn-ghost btn-sm" data-testid="uncheck-all-agreed-btn">Uncheck All</button>
-                <button id="reset-price-edits-btn" type="button" class="btn btn-ghost btn-sm" data-testid="reset-price-edits-btn" hidden>Reset Edits</button>
-                <label class="review-rl-toggle" title="Feed your edited prices into the Continuous RL pricing engine">
+                <button id="reset-price-edits-btn" type="button" class="btn btn-ghost btn-sm" data-testid="reset-price-edits-btn" hidden>Discard Edits</button>
+                <label class="review-rl-toggle" title="Remember your edited unit prices to calibrate future local estimates">
                   <input id="recalc-teach-rl-checkbox" type="checkbox" checked />
-                  <span>Teach RL</span>
+                  <span>Learn my price edits (RL)</span>
                 </label>
-                <button id="regenerate-estimate-btn" type="button" class="btn btn-primary btn-sm" data-testid="regenerate-estimate-btn">Save &amp; Regenerate (Lean 4)</button>
+                <button id="regenerate-estimate-btn" type="button" class="btn btn-secondary btn-sm" data-testid="regenerate-estimate-btn" title="All prices &amp; checkmarks are saved to SQLite. Click anytime to re-verify totals in Lean 4 (does not re-run AI).">✓ Saved · Re-Verify Totals</button>
               </div>
             </div>
             <div id="recalc-status-banner" class="recalc-status-banner" data-testid="recalc-status-banner" hidden></div>
 
-            <div class="table-scroll">
-              <table class="data-table" data-testid="materials-table">
+            <div class="table-scroll" role="region" tabindex="0" aria-label="Itemized material breakdown table">
+              <table class="data-table materials-table" data-testid="materials-table">
                 <thead>
                   <tr>
                     <th class="agree-col">
@@ -1169,7 +1184,7 @@
                     <th>Category</th>
                     <th class="num">Qty / Unit</th>
                     <th class="num">Base Unit</th>
-                    <th class="num">Adjusted Unit (Editable)</th>
+                    <th class="num">Adj. Unit (Edit)</th>
                     <th class="num">Line Total</th>
                     <th>Pricing Source</th>
                   </tr>
@@ -1188,11 +1203,12 @@
               </div>
               <div class="action-toolbar">
                 <button id="labor-check-all-btn" type="button" class="btn btn-ghost btn-sm" data-testid="labor-check-all-btn">Check All Trades</button>
-                <button id="regenerate-estimate-labor-btn" type="button" class="btn btn-primary btn-sm" data-testid="regenerate-estimate-labor-btn">Save &amp; Regenerate (Lean 4)</button>
+                <button id="regenerate-estimate-labor-btn" type="button" class="btn btn-secondary btn-sm" data-testid="regenerate-estimate-labor-btn" title="All labor rates &amp; checkmarks are saved to SQLite. Click anytime to re-verify totals in Lean 4.">✓ Saved · Re-Verify Totals</button>
+                <button type="button" class="btn btn-ghost btn-sm card-expand-btn" data-expand-card="labor-card" data-testid="expand-labor-btn" aria-expanded="false" title="Expand Itemized Labor table to full screen">⤢ Expand</button>
               </div>
             </div>
-            <div class="table-scroll">
-              <table class="data-table" data-testid="labor-table">
+            <div class="table-scroll" role="region" tabindex="0" aria-label="Itemized trade labor breakdown table">
+              <table class="data-table labor-table" data-testid="labor-table">
                 <thead>
                   <tr>
                     <th class="agree-col">
@@ -1202,9 +1218,9 @@
                       </label>
                     </th>
                     <th>Trade</th>
-                    <th class="num">Hours (Editable)</th>
+                    <th class="num">Hours (Edit)</th>
                     <th class="num">Base Rate</th>
-                    <th class="num">Adjusted Rate (Editable)</th>
+                    <th class="num">Adj. Rate (Edit)</th>
                     <th class="num">Line Total</th>
                     <th>Pricing Source</th>
                   </tr>
@@ -1222,9 +1238,12 @@
                 <span id="rl-episodes-tag" class="tag tag-blue mono" data-testid="rl-episodes-tag">0 episodes</span>
                 <span id="rl-reward-tag" class="tag tag-emerald mono">Avg Reward: 0.00</span>
               </div>
-              <a id="rl-export-link" href="/api/rl/export" download="buildercost_rl_trajectories.jsonl" class="btn btn-secondary btn-sm">
-                Export RL Dataset (JSONL)
-              </a>
+              <div class="action-toolbar">
+                <a id="rl-export-link" href="/api/rl/export" download="buildercost_rl_trajectories.jsonl" class="btn btn-secondary btn-sm">
+                  Export RL Dataset (JSONL)
+                </a>
+                <button type="button" class="btn btn-ghost btn-sm card-expand-btn" data-expand-card="rl-card" data-testid="expand-rl-btn" aria-expanded="false" title="Expand Continuous RL panel to full screen">⤢ Expand</button>
+              </div>
             </div>
             <div class="rl-metrics-grid mono">
               <div><span class="muted">Active UCB1 Arm:</span> <strong id="rl-active-arm">--</strong></div>
@@ -1257,6 +1276,7 @@
                 <h3>Lean 4 Formal Verification Details</h3>
                 <span id="lean-exit-tag" class="tag mono"></span>
               </div>
+              <button type="button" class="btn btn-ghost btn-sm card-expand-btn" data-expand-card="lean-details-panel" data-testid="expand-lean-btn" aria-expanded="false" title="Expand Lean 4 Verification Details to full screen">⤢ Expand</button>
             </div>
             <div class="lean-meta-grid">
               <div><span class="muted">Lean Version:</span> <span id="lean-version" class="mono"></span></div>
@@ -1281,16 +1301,19 @@
     </main>
   </div>
 
+  <div id="card-expand-backdrop" class="card-expand-backdrop" hidden></div>
+
   <!-- Lean 4 Certified Printable Report Modal & Sheet -->
   <div id="certified-report-modal" class="report-modal" data-testid="certified-report-modal" role="dialog" aria-modal="true" aria-labelledby="report-modal-title" hidden>
     <div class="report-modal-backdrop" id="report-modal-backdrop"></div>
-    <div class="report-modal-dialog">
+    <div class="report-modal-dialog" id="report-modal-dialog">
       <div class="report-modal-toolbar">
         <div class="report-modal-toolbar-left">
           <strong id="report-modal-title">Lean 4 Certified Cost Estimate Report</strong>
           <span id="report-verify-pill" class="status-pill status-ok" data-testid="report-verify-pill">Lean 4 Verified</span>
         </div>
         <div class="report-modal-actions">
+          <button id="report-modal-expand-btn" type="button" class="btn btn-ghost btn-sm" data-testid="report-modal-expand-btn" aria-pressed="false" title="Expand report preview to full viewport width">⤢ Full Screen</button>
           <button id="report-modal-excel-btn" type="button" class="btn btn-secondary btn-sm" data-testid="report-modal-excel-btn">Download Excel (.xlsx)</button>
           <button id="report-modal-print-btn" type="button" class="btn btn-primary btn-sm" data-testid="report-modal-print-btn">Print / Save PDF</button>
           <button id="report-modal-close-btn" type="button" class="btn btn-ghost btn-sm" data-testid="report-modal-close-btn">Close</button>

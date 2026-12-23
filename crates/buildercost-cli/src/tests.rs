@@ -885,6 +885,7 @@ fn workspace_skills_exist_with_valid_frontmatter_and_clean_utf8() {
         "buildercost-ollama-runner-health",
         "buildercost-estimation-and-lean4",
         "buildercost-test-and-ship",
+        "buildercost-ui-zero-clipping",
     ] {
         let skill_md = skills_root.join(skill_name).join("SKILL.md");
         assert!(skill_md.is_file(), "Missing {}", skill_md.display());
@@ -1027,7 +1028,7 @@ fn service_rc_generator_embeds_win32_versioninfo_and_icon() {
 }
 
 #[test]
-fn oss_mit_license_and_signpath_code_signing_policy_are_present() {
+fn oss_mit_license_and_privacy_signing_policy_are_present() {
     let root = detect_repo_root();
     let license_txt = fs::read_to_string(root.join("LICENSE")).expect("LICENSE file must exist");
     assert!(license_txt.contains("MIT License"));
@@ -1040,9 +1041,8 @@ fn oss_mit_license_and_signpath_code_signing_policy_are_present() {
     );
 
     let readme = fs::read_to_string(root.join("README.md")).unwrap();
-    assert!(readme.contains("## Code signing policy"));
-    assert!(readme.contains("Free code signing provided by [SignPath.io]"));
-    assert!(readme.contains("certificate by [SignPath Foundation]"));
+    assert!(readme.contains("## Code signing & security verification"));
+    assert!(readme.contains("Authenticode SHA-256"));
     assert!(readme.contains(
         "This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it"
     ));
@@ -1055,15 +1055,98 @@ fn oss_mit_license_and_signpath_code_signing_policy_are_present() {
     assert!(rtf.contains("This program will not transfer any information to other networked systems"));
 
     let notes = build_release_notes(
-        "v1.2.6",
-        "BuilderCostStudio-1.2.6-x64.msi",
+        "v1.2.8",
+        "BuilderCostStudio-1.2.8-x64.msi",
         64.6,
         "deadbeef",
         None,
         None,
     );
-    assert!(notes.contains("## Code signing policy"));
-    assert!(notes.contains("SignPath Foundation"));
+    assert!(notes.contains("## Privacy & Security Verification"));
+    assert!(notes.contains("MIT License"));
+}
+
+#[test]
+fn ui_zero_clipping_expandable_views_and_intuitive_recalc_invariants() {
+    let root = detect_repo_root();
+    let styles = fs::read_to_string(root.join("frontend").join("public").join("styles.css"))
+        .expect("styles.css must exist");
+    let html = fs::read_to_string(root.join("frontend").join("public").join("index.html"))
+        .expect("index.html must exist");
+    let app_js = fs::read_to_string(root.join("frontend").join("public").join("app.js"))
+        .expect("app.js must exist");
+
+    // 1. CSS zero-clipping & specificity invariants
+    for required_css in [
+        "overflow-x: clip;",
+        "input[type=\"number\"].inline-edit-input {",
+        "input[type=\"number\"].inline-edit-input.inline-qty-input {",
+        "html[data-layout=\"expanded\"] .workspace-grid",
+        ".card.card-expanded {",
+        ".report-modal-dialog.report-modal-expanded {",
+        ".rpt-table-wrap {",
+        "flex-direction: column;",
+        "overscroll-behavior-x: contain;",
+        "@page {",
+    ] {
+        assert!(
+            styles.contains(required_css),
+            "Missing zero-clipping / expandable-view CSS invariant: {required_css}"
+        );
+    }
+
+    // 2. HTML accessible tables, expandable views, and intuitive review controls
+    assert_eq!(
+        html.matches("class=\"table-scroll\"").count(),
+        html.matches("class=\"table-scroll\" role=\"region\" tabindex=\"0\"").count(),
+        "Every .table-scroll wrapper in index.html must be a keyboard-accessible region"
+    );
+    for required_html in [
+        "id=\"expand-results-btn\"",
+        "id=\"expand-results-inline-btn\"",
+        "data-expand-card=\"cost-analytics-card\"",
+        "data-expand-card=\"room-schedule-card\"",
+        "data-expand-card=\"benchmark-card\"",
+        "data-expand-card=\"materials-card\"",
+        "data-expand-card=\"labor-card\"",
+        "data-expand-card=\"rl-card\"",
+        "data-expand-card=\"lean-details-panel\"",
+        "id=\"report-modal-expand-btn\"",
+        "id=\"card-expand-backdrop\"",
+        "Price &amp; Quantity Review",
+        "Discard Edits",
+        "Learn my price edits (RL)",
+        "Saved · Re-Verify Totals",
+    ] {
+        assert!(
+            html.contains(required_html),
+            "Missing required UI control or zero-clipping attribute in index.html: {required_html}"
+        );
+    }
+    assert!(
+        !html.contains("Save &amp; Regenerate (Lean 4)"),
+        "Confusing 'Save & Regenerate (Lean 4)' button text must not appear in index.html"
+    );
+
+    // 3. JS intuitive recalculation wording, expandable view handlers, and report wrappers
+    for required_js in [
+        "Apply & Recalculate (",
+        "Saved · Re-Verify Totals",
+        "setResultsExpandedLayout",
+        "toggleCardExpanded",
+        "collapseExpandedCard",
+        "td.className = 'source-col';",
+        "<div class=\"rpt-table-wrap\">",
+    ] {
+        assert!(
+            app_js.contains(required_js),
+            "Missing expected UI behavior in app.js: {required_js}"
+        );
+    }
+    assert!(
+        !app_js.contains("Save & Regenerate"),
+        "Confusing 'Save & Regenerate' label must not appear in app.js"
+    );
 }
 
 #[test]
