@@ -186,7 +186,12 @@ the building type, number of stories, approximate footprint dimensions and squar
 labeled rooms or spaces, roof style, foundation type, windows and doors, visible MEP features, \
 and any printed residential street address or city/state shown in the title block.";
 
-const JSON_SCHEMA_PROMPT: &str = "Return compact JSON for a residential construction takeoff derived from the Stage 1 Vision Analysis and PDF text.\n\
+pub const OLLAMA_STAGE2_NUM_CTX: usize = 4096;
+pub const OLLAMA_STAGE2_NUM_PREDICT: usize = 1536;
+pub const OLLAMA_STAGE2_RETRY_NUM_PREDICT: usize = 2048;
+
+const JSON_SCHEMA_PROMPT: &str = "Return compact single-line minified JSON (no indentation or extra blank lines) for a residential construction takeoff derived from the Stage 1 Vision Analysis and PDF text.\n\
+Top-level keys MUST be exactly: building_summary, components, labor_hints.\n\
 Include 5 to 7 realistic material components (concrete slab in cu yd, framing lumber in stud, roof shingles in bundle, exterior siding in sqft, windows/doors in window, plumbing in fixture, electrical/HVAC) and 4 to 5 labor_hints with realistic construction hours (60 to 300 hours per trade). Use realistic residential square footage (e.g. 40 x 30 = 1200 footprint_sqft, 2400 conditioned_sqft for 2 stories). Never output generic guesses like quantity=1.";
 
 fn ollama_json_schema() -> Value {
@@ -354,8 +359,53 @@ pub fn redact_secret(text: &str, secret: &str) -> String {
     }
 }
 
+fn find_balanced_json_object(text: &str) -> Option<&str> {
+    let bytes = text.as_bytes();
+    let mut start_idx = 0usize;
+    while let Some(rel) = text[start_idx..].find('{') {
+        let open = start_idx + rel;
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        for (offset, &b) in bytes[open..].iter().enumerate() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match b {
+                b'"' => in_string = true,
+                b'{' => depth += 1,
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        let candidate = &text[open..=open + offset];
+                        if serde_json::from_str::<Value>(candidate)
+                            .is_ok_and(|v| v.is_object())
+                        {
+                            return Some(candidate);
+                        }
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        start_idx = open + 1;
+    }
+    None
+}
+
 pub fn extract_json_object(raw_text: &str) -> anyhow::Result<serde_json::Map<String, Value>> {
-    let mut text = raw_text.trim().to_string();
+    static THINK_RE: OnceLock<Regex> = OnceLock::new();
+    let think_re = THINK_RE.get_or_init(|| Regex::new(r"(?is)<think>[\s\S]*?</think>").unwrap());
+    let mut text = think_re.replace_all(raw_text, "").trim().to_string();
+
     static FENCE_RE: OnceLock<Regex> = OnceLock::new();
     let fence_re = FENCE_RE.get_or_init(|| Regex::new(r"(?i)```(?:json)?\s*([\s\S]*?)```").unwrap());
     if let Some(caps) = fence_re.captures(&text) {
@@ -366,6 +416,12 @@ pub fn extract_json_object(raw_text: &str) -> anyhow::Result<serde_json::Map<Str
 
     if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) {
         return Ok(map);
+    }
+
+    if let Some(balanced) = find_balanced_json_object(&text) {
+        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(balanced) {
+            return Ok(map);
+        }
     }
 
     if let (Some(start), Some(end)) = (text.find('{'), text.rfind('}')) {
@@ -1136,14 +1192,19 @@ async fn run_ollama_extraction(
     let mut use_json_schema = true;
 
     for attempt in 0..2 {
+        let num_predict = if attempt == 0 {
+            OLLAMA_STAGE2_NUM_PREDICT
+        } else {
+            OLLAMA_STAGE2_RETRY_NUM_PREDICT
+        };
         let mut stage2_payload = json!({
             "model": reasoning_model,
             "stream": false,
             "keep_alive": "5m",
             "format": if use_json_schema { ollama_json_schema() } else { json!("json") },
             "options": {
-                "num_ctx": 2048,
-                "num_predict": 460,
+                "num_ctx": OLLAMA_STAGE2_NUM_CTX,
+                "num_predict": num_predict,
                 "num_thread": cpu_threads,
                 "temperature": 0.1,
                 "repeat_penalty": 1.1
@@ -1276,13 +1337,28 @@ async fn run_ollama_extraction(
                 });
             }
             Err(exc) => {
-                last_err = exc.to_string();
+                let truncated = msg_json
+                    .get("done_reason")
+                    .and_then(Value::as_str)
+                    .is_some_and(|r| r.eq_ignore_ascii_case("length"));
+                last_err = if truncated {
+                    format!("{} (response truncated at token limit)", exc)
+                } else {
+                    exc.to_string()
+                };
                 if attempt == 0 {
-                    messages.push(json!({"role": "assistant", "content": raw_content}));
-                    messages.push(json!({
-                        "role": "user",
-                        "content": format!("Your previous output failed validation: {last_err}. Fix it and return ONLY valid JSON matching the schema.")
-                    }));
+                    if truncated {
+                        messages.push(json!({
+                            "role": "user",
+                            "content": "Your previous JSON response was cut off before finishing. Return a single-line minified JSON object (no indentation, concise specifications) with all required keys: building_summary, components (5 items), and labor_hints (4 items)."
+                        }));
+                    } else {
+                        messages.push(json!({"role": "assistant", "content": raw_content}));
+                        messages.push(json!({
+                            "role": "user",
+                            "content": format!("Your previous output failed validation: {last_err}. Fix it and return ONLY valid compact JSON matching the schema.")
+                        }));
+                    }
                 }
             }
         }
@@ -1701,5 +1777,23 @@ mod tests {
         assert_eq!(normalize_category("shingles", "Roof"), "roofing");
         assert_eq!(normalize_category("unknown", "POP Ceiling"), "ceiling");
         assert_eq!(normalize_category("skip", "Dumpster"), "debris_waste");
+    }
+
+    #[test]
+    fn extract_json_object_strips_think_blocks_and_handles_balanced_prose() {
+        let with_think = "<think>First consider {draft: 1} before answering.</think>\n```json\n{\"building_summary\":{\"stories\":2},\"components\":[]}\n```\nDone!";
+        let parsed = extract_json_object(with_think).expect("must strip <think> and parse JSON");
+        assert_eq!(parsed["building_summary"]["stories"], json!(2));
+
+        let with_trailing_brace = "Result: {\"building_summary\":{\"stories\":1}} (note: {unit})";
+        let parsed2 = extract_json_object(with_trailing_brace).expect("must parse first balanced JSON object");
+        assert_eq!(parsed2["building_summary"]["stories"], json!(1));
+    }
+
+    #[test]
+    fn ollama_stage2_token_budgets_prevent_mid_json_truncation() {
+        const { assert!(OLLAMA_STAGE2_NUM_CTX >= 4096) };
+        const { assert!(OLLAMA_STAGE2_NUM_PREDICT >= 1536) };
+        const { assert!(OLLAMA_STAGE2_RETRY_NUM_PREDICT >= 2048) };
     }
 }

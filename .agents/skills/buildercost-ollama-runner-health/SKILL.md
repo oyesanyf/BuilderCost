@@ -25,6 +25,10 @@ Never trust `GET /api/tags` or `POST /api/show` alone to claim Ollama is "Ready"
    - When Ollama is absent on a fresh machine, `ensure_ollama_service_running()` in `crates/buildercost-core/src/tool_provisioner.rs` auto-installs it via `winget` or `OllamaSetup.exe /VERYSILENT /NORESTART` and starts `ollama serve`.
    - When the user explicitly clicks `Auto-Provision All Tools` (`POST /api/tools/provision` with `auto_install=true`) and the local Ollama runner fails deterministically (`llama-server binary not found`), `repair_ollama_runner()` in `crates/buildercost-core/src/tool_provisioner.rs` gracefully stops locked `ollama.exe` / `ollama app.exe`, re-runs `OllamaSetup.exe /VERYSILENT /NORESTART /DIR=<install_dir>`, restarts `ollama serve` with `OLLAMA_MODELS` preserved, and re-probes live inference health.
    - Background `ollama serve` startup in `crates/buildercost-core/src/tool_provisioner.rs` and `crates/buildercost-launcher/src/runtime.rs` MUST launch through `buildercost_core::process::command` (`CREATE_NO_WINDOW`) and preserve `OLLAMA_MODELS` when running under `LocalSystem`.
+   - `renderOllamaStatus()` and `renderToolsStatus()` in `frontend/public/app.js` MUST clear stale `#ollama-provision-status` / `#tools-provision-feedback` runner-error banners as soon as `runner_healthy` recovers to `true`.
+4. **Stage 2 Ollama JSON Extraction Token Budget & `<think>` Hygiene**:
+   - `run_ollama_extraction()` in `crates/buildercost-core/src/ai_providers.rs` MUST allocate `OLLAMA_STAGE2_NUM_CTX >= 4096` and `OLLAMA_STAGE2_NUM_PREDICT >= 1536` (`OLLAMA_STAGE2_RETRY_NUM_PREDICT >= 2048` on retry). Lower values (e.g., `460`) truncate pretty-printed JSON from local models such as `mistral:latest` mid-object (`done_reason = "length"`).
+   - `extract_json_object()` MUST strip `<think>...</think>` blocks and use balanced brace scanning before falling back to `find('{')..rfind('}')`.
 
 ## Troubleshooting & Verification Steps
 

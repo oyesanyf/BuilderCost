@@ -980,6 +980,18 @@
         ollamaProvisionStatus.hidden = false;
         ollamaProvisionStatus.textContent = errDetail;
       }
+    } else if (ollama.reachable && ollama.runner_healthy !== false && ollamaProvisionStatus) {
+      const curMsg = (ollamaProvisionStatus.textContent || '').toLowerCase();
+      if (
+        curMsg.includes('runner') ||
+        curMsg.includes('llama-server') ||
+        curMsg.includes('http 500') ||
+        curMsg.includes('damaged') ||
+        curMsg.includes('failed live health check')
+      ) {
+        ollamaProvisionStatus.hidden = true;
+        ollamaProvisionStatus.textContent = '';
+      }
     }
 
     ollamaInstalledList.textContent = '';
@@ -1041,6 +1053,10 @@
     if (ollamaSvc.ready && ollamaModels.ready && runnerHealthy) {
       setStatusPill(toolPillOllama, 'Ollama Service & Models: Ready', 'ok', 'Local Ollama service and required models passed live inference probe.');
       setStatusPill(pillOllama, 'Ollama: Ready', 'ok', 'Local Ollama service and required models passed live inference probe.');
+      if (toolsProvisionFeedback && (toolsProvisionFeedback.textContent || '').startsWith('Ollama Runner Error:')) {
+        toolsProvisionFeedback.hidden = true;
+        toolsProvisionFeedback.textContent = '';
+      }
     } else if (ollamaSvc.reachable && !runnerHealthy) {
       const errDetail = ollamaSvc.runner_error || 'Ollama inference runner failed live health check.';
       setStatusPill(toolPillOllama, 'Ollama Service: Runner Error', 'err', errDetail);

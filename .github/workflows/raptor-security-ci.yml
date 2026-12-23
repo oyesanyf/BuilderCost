@@ -267,13 +267,13 @@ jobs:
           if (-not [string]::IsNullOrWhiteSpace($env:AZURE_TRUSTED_SIGNING_ENDPOINT) -or -not [string]::IsNullOrWhiteSpace($env:MSI_SIGN_PFX_BASE64)) {
             $env:MSI_REQUIRE_TRUSTED_CERT = '1'
           }
-          cargo run -q -p buildercost-cli -- msi-build --version 1.2.6 --output-dir dist/msi --skip-lean-build
+          cargo run -q -p buildercost-cli -- msi-build --version 1.2.7 --output-dir dist/msi --skip-lean-build
 
       - name: Live Windows Service MSI Install, Upgrade Over Running Service, Health Check & Clean Uninstall E2E
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $msi = (Resolve-Path 'dist/msi/BuilderCostStudio-1.2.6-x64.msi').Path
+          $msi = (Resolve-Path 'dist/msi/BuilderCostStudio-1.2.7-x64.msi').Path
 
           # 1. Build prior v1.2.0 MSI reusing compiled BuilderCostService.exe so we prove auto-uninstall + clean upgrade!
           Write-Host "Building prior v1.2.0 MSI to test auto-uninstall & upgrade over running service..."
@@ -322,7 +322,7 @@ jobs:
             throw "Timed out waiting for prior BuilderCostStudio Windows Service HTTP health endpoints."
           }
 
-          # 2. Install signed v1.2.6 MSI DIRECTLY OVER THE RUNNING v1.2.0 SERVICE
+          # 2. Install signed v1.2.7 MSI DIRECTLY OVER THE RUNNING v1.2.0 SERVICE
           Write-Host "Upgrading directly to signed $msi over running BuilderCostStudio service..."
           $upgradeSw = [System.Diagnostics.Stopwatch]::StartNew()
           $p = Start-Process msiexec.exe -ArgumentList @('/i', "`"$msi`"", '/qn', 'LAUNCH_BROWSER_ON_INSTALL=0', '/l*v', 'dist/msi/ci-upgrade.log') -Wait -PassThru
@@ -344,8 +344,8 @@ jobs:
           }
 
           $arpEntries = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq 'BuilderCost Studio' })
-          if ($arpEntries.Count -ne 1 -or $arpEntries[0].DisplayVersion -ne '1.2.6') {
-            throw "Expected exactly 1 ARP entry at version 1.2.6 after upgrade, got count=$($arpEntries.Count) versions=$($arpEntries.DisplayVersion -join ',')"
+          if ($arpEntries.Count -ne 1 -or $arpEntries[0].DisplayVersion -ne '1.2.7') {
+            throw "Expected exactly 1 ARP entry at version 1.2.7 after upgrade, got count=$($arpEntries.Count) versions=$($arpEntries.DisplayVersion -join ',')"
           }
           Write-Host "Verified auto-uninstall of prior MSI: single ARP entry at version $($arpEntries[0].DisplayVersion)"
 
@@ -363,10 +363,10 @@ jobs:
             if (Test-Path 'C:\ProgramData\BuilderCostStudio\logs\service.log') {
               Get-Content 'C:\ProgramData\BuilderCostStudio\logs\service.log' -Tail 100
             }
-            throw "Timed out waiting for upgraded v1.2.6 BuilderCostStudio Windows Service HTTP health endpoints."
+            throw "Timed out waiting for upgraded v1.2.7 BuilderCostStudio Windows Service HTTP health endpoints."
           }
 
-          # 3. Clean uninstall of v1.2.6
+          # 3. Clean uninstall of v1.2.7
           Write-Host "Uninstalling $msi cleanly..."
           $u = Start-Process msiexec.exe -ArgumentList @('/x', "`"$msi`"", '/qn', '/l*v', 'dist/msi/ci-uninstall.log') -Wait -PassThru
           if ($u.ExitCode -ne 0) {
