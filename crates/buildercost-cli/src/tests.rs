@@ -1025,3 +1025,43 @@ fn service_rc_generator_embeds_win32_versioninfo_and_icon() {
     assert!(!rc_no_icon.contains("1 ICON"));
     assert!(rc_no_icon.contains("FILEVERSION 2,3,4,0"));
 }
+
+#[test]
+fn oss_mit_license_and_signpath_code_signing_policy_are_present() {
+    let root = detect_repo_root();
+    let license_txt = fs::read_to_string(root.join("LICENSE")).expect("LICENSE file must exist");
+    assert!(license_txt.contains("MIT License"));
+    assert!(license_txt.contains("Permission is hereby granted, free of charge"));
+
+    let cargo_toml = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(
+        cargo_toml.contains("license = \"MIT\""),
+        "Workspace Cargo.toml must declare OSI-approved MIT license"
+    );
+
+    let readme = fs::read_to_string(root.join("README.md")).unwrap();
+    assert!(readme.contains("## Code signing policy"));
+    assert!(readme.contains("Free code signing provided by [SignPath.io]"));
+    assert!(readme.contains("certificate by [SignPath Foundation]"));
+    assert!(readme.contains(
+        "This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it"
+    ));
+
+    let rtf = fs::read_to_string(root.join("installer").join("BuilderCostLicense.rtf")).unwrap();
+    assert!(
+        !rtf.to_ascii_lowercase().contains("python virtual environment"),
+        "Stale Python virtual environment text must not appear in BuilderCostLicense.rtf"
+    );
+    assert!(rtf.contains("This program will not transfer any information to other networked systems"));
+
+    let notes = build_release_notes(
+        "v1.2.6",
+        "BuilderCostStudio-1.2.6-x64.msi",
+        64.6,
+        "deadbeef",
+        None,
+        None,
+    );
+    assert!(notes.contains("## Code signing policy"));
+    assert!(notes.contains("SignPath Foundation"));
+}

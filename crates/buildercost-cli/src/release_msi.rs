@@ -58,6 +58,12 @@ pub fn build_release_notes(
             "- **`{c}`** (Public X.509 Code Signing certificate for publisher verification)\n"
         ));
     }
+    body.push_str(
+        "\n## Code signing policy\n\
+        Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).\n\
+        This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.\n\
+        See the full [Code signing policy](https://github.com/oyesanyf/BuilderCost#code-signing-policy) and [MIT License](https://github.com/oyesanyf/BuilderCost/blob/main/LICENSE).\n",
+    );
     body
 }
 
