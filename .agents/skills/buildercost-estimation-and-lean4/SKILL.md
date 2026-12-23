@@ -19,8 +19,9 @@ description: >-
 4. **3-Tier Estimation, Lean 4 Formal Proof & 9-Sheet Excel** (`crates/buildercost-core/src/estimator.rs`, `crates/buildercost-core/src/lean_bridge.rs`, `crates/buildercost-core/src/report_verifier.rs`, `crates/buildercost-core/src/excel_report.rs`, `lean_validator/`):
    - Computes exact integer-cent LOW, MEDIUM, and HIGH tiers, verifies every arithmetic and dimensional invariant in parallel through `buildercost_validator` (`BuilderCost.validateEstimate_sound`), stamps canonical SHA-256 report certificates, and exports the 9-sheet certified workbook via `rust_xlsxwriter` with CWE-1236 formula neutralization.
    - Zero `sorry` statements are permitted anywhere in `lean_validator/`.
-5. **Continuous RL Calibration & HTTP Endpoints** (`crates/buildercost-core/src/rl_engine.rs`, `crates/buildercost-server/src/lib.rs`):
-   - Updates UCB1 strategy bandits, extraction prompt lessons, and TD(0) regional pricing multipliers in SQLite WAL storage and exposes all 22 `/api/*` endpoints via native Axum (`BuilderCostService.exe`).
+5. **SQLite WAL Persistence, Revision History, Continuous RL & HTTP Endpoints** (`crates/buildercost-core/src/persistence.rs`, `crates/buildercost-core/src/rl_engine.rs`, `crates/buildercost-server/src/lib.rs`):
+   - Persists every saved estimate and immutable revision snapshot in `buildercost.db` (`saved_estimates` + `estimate_revisions` with `ON DELETE CASCADE`, bounded at `MAX_REVISIONS_PER_ESTIMATE = 100` while preserving Rev #1 baseline, automatic legacy baseline backfill, and non-destructive revision restore recording a new `restored_revision` entry).
+   - Updates UCB1 strategy bandits, extraction prompt lessons, and TD(0) regional pricing multipliers in `rl_memory.db` and exposes all 26 `/api/*` endpoints (including `/api/history`, `/api/estimates/{id}/revisions`, `/api/estimates/{id}/revisions/{num}`, and `/api/estimates/{id}/revisions/{num}/restore`) via native Axum (`BuilderCostService.exe`).
 
 ## Verification Steps
 

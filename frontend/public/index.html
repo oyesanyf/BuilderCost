@@ -326,6 +326,7 @@
       <div class="session-toolbar">
         <span id="session-status-badge" class="session-badge mono" data-testid="session-status-badge" hidden>Session Restored</span>
         <button id="save-estimate-btn" type="button" class="btn btn-secondary btn-sm" data-testid="save-estimate-btn" title="All prices and checkmarks are saved to SQLite. Click to force-save now." hidden>✓ Saved</button>
+        <button id="history-drawer-btn" type="button" class="btn btn-secondary btn-sm" data-testid="history-drawer-btn" title="Browse and restore estimate revision history persisted in SQLite (buildercost.db)">SQLite History</button>
         <select id="recent-sessions-select" class="session-select" data-testid="recent-sessions-select" aria-label="Switch saved estimate from SQLite history" hidden>
           <option value="">Saved Estimates (SQLite)...</option>
         </select>
@@ -1001,6 +1002,7 @@
               <button type="button" class="jump-pill" data-jump="labor-card">Trade Labor</button>
               <button type="button" class="jump-pill" data-jump="rl-card">Continuous RL</button>
               <button type="button" class="jump-pill" data-jump="lean-details-panel">Lean 4 Proof</button>
+              <button type="button" class="jump-pill" data-jump="history-card">SQLite History</button>
               <button id="expand-results-inline-btn" type="button" class="jump-pill jump-pill-expand" data-testid="expand-results-inline-btn" aria-pressed="false" title="Hide the left setup panel to view all results at full width">⤢ Expand Full Width</button>
             </div>
             <div class="analytics-grid">
@@ -1295,6 +1297,44 @@
                 <ul id="lean-errors-list" class="error-list"></ul>
               </div>
             </div>
+          </div>
+        </div>
+
+        <!-- SQLite Persistent Estimate & Revision History (Visible Independently of Browser Cache) -->
+        <div id="history-card" class="card card-accent-teal" data-testid="history-card" hidden>
+          <div class="card-header table-header-wrap">
+            <div class="card-title-group">
+              <h3>SQLite Estimate &amp; Revision History</h3>
+              <span id="history-count-tag" class="tag tag-teal mono" data-testid="history-count-tag">0 revisions</span>
+            </div>
+            <div class="table-controls">
+              <div class="filter-pills" role="group" aria-label="History scope filter">
+                <button type="button" class="filter-pill active" data-history-scope="current" data-testid="history-scope-current">This Estimate</button>
+                <button type="button" class="filter-pill" data-history-scope="all" data-testid="history-scope-all">All Saved (SQLite)</button>
+              </div>
+              <button id="history-refresh-btn" type="button" class="btn btn-ghost btn-sm" data-testid="history-refresh-btn">Refresh</button>
+              <button type="button" class="btn btn-ghost btn-sm card-expand-btn" data-expand-card="history-card" data-testid="expand-history-btn" aria-expanded="false" title="Expand SQLite History table to full screen">⤢ Expand</button>
+            </div>
+          </div>
+          <p id="history-db-note" class="price-review-hint" style="margin-bottom:10px;">
+            Persisted permanently in SQLite WAL storage (<code>buildercost.db</code>) — survives browser cache clears and upgrades. Restoring a past revision saves a new snapshot so history is never lost.
+          </p>
+          <div id="history-status-banner" class="recalc-status-banner" data-testid="history-status-banner" hidden></div>
+          <div class="table-scroll" role="region" tabindex="0" aria-label="SQLite estimate and revision history table">
+            <table class="data-table compact-table history-table" data-testid="history-table">
+              <thead>
+                <tr>
+                  <th>Rev</th>
+                  <th>Saved (Local)</th>
+                  <th>Event &amp; Summary</th>
+                  <th>Tier</th>
+                  <th class="num">Grand Total</th>
+                  <th>Lean 4</th>
+                  <th class="num">Action</th>
+                </tr>
+              </thead>
+              <tbody id="history-tbody"></tbody>
+            </table>
           </div>
         </div>
       </section>

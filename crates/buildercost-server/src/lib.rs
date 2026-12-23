@@ -51,11 +51,11 @@ use buildercost_core::rl_engine::{get_rl_engine, PricingObservation};
 use buildercost_core::room_coder::{annotate_diagram_with_room_codes, build_room_schedule};
 use buildercost_core::schemas::{
     BuildSpecOptions, BuildingSummary, DiagramInfo, EstimateAgreementsRequest,
-    EstimateRecalculateRequest, EstimateRecalculateResponse, EstimateResponse, EstimateTiers,
-    ExcelReportRequest, GeocodeRequest, HealthResponse, LeanEstimateInput,
-    OllamaProvisionRequest, PipelineTimingInfo, PricingSource, ProvidersStatusResponse,
-    RLFeedbackItem, RLFeedbackRequest, ReportVerifyRequest, SavedEstimateListResponse,
-    TierEstimate, TierKey, ToolsProvisionRequest,
+    EstimateRecalculateRequest, EstimateRecalculateResponse, EstimateResponse,
+    EstimateRevisionListResponse, EstimateTiers, ExcelReportRequest, GeocodeRequest,
+    GlobalHistoryListResponse, HealthResponse, LeanEstimateInput, OllamaProvisionRequest,
+    PipelineTimingInfo, PricingSource, ProvidersStatusResponse, RLFeedbackItem, RLFeedbackRequest,
+    ReportVerifyRequest, SavedEstimateListResponse, TierEstimate, TierKey, ToolsProvisionRequest,
 };
 use buildercost_core::tool_provisioner::{
     ensure_ollama_service_running, inspect_all_tools, provision_all_tools,
@@ -667,6 +667,170 @@ async fn patch_estimate_agreements_handler(
             "ESTIMATE_NOT_FOUND",
             "Saved estimate was not found in SQLite storage.",
         ),
+        Ok(Err(e)) | Err(e) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "PERSISTENCE_ERROR",
+            e.to_string(),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+struct RevisionListQuery {
+    #[serde(default = "default_revision_limit")]
+    limit: usize,
+}
+
+fn default_revision_limit() -> usize {
+    50
+}
+
+async fn list_estimate_revisions_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath(estimate_id): AxumPath<String>,
+    Query(query): Query<RevisionListQuery>,
+) -> Response {
+    if !is_valid_estimate_id(&estimate_id) {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ESTIMATE_ID",
+            "Invalid estimate identifier format.",
+        );
+    }
+    let cfg = state.settings.clone();
+    let id_clone = estimate_id.clone();
+    let limit = query.limit;
+    match run_in_io_pool(move || {
+        let store = get_store(&cfg)?;
+        Ok::<_, anyhow::Error>(store.list_estimate_revisions(&id_clone, limit))
+    })
+    .await
+    {
+        Ok(Ok(revisions)) => Json(EstimateRevisionListResponse {
+            estimate_id,
+            count: revisions.len(),
+            revisions,
+        })
+        .into_response(),
+        Ok(Err(e)) | Err(e) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "PERSISTENCE_ERROR",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn get_estimate_revision_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath((estimate_id, revision_number)): AxumPath<(String, i64)>,
+) -> Response {
+    if !is_valid_estimate_id(&estimate_id) {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ESTIMATE_ID",
+            "Invalid estimate identifier format.",
+        );
+    }
+    if revision_number < 1 {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "INVALID_REVISION_NUMBER",
+            "Revision number must be >= 1.",
+        );
+    }
+    let cfg = state.settings.clone();
+    let id_clone = estimate_id.clone();
+    match run_in_io_pool(move || {
+        let store = get_store(&cfg)?;
+        Ok::<_, anyhow::Error>(store.get_estimate_revision(&id_clone, revision_number))
+    })
+    .await
+    {
+        Ok(Ok(Some(snapshot))) => (StatusCode::OK, Json(snapshot)).into_response(),
+        Ok(Ok(None)) => error_json(
+            StatusCode::NOT_FOUND,
+            "REVISION_NOT_FOUND",
+            "Requested estimate revision was not found in SQLite history.",
+        ),
+        Ok(Err(e)) | Err(e) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "PERSISTENCE_ERROR",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn restore_estimate_revision_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath((estimate_id, revision_number)): AxumPath<(String, i64)>,
+) -> Response {
+    if !is_valid_estimate_id(&estimate_id) {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ESTIMATE_ID",
+            "Invalid estimate identifier format.",
+        );
+    }
+    if revision_number < 1 {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "INVALID_REVISION_NUMBER",
+            "Revision number must be >= 1.",
+        );
+    }
+    let cfg = state.settings.clone();
+    let id_clone = estimate_id.clone();
+    match run_in_io_pool(move || {
+        let store = get_store(&cfg)?;
+        let restored = store.restore_estimate_revision(&id_clone, revision_number);
+        let revisions = if restored.is_some() {
+            store.list_estimate_revisions(&id_clone, 50)
+        } else {
+            Vec::new()
+        };
+        Ok::<_, anyhow::Error>((restored, revisions))
+    })
+    .await
+    {
+        Ok(Ok((Some((new_rev, estimate)), revisions))) => Json(json!({
+            "restored": true,
+            "estimate_id": estimate_id,
+            "restored_from_revision": revision_number,
+            "new_revision_number": new_rev,
+            "estimate": estimate,
+            "revisions": revisions,
+        }))
+        .into_response(),
+        Ok(Ok((None, _))) => error_json(
+            StatusCode::NOT_FOUND,
+            "REVISION_NOT_FOUND",
+            "Requested estimate revision was not found in SQLite history.",
+        ),
+        Ok(Err(e)) | Err(e) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "PERSISTENCE_ERROR",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn list_global_history_handler(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<RevisionListQuery>,
+) -> Response {
+    let cfg = state.settings.clone();
+    let limit = query.limit;
+    match run_in_io_pool(move || {
+        let store = get_store(&cfg)?;
+        Ok::<_, anyhow::Error>(store.list_all_revisions(limit))
+    })
+    .await
+    {
+        Ok(Ok(revisions)) => Json(GlobalHistoryListResponse {
+            count: revisions.len(),
+            revisions,
+        })
+        .into_response(),
         Ok(Err(e)) | Err(e) => error_json(
             StatusCode::INTERNAL_SERVER_ERROR,
             "PERSISTENCE_ERROR",
@@ -1995,6 +2159,19 @@ fn build_api_routes(state: Arc<AppState>) -> Router {
             "/api/estimates/{estimate_id}/agreements",
             patch(patch_estimate_agreements_handler),
         )
+        .route(
+            "/api/estimates/{estimate_id}/revisions",
+            get(list_estimate_revisions_handler),
+        )
+        .route(
+            "/api/estimates/{estimate_id}/revisions/{revision_number}",
+            get(get_estimate_revision_handler),
+        )
+        .route(
+            "/api/estimates/{estimate_id}/revisions/{revision_number}/restore",
+            post(restore_estimate_revision_handler),
+        )
+        .route("/api/history", get(list_global_history_handler))
         .route("/api/diagram/inspect", post(inspect_diagram_handler))
         .route("/api/geocode", post(geocode_handler))
         .route("/api/validate-lean", post(validate_lean_handler))
@@ -3110,6 +3287,182 @@ mod tests {
         );
 
         mock_task.abort();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn sqlite_revision_history_and_restore_endpoints_roundtrip() {
+        let base_tmp = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("test-tmp");
+        std::fs::create_dir_all(&base_tmp).unwrap();
+        let tmp = base_tmp.join(format!("bc_srv_hist_{}", generate_uuid_v4()));
+        std::fs::create_dir(&tmp).unwrap();
+        let state = test_state(&tmp);
+        let app = build_backend_router(state.clone());
+
+        let (bs, loc, tiers) = golden_building_and_tiers(&state.settings);
+        let est_id = "est-hist-e2e-1";
+        let initial_doc = json!({
+            "estimate_id": est_id,
+            "building_summary": bs,
+            "location": loc,
+            "diagram": {"filename": "colonial_plan.pdf"},
+            "tiers": tiers,
+            "materials": tiers.medium.materials,
+            "labor": tiers.medium.labor,
+            "totals": tiers.medium.totals,
+            "lean_validation": tiers.medium.lean_validation,
+            "report_certificate": {"verified": true, "certificate_id": "L4-HIST-1", "report_sha256": "sha1"},
+        });
+        {
+            let store = get_store(&state.settings).unwrap();
+            assert!(store.save_estimate(&initial_doc, "medium", 0));
+        }
+
+        // Recalculate with a material edit -> creates Rev #2
+        let mat_id = tiers.medium.materials[0].id.clone();
+        let recalc_req = json!({
+            "estimate_id": est_id,
+            "active_tier": "medium",
+            "building_summary": bs,
+            "location": loc,
+            "tiers": tiers,
+            "material_edits": [{
+                "id": mat_id,
+                "quantity": 520.0,
+                "adjusted_unit_cost_usd": 5.50,
+                "agreed": true
+            }],
+            "labor_edits": [],
+            "teach_rl": false
+        });
+        let r_recalc = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/estimate/recalculate")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(recalc_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_recalc.status(), StatusCode::OK);
+
+        // GET /api/estimates/{id}/revisions -> 2 revisions newest-first
+        let r_revs = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/estimates/{est_id}/revisions"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_revs.status(), StatusCode::OK);
+        let revs_j = read_body_json(r_revs).await;
+        assert_eq!(revs_j["count"], 2);
+        assert_eq!(revs_j["revisions"][0]["revision_number"], 2);
+        assert_eq!(revs_j["revisions"][0]["event_type"], "price_edit");
+        assert_eq!(revs_j["revisions"][1]["revision_number"], 1);
+        assert_eq!(revs_j["revisions"][1]["event_type"], "initial_estimate");
+
+        // GET /api/estimates/{id}/revisions/1 -> snapshot
+        let r_snap = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/estimates/{est_id}/revisions/1"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_snap.status(), StatusCode::OK);
+        let snap_j = read_body_json(r_snap).await;
+        assert_eq!(snap_j["estimate_id"], est_id);
+
+        // POST /api/estimates/{id}/revisions/1/restore -> creates Rev #3 non-destructively
+        let r_restore = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/api/estimates/{est_id}/revisions/1/restore"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_restore.status(), StatusCode::OK);
+        let rest_j = read_body_json(r_restore).await;
+        assert_eq!(rest_j["restored"], true);
+        assert_eq!(rest_j["restored_from_revision"], 1);
+        assert_eq!(rest_j["new_revision_number"], 3);
+        assert_eq!(rest_j["revisions"].as_array().unwrap().len(), 3);
+
+        // GET /api/history & GET /api/persistence/status
+        let r_hist = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/history?limit=20")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_hist.status(), StatusCode::OK);
+        let hist_j = read_body_json(r_hist).await;
+        assert_eq!(hist_j["count"], 3);
+        assert_eq!(hist_j["revisions"][0]["revision_number"], 3);
+        assert_eq!(hist_j["revisions"][0]["plan_filename"], "colonial_plan.pdf");
+
+        let r_ps = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/persistence/status")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_ps.status(), StatusCode::OK);
+        let ps_j = read_body_json(r_ps).await;
+        assert_eq!(ps_j["saved_estimates_count"], 1);
+        assert_eq!(ps_j["saved_revisions_count"], 3);
+
+        // Invalid estimate ID -> 400, missing revision -> 404
+        let r_bad_id = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/estimates/bad;drop/revisions")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_bad_id.status(), StatusCode::BAD_REQUEST);
+
+        let r_missing = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/estimates/{est_id}/revisions/99"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_missing.status(), StatusCode::NOT_FOUND);
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

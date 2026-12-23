@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::config::Settings;
-use crate::schemas::{PersistenceStatusResponse, SavedEstimateSummary};
+use crate::schemas::{EstimateRevisionSummary, PersistenceStatusResponse, SavedEstimateSummary};
 
 pub const BLS_FRESH_TTL_SECONDS: f64 = 24.0 * 3600.0;
 pub const BLS_STALE_MAX_SECONDS: f64 = 7.0 * 24.0 * 3600.0;
@@ -18,6 +18,7 @@ pub const RETAILER_FRESH_TTL_SECONDS: f64 = 12.0 * 3600.0;
 pub const RETAILER_STALE_MAX_SECONDS: f64 = 72.0 * 3600.0;
 pub const GEOCODE_TTL_SECONDS: f64 = 30.0 * 24.0 * 3600.0;
 pub const MAX_SAVED_ESTIMATE_PREVIEW_BYTES: usize = 1_600_000;
+pub const MAX_REVISIONS_PER_ESTIMATE: i64 = 100;
 
 const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS bls_fred_series_cache (
@@ -64,11 +65,37 @@ CREATE TABLE IF NOT EXISTS saved_estimates (
     payload_json       TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS estimate_revisions (
+    revision_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    estimate_id        TEXT NOT NULL,
+    revision_number    INTEGER NOT NULL,
+    created_at_utc     TEXT NOT NULL,
+    event_type         TEXT NOT NULL,
+    summary_note       TEXT NOT NULL,
+    active_tier        TEXT NOT NULL,
+    display_currency   TEXT NOT NULL,
+    grand_total_usd    REAL NOT NULL,
+    low_total_usd      REAL NOT NULL,
+    high_total_usd     REAL NOT NULL,
+    overrides_applied  INTEGER NOT NULL DEFAULT 0,
+    lean_verified      INTEGER NOT NULL,
+    certificate_id     TEXT NOT NULL,
+    report_sha256      TEXT NOT NULL,
+    payload_json       TEXT NOT NULL,
+    FOREIGN KEY (estimate_id) REFERENCES saved_estimates(estimate_id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_saved_estimates_updated
     ON saved_estimates (updated_at_utc DESC);
 
 CREATE INDEX IF NOT EXISTS idx_retailer_quote_fetched
     ON retailer_quote_cache (fetched_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_estimate_revisions_est_num
+    ON estimate_revisions (estimate_id, revision_number);
+
+CREATE INDEX IF NOT EXISTS idx_estimate_revisions_est_desc
+    ON estimate_revisions (estimate_id, revision_number DESC);
 "#;
 
 fn utc_now_iso() -> String {
@@ -353,7 +380,7 @@ impl BuilderCostStore {
     }
 
     // =========================================================================
-    // 4. Saved Estimates Persistence
+    // 4. Saved Estimates & Revision History Persistence
     // =========================================================================
     pub fn save_estimate(
         &self,
@@ -361,13 +388,31 @@ impl BuilderCostStore {
         active_tier: &str,
         overrides_applied: i64,
     ) -> bool {
+        self.save_estimate_with_revision(
+            payload,
+            active_tier,
+            overrides_applied,
+            "initial_estimate",
+            "Initial Lean 4 verified estimate",
+        )
+        .is_some()
+    }
+
+    pub fn save_estimate_with_revision(
+        &self,
+        payload: &Value,
+        active_tier: &str,
+        overrides_applied: i64,
+        event_type: &str,
+        summary_note: &str,
+    ) -> Option<i64> {
         let estimate_id = payload
             .get("estimate_id")
             .and_then(Value::as_str)
             .map(str::trim)
             .unwrap_or("");
         if !is_valid_estimate_id(estimate_id) {
-            return false;
+            return None;
         }
 
         let compact = compact_estimate_payload_for_db(payload);
@@ -472,16 +517,101 @@ impl BuilderCostStore {
             128,
         );
 
+        let safe_event = truncate_chars(
+            if event_type.trim().is_empty() {
+                "snapshot"
+            } else {
+                event_type.trim()
+            },
+            48,
+        );
+        let safe_note = truncate_chars(summary_note.trim(), 240);
         let now_iso = utc_now_iso();
-        let Ok(blob) = serde_json::to_string(&compact) else {
-            return false;
-        };
+        let blob = serde_json::to_string(&compact).ok()?;
 
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let Ok(conn) = self.connect() else {
-            return false;
-        };
-        conn.execute(
+        let mut conn = self.connect().ok()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .ok()?;
+
+        // Legacy pre-v1.2.9 backfill: if an existing saved_estimates row has zero recorded
+        // revisions yet and is being edited/updated, snapshot the prior baseline as Rev #1 first.
+        let existing_rev_count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM estimate_revisions WHERE estimate_id = ?1",
+                params![estimate_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if existing_rev_count == 0 && safe_event != "initial_estimate" {
+            struct PriorEstimateRow {
+                created_at_utc: String,
+                active_tier: String,
+                display_currency: String,
+                grand_total_usd: f64,
+                low_total_usd: f64,
+                high_total_usd: f64,
+                overrides_applied: i64,
+                lean_verified: i64,
+                certificate_id: String,
+                report_sha256: String,
+                payload_json: String,
+            }
+            let prior_row: Option<PriorEstimateRow> = tx
+                .query_row(
+                    "SELECT created_at_utc, active_tier, display_currency, grand_total_usd, \
+                        low_total_usd, high_total_usd, overrides_applied, lean_verified, \
+                        certificate_id, report_sha256, payload_json \
+                     FROM saved_estimates WHERE estimate_id = ?1",
+                    params![estimate_id],
+                    |r| {
+                        Ok(PriorEstimateRow {
+                            created_at_utc: r.get(0)?,
+                            active_tier: r.get(1)?,
+                            display_currency: r.get(2)?,
+                            grand_total_usd: r.get(3)?,
+                            low_total_usd: r.get(4)?,
+                            high_total_usd: r.get(5)?,
+                            overrides_applied: r.get(6)?,
+                            lean_verified: r.get(7)?,
+                            certificate_id: r.get(8)?,
+                            report_sha256: r.get(9)?,
+                            payload_json: r.get(10)?,
+                        })
+                    },
+                )
+                .optional()
+                .ok()
+                .flatten();
+
+            if let Some(p) = prior_row {
+                let _ = tx.execute(
+                    "INSERT INTO estimate_revisions (\
+                        estimate_id, revision_number, created_at_utc, event_type, summary_note, \
+                        active_tier, display_currency, grand_total_usd, low_total_usd, high_total_usd, \
+                        overrides_applied, lean_verified, certificate_id, report_sha256, payload_json\
+                     ) VALUES (?1, 1, ?2, 'initial_estimate', 'Baseline saved prior to edit', \
+                        ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    params![
+                        estimate_id,
+                        p.created_at_utc,
+                        p.active_tier,
+                        p.display_currency,
+                        p.grand_total_usd,
+                        p.low_total_usd,
+                        p.high_total_usd,
+                        p.overrides_applied,
+                        p.lean_verified,
+                        p.certificate_id,
+                        p.report_sha256,
+                        p.payload_json
+                    ],
+                );
+            }
+        }
+
+        tx.execute(
             "INSERT INTO saved_estimates (\
                 estimate_id, created_at_utc, updated_at_utc, property_location, country_code, \
                 plan_filename, conditioned_sqft, active_tier, display_currency, \
@@ -529,7 +659,54 @@ impl BuilderCostStore {
                 blob
             ],
         )
-        .is_ok()
+        .ok()?;
+
+        let next_rev: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(revision_number), 0) + 1 FROM estimate_revisions WHERE estimate_id = ?1",
+                params![estimate_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(1);
+
+        tx.execute(
+            "INSERT INTO estimate_revisions (\
+                estimate_id, revision_number, created_at_utc, event_type, summary_note, \
+                active_tier, display_currency, grand_total_usd, low_total_usd, high_total_usd, \
+                overrides_applied, lean_verified, certificate_id, report_sha256, payload_json\
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                estimate_id,
+                next_rev,
+                now_iso,
+                safe_event,
+                safe_note,
+                tier_key,
+                display_currency,
+                grand_total_usd,
+                low_total_usd,
+                high_total_usd,
+                overrides_applied,
+                lean_verified,
+                certificate_id,
+                report_sha256,
+                blob
+            ],
+        )
+        .ok()?;
+
+        // Bounded revision retention per estimate (always keep Rev #1 baseline + newest N-1).
+        if next_rev > MAX_REVISIONS_PER_ESTIMATE {
+            let min_keep_recent = next_rev - (MAX_REVISIONS_PER_ESTIMATE - 2);
+            let _ = tx.execute(
+                "DELETE FROM estimate_revisions \
+                 WHERE estimate_id = ?1 AND revision_number > 1 AND revision_number < ?2",
+                params![estimate_id, min_keep_recent],
+            );
+        }
+
+        tx.commit().ok()?;
+        Some(next_rev)
     }
 
     pub fn update_estimate_recalculation(
@@ -586,7 +763,26 @@ impl BuilderCostStore {
             obj.entry("estimate_id")
                 .or_insert_with(|| Value::String(estimate_id.to_string()));
         }
-        self.save_estimate(&merged, active_tier, overrides_applied)
+        let note = if overrides_applied > 0 {
+            format!(
+                "Applied {} price/qty {} ({} tier)",
+                overrides_applied,
+                if overrides_applied == 1 { "edit" } else { "edits" },
+                active_tier.to_ascii_uppercase()
+            )
+        } else {
+            format!(
+                "Lean 4 re-verification & save ({} tier)",
+                active_tier.to_ascii_uppercase()
+            )
+        };
+        let event_type = if overrides_applied > 0 {
+            "price_edit"
+        } else {
+            "reverified"
+        };
+        self.save_estimate_with_revision(&merged, active_tier, overrides_applied, event_type, &note)
+            .is_some()
     }
 
     pub fn list_estimates(&self, limit: usize) -> Vec<SavedEstimateSummary> {
@@ -596,12 +792,13 @@ impl BuilderCostStore {
             return Vec::new();
         };
         let Ok(mut stmt) = conn.prepare(
-            "SELECT estimate_id, created_at_utc, updated_at_utc, property_location, \
-                country_code, plan_filename, conditioned_sqft, active_tier, display_currency, \
-                grand_total_usd, low_total_usd, high_total_usd, lean_verified, \
-                certificate_id, overrides_applied, live_priced_count, total_line_count \
-             FROM saved_estimates \
-             ORDER BY updated_at_utc DESC LIMIT ?1",
+            "SELECT e.estimate_id, e.created_at_utc, e.updated_at_utc, e.property_location, \
+                e.country_code, e.plan_filename, e.conditioned_sqft, e.active_tier, e.display_currency, \
+                e.grand_total_usd, e.low_total_usd, e.high_total_usd, e.lean_verified, \
+                e.certificate_id, e.overrides_applied, e.live_priced_count, e.total_line_count, \
+                (SELECT COUNT(*) FROM estimate_revisions r WHERE r.estimate_id = e.estimate_id) \
+             FROM saved_estimates e \
+             ORDER BY e.updated_at_utc DESC LIMIT ?1",
         ) else {
             return Vec::new();
         };
@@ -624,11 +821,168 @@ impl BuilderCostStore {
                 overrides_applied: r.get(14)?,
                 live_priced_count: r.get(15)?,
                 total_line_count: r.get(16)?,
+                revision_count: r.get(17)?,
             })
         }) else {
             return Vec::new();
         };
         rows.flatten().collect()
+    }
+
+    pub fn list_estimate_revisions(
+        &self,
+        estimate_id: &str,
+        limit: usize,
+    ) -> Vec<EstimateRevisionSummary> {
+        if !is_valid_estimate_id(estimate_id) {
+            return Vec::new();
+        }
+        let safe_limit = limit.clamp(1, 200) as i64;
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(conn) = self.connect() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT r.revision_id, r.estimate_id, r.revision_number, r.created_at_utc, \
+                r.event_type, r.summary_note, r.active_tier, r.display_currency, \
+                r.grand_total_usd, r.low_total_usd, r.high_total_usd, r.overrides_applied, \
+                r.lean_verified, r.certificate_id, r.report_sha256, \
+                COALESCE(e.property_location, ''), COALESCE(e.plan_filename, '') \
+             FROM estimate_revisions r \
+             LEFT JOIN saved_estimates e ON e.estimate_id = r.estimate_id \
+             WHERE r.estimate_id = ?1 \
+             ORDER BY r.revision_number DESC LIMIT ?2",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params![estimate_id, safe_limit], |r| {
+            Ok(EstimateRevisionSummary {
+                revision_id: r.get(0)?,
+                estimate_id: r.get(1)?,
+                revision_number: r.get(2)?,
+                created_at_utc: r.get(3)?,
+                event_type: r.get(4)?,
+                summary_note: r.get(5)?,
+                active_tier: r.get(6)?,
+                display_currency: r.get(7)?,
+                grand_total_usd: r.get(8)?,
+                low_total_usd: r.get(9)?,
+                high_total_usd: r.get(10)?,
+                overrides_applied: r.get(11)?,
+                lean_verified: r.get::<_, i64>(12)? != 0,
+                certificate_id: r.get(13)?,
+                report_sha256: r.get(14)?,
+                property_location: r.get(15)?,
+                plan_filename: r.get(16)?,
+            })
+        }) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
+
+    pub fn list_all_revisions(&self, limit: usize) -> Vec<EstimateRevisionSummary> {
+        let safe_limit = limit.clamp(1, 200) as i64;
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(conn) = self.connect() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT r.revision_id, r.estimate_id, r.revision_number, r.created_at_utc, \
+                r.event_type, r.summary_note, r.active_tier, r.display_currency, \
+                r.grand_total_usd, r.low_total_usd, r.high_total_usd, r.overrides_applied, \
+                r.lean_verified, r.certificate_id, r.report_sha256, \
+                COALESCE(e.property_location, ''), COALESCE(e.plan_filename, '') \
+             FROM estimate_revisions r \
+             INNER JOIN saved_estimates e ON e.estimate_id = r.estimate_id \
+             ORDER BY r.revision_id DESC LIMIT ?1",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params![safe_limit], |r| {
+            Ok(EstimateRevisionSummary {
+                revision_id: r.get(0)?,
+                estimate_id: r.get(1)?,
+                revision_number: r.get(2)?,
+                created_at_utc: r.get(3)?,
+                event_type: r.get(4)?,
+                summary_note: r.get(5)?,
+                active_tier: r.get(6)?,
+                display_currency: r.get(7)?,
+                grand_total_usd: r.get(8)?,
+                low_total_usd: r.get(9)?,
+                high_total_usd: r.get(10)?,
+                overrides_applied: r.get(11)?,
+                lean_verified: r.get::<_, i64>(12)? != 0,
+                certificate_id: r.get(13)?,
+                report_sha256: r.get(14)?,
+                property_location: r.get(15)?,
+                plan_filename: r.get(16)?,
+            })
+        }) else {
+            return Vec::new();
+        };
+        rows.flatten().collect()
+    }
+
+    pub fn get_estimate_revision(&self, estimate_id: &str, revision_number: i64) -> Option<Value> {
+        if !is_valid_estimate_id(estimate_id) || revision_number < 1 {
+            return None;
+        }
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = self.connect().ok()?;
+        let raw: String = conn
+            .query_row(
+                "SELECT payload_json FROM estimate_revisions WHERE estimate_id = ?1 AND revision_number = ?2",
+                params![estimate_id, revision_number],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()??;
+        let parsed: Value = serde_json::from_str(&raw).ok()?;
+        if parsed.is_object() {
+            Some(parsed)
+        } else {
+            None
+        }
+    }
+
+    pub fn restore_estimate_revision(
+        &self,
+        estimate_id: &str,
+        revision_number: i64,
+    ) -> Option<(i64, Value)> {
+        if !is_valid_estimate_id(estimate_id) || revision_number < 1 {
+            return None;
+        }
+        let (active_tier, overrides_applied, payload) = {
+            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            let conn = self.connect().ok()?;
+            let (tier, ov, raw): (String, i64, String) = conn
+                .query_row(
+                    "SELECT active_tier, overrides_applied, payload_json \
+                     FROM estimate_revisions WHERE estimate_id = ?1 AND revision_number = ?2",
+                    params![estimate_id, revision_number],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .ok()??;
+            let parsed: Value = serde_json::from_str(&raw).ok()?;
+            if !parsed.is_object() {
+                return None;
+            }
+            (tier, ov, parsed)
+        };
+
+        let note = format!("Restored from Rev #{revision_number}");
+        let new_rev = self.save_estimate_with_revision(
+            &payload,
+            &active_tier,
+            overrides_applied,
+            "restored_revision",
+            &note,
+        )?;
+        Some((new_rev, payload))
     }
 
     pub fn get_estimate(&self, estimate_id: &str) -> Option<Value> {
@@ -751,11 +1105,14 @@ impl BuilderCostStore {
     }
 
     pub fn get_status(&self) -> PersistenceStatusResponse {
-        let (est_cnt, macro_cnt, ret_cnt, geo_cnt) = {
+        let (est_cnt, rev_cnt, macro_cnt, ret_cnt, geo_cnt) = {
             let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
             if let Ok(conn) = self.connect() {
                 let est = conn
                     .query_row("SELECT COUNT(*) FROM saved_estimates", [], |r| r.get(0))
+                    .unwrap_or(0);
+                let rev = conn
+                    .query_row("SELECT COUNT(*) FROM estimate_revisions", [], |r| r.get(0))
                     .unwrap_or(0);
                 let mac = conn
                     .query_row("SELECT COUNT(*) FROM bls_fred_series_cache", [], |r| {
@@ -770,9 +1127,9 @@ impl BuilderCostStore {
                 let geo = conn
                     .query_row("SELECT COUNT(*) FROM geocode_cache", [], |r| r.get(0))
                     .unwrap_or(0);
-                (est, mac, ret, geo)
+                (est, rev, mac, ret, geo)
             } else {
-                (0, 0, 0, 0)
+                (0, 0, 0, 0, 0)
             }
         };
         let size_bytes = fs::metadata(&self.db_path).map(|m| m.len()).unwrap_or(0);
@@ -781,6 +1138,7 @@ impl BuilderCostStore {
             db_path: self.db_path.to_string_lossy().to_string(),
             db_size_bytes: size_bytes,
             saved_estimates_count: est_cnt,
+            saved_revisions_count: rev_cnt,
             cached_macro_series_count: macro_cnt,
             cached_retailer_queries_count: ret_cnt,
             cached_geocodes_count: geo_cnt,
@@ -841,22 +1199,22 @@ mod tests {
             let table_count: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN \
-                     ('bls_fred_series_cache','retailer_quote_cache','geocode_cache','saved_estimates')",
+                     ('bls_fred_series_cache','retailer_quote_cache','geocode_cache','saved_estimates','estimate_revisions')",
                     [],
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(table_count, 4);
+            assert_eq!(table_count, 5);
 
             let idx_count: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN \
-                     ('idx_saved_estimates_updated','idx_retailer_quote_fetched')",
+                     ('idx_saved_estimates_updated','idx_retailer_quote_fetched','idx_estimate_revisions_est_num','idx_estimate_revisions_est_desc')",
                     [],
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(idx_count, 2);
+            assert_eq!(idx_count, 4);
         }
 
         // Macro series
@@ -950,12 +1308,157 @@ mod tests {
 
         let status = store.get_status();
         assert_eq!(status.saved_estimates_count, 1);
+        assert_eq!(status.saved_revisions_count, 1);
         assert_eq!(status.cached_macro_series_count, 1);
         assert_eq!(status.cached_retailer_queries_count, 1);
         assert_eq!(status.cached_geocodes_count, 1);
 
         assert!(store.delete_estimate("est-001"));
         assert!(store.get_estimate("est-001").is_none());
+        assert_eq!(store.get_status().saved_revisions_count, 0);
+
+        drop(store);
+        let _ = fs::remove_file(&db_path);
+        let _ = fs::remove_file(format!("{}-wal", db_path.display()));
+        let _ = fs::remove_file(format!("{}-shm", db_path.display()));
+    }
+
+    #[test]
+    fn sqlite_revision_history_backfill_restore_and_global_timeline_work() {
+        let db_path = temp_db_path("revisions");
+        let store = BuilderCostStore::new(&db_path).expect("create store");
+
+        let base_payload = serde_json::json!({
+            "estimate_id": "est-rev-1",
+            "location": {"display_name": "Lanham, MD", "country_code": "US", "currency_code": "USD"},
+            "diagram": {"filename": "house_v1.pdf"},
+            "building_summary": {"conditioned_sqft": 2600.0},
+            "tiers": {
+                "low": {"totals": {"grand_total_usd": 510000.0}},
+                "medium": {"totals": {"grand_total_usd": 600000.0}, "materials": [], "labor": []},
+                "high": {"totals": {"grand_total_usd": 720000.0}}
+            },
+            "totals": {"grand_total_usd": 600000.0},
+            "report_certificate": {"verified": true, "certificate_id": "L4-REV1", "report_sha256": "sha_rev1"}
+        });
+        assert!(store.save_estimate(&base_payload, "medium", 0));
+
+        // Recalculation creates Rev #2
+        let recalc_payload = serde_json::json!({
+            "active_tier": "medium",
+            "overrides_applied": 2,
+            "tiers": {
+                "low": {"totals": {"grand_total_usd": 525000.0}},
+                "medium": {"totals": {"grand_total_usd": 617880.0}, "materials": [], "labor": []},
+                "high": {"totals": {"grand_total_usd": 740000.0}}
+            },
+            "totals": {"grand_total_usd": 617880.0},
+            "materials": [],
+            "labor": [],
+            "lean_validation": {"valid": true},
+            "report_certificate": {"verified": true, "certificate_id": "L4-REV2", "report_sha256": "sha_rev2"}
+        });
+        assert!(store.update_estimate_recalculation(
+            "est-rev-1",
+            &recalc_payload,
+            &base_payload["building_summary"],
+            &base_payload["location"]
+        ));
+
+        let revs = store.list_estimate_revisions("est-rev-1", 50);
+        assert_eq!(revs.len(), 2);
+        assert_eq!(revs[0].revision_number, 2);
+        assert_eq!(revs[0].event_type, "price_edit");
+        assert_eq!(revs[0].overrides_applied, 2);
+        assert!((revs[0].grand_total_usd - 617880.0).abs() < 0.01);
+        assert_eq!(revs[1].revision_number, 1);
+        assert_eq!(revs[1].event_type, "initial_estimate");
+        assert!((revs[1].grand_total_usd - 600000.0).abs() < 0.01);
+
+        // Non-destructive restore of Rev #1 -> restores $600,000 and records Rev #3!
+        let (new_rev, restored_payload) = store
+            .restore_estimate_revision("est-rev-1", 1)
+            .expect("restore rev 1");
+        assert_eq!(new_rev, 3);
+        assert!((restored_payload["totals"]["grand_total_usd"].as_f64().unwrap() - 600000.0).abs() < 0.01);
+
+        let after_restore = store.list_estimate_revisions("est-rev-1", 50);
+        assert_eq!(after_restore.len(), 3);
+        assert_eq!(after_restore[0].revision_number, 3);
+        assert_eq!(after_restore[0].event_type, "restored_revision");
+        assert_eq!(after_restore[0].summary_note, "Restored from Rev #1");
+
+        // Second estimate appears in global SQLite history newest-first
+        let second = serde_json::json!({
+            "estimate_id": "est-rev-2",
+            "location": {"display_name": "Austin, TX", "country_code": "US", "currency_code": "USD"},
+            "diagram": {"filename": "duplex.png"},
+            "building_summary": {"conditioned_sqft": 1800.0},
+            "tiers": {
+                "low": {"totals": {"grand_total_usd": 310000.0}},
+                "medium": {"totals": {"grand_total_usd": 360000.0}, "materials": [], "labor": []},
+                "high": {"totals": {"grand_total_usd": 420000.0}}
+            },
+            "totals": {"grand_total_usd": 360000.0},
+            "report_certificate": {"verified": true, "certificate_id": "L4-DUP1", "report_sha256": "sha_dup1"}
+        });
+        assert!(store.save_estimate(&second, "medium", 0));
+
+        let global_hist = store.list_all_revisions(50);
+        assert_eq!(global_hist.len(), 4);
+        assert_eq!(global_hist[0].estimate_id, "est-rev-2");
+        assert_eq!(global_hist[0].plan_filename, "duplex.png");
+        assert_eq!(global_hist[1].estimate_id, "est-rev-1");
+        assert_eq!(global_hist[1].revision_number, 3);
+
+        // Verify list_estimates exposes revision_count
+        let listed = store.list_estimates(20);
+        let e1 = listed.iter().find(|e| e.estimate_id == "est-rev-1").unwrap();
+        assert_eq!(e1.revision_count, 3);
+
+        // Cascade delete clears all revisions for est-rev-1 while keeping est-rev-2
+        assert!(store.delete_estimate("est-rev-1"));
+        assert!(store.list_estimate_revisions("est-rev-1", 50).is_empty());
+        assert_eq!(store.list_all_revisions(50).len(), 1);
+        assert_eq!(store.get_status().saved_revisions_count, 1);
+
+        // Pre-v1.2.9 legacy backfill: simulate an older saved_estimates row with 0 revision rows
+        {
+            let conn = store.connect().unwrap();
+            conn.execute(
+                "DELETE FROM estimate_revisions WHERE estimate_id = 'est-rev-2'",
+                [],
+            )
+            .unwrap();
+        }
+        assert!(store.list_estimate_revisions("est-rev-2", 50).is_empty());
+        let legacy_recalc = serde_json::json!({
+            "active_tier": "medium",
+            "overrides_applied": 1,
+            "tiers": {
+                "low": {"totals": {"grand_total_usd": 315000.0}},
+                "medium": {"totals": {"grand_total_usd": 368000.0}, "materials": [], "labor": []},
+                "high": {"totals": {"grand_total_usd": 428000.0}}
+            },
+            "totals": {"grand_total_usd": 368000.0},
+            "materials": [],
+            "labor": [],
+            "lean_validation": {"valid": true},
+            "report_certificate": {"verified": true, "certificate_id": "L4-DUP2", "report_sha256": "sha_dup2"}
+        });
+        assert!(store.update_estimate_recalculation(
+            "est-rev-2",
+            &legacy_recalc,
+            &second["building_summary"],
+            &second["location"]
+        ));
+        let backfilled = store.list_estimate_revisions("est-rev-2", 50);
+        assert_eq!(backfilled.len(), 2);
+        assert_eq!(backfilled[0].revision_number, 2);
+        assert_eq!(backfilled[0].event_type, "price_edit");
+        assert_eq!(backfilled[1].revision_number, 1);
+        assert_eq!(backfilled[1].summary_note, "Baseline saved prior to edit");
+        assert!((backfilled[1].grand_total_usd - 360000.0).abs() < 0.01);
 
         drop(store);
         let _ = fs::remove_file(&db_path);

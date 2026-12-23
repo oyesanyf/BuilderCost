@@ -1111,6 +1111,9 @@ fn ui_zero_clipping_expandable_views_and_intuitive_recalc_invariants() {
         "data-expand-card=\"labor-card\"",
         "data-expand-card=\"rl-card\"",
         "data-expand-card=\"lean-details-panel\"",
+        "data-expand-card=\"history-card\"",
+        "id=\"history-drawer-btn\"",
+        "SQLite Estimate &amp; Revision History",
         "id=\"report-modal-expand-btn\"",
         "id=\"card-expand-backdrop\"",
         "Price &amp; Quantity Review",
@@ -1137,6 +1140,10 @@ fn ui_zero_clipping_expandable_views_and_intuitive_recalc_invariants() {
         "collapseExpandedCard",
         "td.className = 'source-col';",
         "<div class=\"rpt-table-wrap\">",
+        "refreshRevisionHistory",
+        "restoreRevisionFromSqlite",
+        "/api/history?limit=50",
+        "clearTimeout(priceAutosaveTimer);",
     ] {
         assert!(
             app_js.contains(required_js),

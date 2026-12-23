@@ -48,7 +48,7 @@ flowchart LR
 | **Current-Year Global Benchmarks & Multi-Tier Pricing** | Auto-adapting annual cost escalation across US metros/suburbs and international cities (`USD`, `NGN`, `GBP`, `EUR`, `CAD`, `AUD`, `INR`, `GHS`, `KES`, `ZAR`, `AED`, `JPY`, etc.) with Low / Medium / High tiers | [docs/BENCHMARKS_PRICING_AND_RL.md](docs/BENCHMARKS_PRICING_AND_RL.md) |
 | **International Methods & Permit Dropdowns** | Concrete block / RC frame vs. timber / brick / steel, rebar rods for beams/slabs, gravel & sand, POP vs. suspended ceilings, roofing, doors/windows, plumbing/borehole/septic, electrical/solar, municipal permits, and debris collection | [docs/BENCHMARKS_PRICING_AND_RL.md](docs/BENCHMARKS_PRICING_AND_RL.md) |
 | **Continuous RL Engine** | Online UCB1 strategy selection, experience-replay extraction lessons, TD(0) location pricing calibration, contractor feedback loop, and JSONL RL export | [docs/BENCHMARKS_PRICING_AND_RL.md](docs/BENCHMARKS_PRICING_AND_RL.md) |
-| **Session Persistence, Navigation & Themes** | Automatic `localStorage` session restore (strictly excluding paid API keys), SQLite saved-estimate history & agreement checkboxes, clickable 5-step breadcrumb bar, Quick-Jump pills, and 5 architectural themes | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| **Session Persistence, SQLite Revision History & Themes** | Automatic SQLite WAL persistence (`buildercost.db`) for saved estimates, full timestamped revision history with non-destructive restore (`Rev #1..#N`), global history timeline, agreement checkboxes, clickable 5-step breadcrumb bar, Quick-Jump pills, expandable views, and 5 architectural themes | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | **Dynamic Port Assignment & Instant Startup** | Automatic `SO_EXCLUSIVEADDRUSE` free-port reassignment whenever `8000` or `3000` is occupied, single GUI binary with embedded Axum server, and zero `.venv`/`npm` cold-start delays | [docs/INSTALLATION_AND_MSI.md](docs/INSTALLATION_AND_MSI.md) |
 | **All-Rust Windows MSI Self-Contained Installer** | WiX v5 single-file `.msi` packaging `BuilderCostService.exe`, standalone `buildercost_validator.exe`, static `frontend/public/` assets, docs, and shortcuts with zero `.venv`, `node_modules`, C#, or `.cmd`/`.ps1` wrappers | [docs/INSTALLATION_AND_MSI.md](docs/INSTALLATION_AND_MSI.md) |
 | **RAPTOR Security CI & Solo-Dev Governance** | Gitleaks, Semgrep (RAPTOR ruleset SARIF), `cargo-audit`, `cargo clippy --workspace --all-targets -- -D warnings`, CodeQL, Lean 4 zero-`sorry` gate, `@oyesanyf` CODEOWNERS, and `buildercost-cli` branch protection | [docs/SECURITY_AND_GOVERNANCE.md](docs/SECURITY_AND_GOVERNANCE.md) |
@@ -59,7 +59,7 @@ flowchart LR
 
 ### Option 1: Signed All-Rust Windows Service MSI Installer (Recommended for Windows)
 
-1. Download **`BuilderCostStudio-1.2.8-x64.msi`** from [GitHub Releases](https://github.com/oyesanyf/BuilderCost/releases/latest) (or build it locally via `cargo run -q -p buildercost-cli -- msi-build --output-dir dist/msi`).
+1. Download **`BuilderCostStudio-1.2.9-x64.msi`** from [GitHub Releases](https://github.com/oyesanyf/BuilderCost/releases/latest) (or build it locally via `cargo run -q -p buildercost-cli -- msi-build --output-dir dist/msi`).
 2. Double-click the `.msi`, check Accept, and click **Install** (with the Windows UAC Shield) — Windows **automatically prompts for Administrator elevation (UAC)** so you simply click **Yes**. It installs into `C:\Program Files\BuilderCost Studio`, registers and automatically starts the **`BuilderCostStudio`** Windows Service (`services.msc`) running `BuilderCostService.exe`, stores persistent SQLite data/logs in `C:\ProgramData\BuilderCostStudio`, and **automatically opens the Web UI in your default browser** with zero DOS console windows.
 3. Anytime later, double-click the **BuilderCost Studio** Desktop or Start Menu shortcut (`BuilderCostService.exe --launch-shortcut`) to connect immediately to the running `BuilderCostStudio` Windows Service (or transparently start a local user session if non-admin). Manage the service via `services.msc` or uninstall cleanly from Windows Settings.
 
@@ -120,7 +120,7 @@ cargo run -q -p buildercost-cli -- msi-build --output-dir dist/msi
 
 # Ship verified changes via solo-dev PR workflow or publish MSI to GitHub Releases
 cargo run -q -p buildercost-cli -- ship --title "feat: ..."
-cargo run -q -p buildercost-cli -- release-msi --version 1.2.8 --msi-dir dist/msi
+cargo run -q -p buildercost-cli -- release-msi --version 1.2.9 --msi-dir dist/msi
 cargo run -q -p buildercost-cli -- setup-branch-protection --verify-only
 ```
 
