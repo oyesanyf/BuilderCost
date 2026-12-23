@@ -57,6 +57,13 @@
   const exportJsonBtn = document.getElementById('export-json-btn');
   const simpleModeBtn = document.getElementById('simple-mode-btn');
   const simpleModeLabel = document.getElementById('simple-mode-label');
+  const expandResultsBtn = document.getElementById('expand-results-btn');
+  const expandResultsLabel = document.getElementById('expand-results-label');
+  const expandResultsInlineBtn = document.getElementById('expand-results-inline-btn');
+  const cardExpandBackdrop = document.getElementById('card-expand-backdrop');
+  const cardExpandButtons = document.querySelectorAll('.card-expand-btn[data-expand-card]');
+  const reportModalDialog = document.getElementById('report-modal-dialog');
+  const reportModalExpandBtn = document.getElementById('report-modal-expand-btn');
   const themeToggleBtn = document.getElementById('theme-toggle-btn');
   const themeToggleLabel = document.getElementById('theme-toggle-label');
   const themeSettingsBtn = document.getElementById('theme-settings-btn');
@@ -295,6 +302,7 @@
   let activeTierKey = 'medium';
   let activeMaterialFilter = 'all';
   let showingRoomCodesOverlay = true;
+  let expandedCardEl = null;
   let sessionHistory = [];
   const agreedMaterials = new Set();
   const agreedLabor = new Set();
@@ -404,6 +412,7 @@
         fontScale: document.documentElement.dataset.font || 'normal',
         showGrid: document.documentElement.dataset.grid !== 'off',
         view: document.documentElement.dataset.view || 'full',
+        layoutExpanded: document.documentElement.dataset.layout === 'expanded',
         location: locationInput?.value || 'Austin, TX, USA',
         displayCurrency: currencySelect?.value || 'AUTO',
         overheadPct: overheadPctInput?.value || '15',
@@ -599,6 +608,9 @@
         if (simpleModeBtn) simpleModeBtn.setAttribute('aria-pressed', 'true');
         if (simpleModeLabel) simpleModeLabel.textContent = 'Full Controls';
       }
+      if (s.layoutExpanded) {
+        setResultsExpandedLayout(true, { persist: false });
+      }
       if (s.location && locationInput) locationInput.value = s.location;
       if (s.displayCurrency && currencySelect) currencySelect.value = s.displayCurrency;
       if (s.overheadPct && overheadPctInput) overheadPctInput.value = s.overheadPct;
@@ -647,6 +659,8 @@
       clearTimeout(priceAutosaveTimer);
       priceAutosaveTimer = null;
     }
+    collapseExpandedCard();
+    setResultsExpandedLayout(false, { persist: false });
     selectedFile = null;
     lastEstimateData = null;
     activeTierKey = 'medium';
@@ -1328,6 +1342,7 @@
 
   function createPricingSourceCell(item) {
     const td = document.createElement('td');
+    td.className = 'source-col';
 
     const badge = document.createElement('span');
     const src = item.pricing_source || 'regional_baseline_fallback';
@@ -1690,7 +1705,7 @@
     }
     if (pendingEditsBadge) {
       pendingEditsBadge.hidden = editCount === 0;
-      pendingEditsBadge.textContent = `${editCount} ${editCount === 1 ? 'edit' : 'edits'} pending`;
+      pendingEditsBadge.textContent = `${editCount} unsaved ${editCount === 1 ? 'edit' : 'edits'}`;
     }
     if (resetPriceEditsBtn) {
       resetPriceEditsBtn.hidden = editCount === 0;
@@ -1703,17 +1718,31 @@
       laborCheckAll.checked = labs.length > 0 && labAgreedCount === labs.length;
       laborCheckAll.indeterminate = labAgreedCount > 0 && labAgreedCount < labs.length;
     }
-    const regenLabel = editCount > 0
-      ? `Save & Regenerate (${editCount} ${editCount === 1 ? 'edit' : 'edits'})`
-      : 'Save & Regenerate (Lean 4)';
-    if (regenerateEstimateBtn && !regenerateEstimateBtn.disabled) {
-      regenerateEstimateBtn.textContent = regenLabel;
+    const hasPending = editCount > 0;
+    const regenLabel = hasPending
+      ? `Apply & Recalculate (${editCount} ${editCount === 1 ? 'edit' : 'edits'})`
+      : '✓ Saved · Re-Verify Totals';
+    const regenTitle = hasPending
+      ? 'Apply your edited quantities/prices now, recalculate all totals, re-verify math in Lean 4, and save to SQLite (does not re-run AI).'
+      : 'All edits & checkmarks are saved to SQLite. Click anytime to re-verify totals in Lean 4 (does not re-run AI).';
+    for (const btn of [regenerateEstimateBtn, regenerateEstimateLaborBtn]) {
+      if (!btn) continue;
+      btn.classList.toggle('btn-primary', hasPending);
+      btn.classList.toggle('btn-secondary', !hasPending);
+      btn.title = regenTitle;
+      if (!btn.disabled) {
+        btn.textContent = regenLabel;
+      }
     }
-    if (regenerateEstimateLaborBtn && !regenerateEstimateLaborBtn.disabled) {
-      regenerateEstimateLaborBtn.textContent = regenLabel;
-    }
-    if (saveEstimateBtn && !saveEstimateBtn.disabled) {
-      saveEstimateBtn.textContent = editCount > 0 ? `Save (${editCount})` : 'Save';
+    if (saveEstimateBtn) {
+      saveEstimateBtn.classList.toggle('btn-primary', hasPending);
+      saveEstimateBtn.classList.toggle('btn-secondary', !hasPending);
+      saveEstimateBtn.title = hasPending
+        ? 'Apply your pending price/quantity edits and save to SQLite'
+        : 'All prices & checkmarks are saved to SQLite. Click to force-save now.';
+      if (!saveEstimateBtn.disabled) {
+        saveEstimateBtn.textContent = hasPending ? `Save Changes (${editCount})` : '✓ Saved';
+      }
     }
   }
 
@@ -1851,6 +1880,7 @@
       qtyInput.className = 'inline-edit-input inline-qty-input';
       qtyInput.value = Number.isFinite(curQty) ? String(Number(curQty.toFixed(2))) : '1';
       qtyInput.setAttribute('aria-label', `Quantity for ${item.name || item.id}`);
+      qtyInput.title = 'Click to edit quantity — totals recalculate, re-verify in Lean 4 & save automatically';
       qtyInput.dataset.testid = `mat-qty-${item.id}`;
       const unitSpan = document.createElement('span');
       unitSpan.className = 'inline-edit-unit';
@@ -1875,6 +1905,7 @@
       priceInput.className = 'inline-edit-input inline-price-input';
       priceInput.value = Number.isFinite(curAdjDisplay) ? curAdjDisplay.toFixed(2) : '0.00';
       priceInput.setAttribute('aria-label', `Adjusted unit price for ${item.name || item.id}`);
+      priceInput.title = 'Click to edit unit price — totals recalculate, re-verify in Lean 4 & save automatically';
       priceInput.dataset.testid = `mat-price-${item.id}`;
       priceWrap.appendChild(priceInput);
       adjTd.appendChild(priceWrap);
@@ -2000,6 +2031,7 @@
       hrsInput.className = 'inline-edit-input inline-qty-input';
       hrsInput.value = Number.isFinite(curHours) ? curHours.toFixed(1) : '1.0';
       hrsInput.setAttribute('aria-label', `Hours for ${item.trade || item.id}`);
+      hrsInput.title = 'Click to edit labor hours — totals recalculate, re-verify in Lean 4 & save automatically';
       hrsInput.dataset.testid = `lab-hours-${item.id}`;
       const hrsUnit = document.createElement('span');
       hrsUnit.className = 'inline-edit-unit';
@@ -2024,6 +2056,7 @@
       rateInput.className = 'inline-edit-input inline-price-input';
       rateInput.value = Number.isFinite(curRateDisplay) ? curRateDisplay.toFixed(2) : '0.00';
       rateInput.setAttribute('aria-label', `Adjusted hourly rate for ${item.trade || item.id}`);
+      rateInput.title = 'Click to edit hourly labor rate — totals recalculate, re-verify in Lean 4 & save automatically';
       rateInput.dataset.testid = `lab-rate-${item.id}`;
       const rateUnit = document.createElement('span');
       rateUnit.className = 'inline-edit-unit';
@@ -2130,7 +2163,7 @@
     const btns = [regenerateEstimateBtn, regenerateEstimateLaborBtn, saveEstimateBtn].filter(Boolean);
     btns.forEach((b) => {
       b.disabled = true;
-      b.textContent = isAuto ? 'Auto-Saving...' : 'Saving & Verifying...';
+      b.textContent = isAuto ? 'Auto-Saving...' : 'Recalculating & Verifying...';
     });
     if (!isAuto && recalcStatusBanner) recalcStatusBanner.hidden = true;
     clearFormError();
@@ -2206,9 +2239,16 @@
       }
       if (recalcStatusBanner) {
         const newGrand = formatDisplayMoney(payload.totals?.grand_total_usd || 0, lastEstimateData.location || {});
-        const rlMsg = payload.rl_updates_applied > 0 ? ` · Continuous RL calibrated (${payload.rl_updates_applied} price updates)` : '';
-        const verb = isAuto ? 'Price edit autosaved' : 'Estimate saved & regenerated';
-        recalcStatusBanner.textContent = `✓ ${verb} & Lean 4 re-verified! ${payload.overrides_applied} override(s) applied · New ${activeTierKey.toUpperCase()} Grand Total: ${newGrand}${rlMsg}.`;
+        const rlMsg = payload.rl_updates_applied > 0 ? ` · RL calibrated (${payload.rl_updates_applied} price updates)` : '';
+        const appliedCount = Number(payload.overrides_applied || 0);
+        if (appliedCount > 0) {
+          const actionText = isAuto
+            ? `Auto-applied ${appliedCount} price/qty ${appliedCount === 1 ? 'edit' : 'edits'}`
+            : `Applied ${appliedCount} price/qty ${appliedCount === 1 ? 'edit' : 'edits'}`;
+          recalcStatusBanner.textContent = `✓ ${actionText}, saved to SQLite & re-verified by Lean 4 · Updated ${activeTierKey.toUpperCase()} Total: ${newGrand}${rlMsg}.`;
+        } else {
+          recalcStatusBanner.textContent = `✓ Totals verified by Lean 4 & saved to SQLite (all prices up to date) · ${activeTierKey.toUpperCase()} Total: ${newGrand}.`;
+        }
         recalcStatusBanner.hidden = false;
       }
     } catch (err) {
@@ -3080,17 +3120,17 @@
           </div>
           <p class="rpt-tier-basis-note">${escapeHtml(tierBasisNotes[tKey] || '')} Formula per line: <code>Adj. Unit = ROUND(Base USD × Mult. × FX, 2)</code>; <code>Line Total = ROUND(Qty × Adj. Unit, 2)</code>.</p>
 
-          <table class="rpt-table rpt-table-materials">
+          <div class="rpt-table-wrap"><table class="rpt-table rpt-table-materials">
             <thead>
               <tr>
-                <th style="width:23%;">Component &amp; Spec</th>
-                <th style="width:11%;">Category</th>
-                <th class="num" style="width:12%;">Qty / Unit</th>
+                <th style="width:22%;">Component &amp; Spec</th>
+                <th style="width:10%;">Category</th>
+                <th class="num" style="width:11%;">Qty / Unit</th>
                 <th class="num" style="width:10%;">Base (USD)</th>
                 <th class="num" style="width:7%;">Mult.</th>
-                <th class="num" style="width:10%;">Adj. Unit</th>
-                <th class="num" style="width:11%;">Line Total</th>
-                <th style="width:16%;">Source &amp; Basis</th>
+                <th class="num" style="width:11%;">Adj. Unit</th>
+                <th class="num" style="width:12%;">Line Total</th>
+                <th style="width:17%;">Source &amp; Basis</th>
               </tr>
             </thead>
             <tbody>
@@ -3101,9 +3141,9 @@
                 <td class="mono">${tMatShare.toFixed(1)}% of total</td>
               </tr>
             </tbody>
-          </table>
+          </table></div>
 
-          <table class="rpt-table rpt-table-labor" style="margin-top:8px;">
+          <div class="rpt-table-wrap"><table class="rpt-table rpt-table-labor" style="margin-top:8px;">
             <thead>
               <tr>
                 <th style="width:27%;">Construction Trade</th>
@@ -3127,7 +3167,7 @@
                 <td class="mono">${tLabShare.toFixed(1)}% of total</td>
               </tr>
             </tbody>
-          </table>
+          </table></div>
 
           <div class="rpt-tier-buildup mono">
             <span><strong>Materials:</strong> ${escapeHtml(formatDisplayMoney(tMatUsd, loc))}</span>
@@ -3197,7 +3237,7 @@
         <strong>Hard-Cost Range:</strong> ${escapeHtml(formatDisplayMoney(bc.hard_cost_low_psf, loc))}–${escapeHtml(formatDisplayMoney(bc.hard_cost_high_psf, loc))}/sq ft ·
         <strong>All-In Benchmark Band:</strong> ${escapeHtml(formatDisplayMoney(bc.benchmark_total_low_usd, loc))} – ${escapeHtml(formatDisplayMoney(bc.benchmark_total_high_usd, loc))}
       </p>
-      <table class="rpt-table rpt-table-phases">
+      <div class="rpt-table-wrap"><table class="rpt-table rpt-table-phases">
         <thead>
           <tr>
             <th style="width:43%;">Construction Phase (Fully Itemized Below)</th>
@@ -3208,13 +3248,13 @@
           </tr>
         </thead>
         <tbody>${phaseRowsHtml}${phaseTotalRowHtml}</tbody>
-      </table>
+      </table></div>
     ` : '';
 
     const roomSectionHtml = roomRowsHtml ? `
       <h3 class="rpt-section-h">Room-Coded Floor Plan &amp; Architectural Room Schedule</h3>
       ${thumbHtml}
-      <table class="rpt-table">
+      <div class="rpt-table-wrap"><table class="rpt-table">
         <thead>
           <tr>
             <th>Room Code</th>
@@ -3225,7 +3265,7 @@
           </tr>
         </thead>
         <tbody>${roomRowsHtml}${roomTotalRowHtml}</tbody>
-      </table>
+      </table></div>
     ` : thumbHtml;
 
     const usdNoteHtml = ccy !== 'USD'
@@ -3293,20 +3333,20 @@
       </div>
 
       <h3 class="rpt-section-h">Building &amp; Regional Parameters</h3>
-      <table class="rpt-table">
+      <div class="rpt-table-wrap"><table class="rpt-table">
         <tbody>
           <tr><td><strong>Building Type</strong></td><td>${escapeHtml(b.building_type)} (${escapeHtml(b.stories)} stories)</td></tr>
           <tr><td><strong>Footprint / Conditioned Area</strong></td><td class="mono">${escapeHtml(formatNumber(b.footprint_sqft, 0))} sq ft footprint · ${escapeHtml(formatNumber(b.conditioned_sqft, 0))} sq ft total</td></tr>
           <tr><td><strong>Regional Multipliers</strong></td><td class="mono">Material ${escapeHtml(Number(loc.material_multiplier || 1).toFixed(2))}x · Labor ${escapeHtml(Number(loc.labor_multiplier || 1).toFixed(2))}x</td></tr>
           ${diag.image_quality ? `<tr><td><strong>Blueprint Image Quality</strong></td><td class="mono">${diag.image_quality.was_enhanced ? `Auto-Enhanced (${diag.image_quality.quality_score_before} → ${diag.image_quality.quality_score_after})` : `Verified (${diag.image_quality.quality_score_after}/100)`} · ${escapeHtml(diag.image_quality.resolution_px)}</td></tr>` : ''}
         </tbody>
-      </table>
+      </table></div>
 
       ${roomSectionHtml}
       ${benchmarkSectionHtml}
 
       <h3 class="rpt-section-h">Executive Multi-Tier Cost Comparison (Low / Medium / High)</h3>
-      <table class="rpt-table">
+      <div class="rpt-table-wrap"><table class="rpt-table">
         <thead>
           <tr>
             <th>Material Quality Tier</th>
@@ -3319,13 +3359,13 @@
           </tr>
         </thead>
         <tbody>${tierRowsHtml}</tbody>
-      </table>
+      </table></div>
 
       ${allTiersItemizedHtml}
 
       <div class="rpt-grand-summary">
         <h3 class="rpt-section-h" style="margin-top:0;">Final Certified Cost Summary &amp; Grand Total Reconciliation (${escapeHtml(activeTierLabel)})</h3>
-        <table class="rpt-table rpt-summary-table">
+        <div class="rpt-table-wrap"><table class="rpt-table rpt-summary-table">
           <tbody>
             <tr>
               <td><strong>1. Total Itemized Materials, Systems, Permits &amp; Debris</strong> (${matItems.length} line items)</td>
@@ -3348,7 +3388,7 @@
               <td class="num mono"><strong>${escapeHtml(formatDisplayMoney(grandTotalUsd, loc))}</strong></td>
             </tr>
           </tbody>
-        </table>
+        </table></div>
         <div class="rpt-tier-band mono" style="margin-top:8px;margin-bottom:0;">
           <span><strong>All Verified Tiers — Low:</strong> ${escapeHtml(formatDisplayMoney(lowGrandUsd, loc))}</span>
           <span><strong>Medium:</strong> ${escapeHtml(formatDisplayMoney(medGrandUsd, loc))}</span>
@@ -3611,6 +3651,68 @@
     });
   });
 
+  function setResultsExpandedLayout(expanded, opts = {}) {
+    const isExp = Boolean(expanded);
+    if (isExp) {
+      document.documentElement.dataset.layout = 'expanded';
+    } else {
+      delete document.documentElement.dataset.layout;
+    }
+    if (expandResultsBtn) {
+      expandResultsBtn.setAttribute('aria-pressed', String(isExp));
+      expandResultsBtn.title = isExp
+        ? 'Show the left setup sidebar alongside results'
+        : 'Hide the left setup sidebar so estimate views expand to full width';
+    }
+    if (expandResultsLabel) {
+      expandResultsLabel.textContent = isExp ? '⤡ Show Setup Panel' : '⤢ Expand Results';
+    }
+    if (expandResultsInlineBtn) {
+      expandResultsInlineBtn.setAttribute('aria-pressed', String(isExp));
+      expandResultsInlineBtn.textContent = isExp ? '⤡ Show Setup Panel' : '⤢ Expand Full Width';
+    }
+    if (opts.persist !== false) {
+      persistSessionState();
+    }
+  }
+
+  function collapseExpandedCard() {
+    if (!expandedCardEl) return;
+    const prevCard = expandedCardEl;
+    prevCard.classList.remove('card-expanded');
+    const prevBtn = prevCard.querySelector('.card-expand-btn');
+    if (prevBtn) {
+      prevBtn.setAttribute('aria-expanded', 'false');
+      prevBtn.textContent = '⤢ Expand';
+    }
+    expandedCardEl = null;
+    document.body.classList.remove('has-expanded-card');
+    if (cardExpandBackdrop) cardExpandBackdrop.hidden = true;
+    prevCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function toggleCardExpanded(cardId) {
+    const targetCard = cardId ? document.getElementById(cardId) : null;
+    if (!targetCard) return;
+    if (expandedCardEl === targetCard) {
+      collapseExpandedCard();
+      return;
+    }
+    if (expandedCardEl) {
+      collapseExpandedCard();
+    }
+    expandedCardEl = targetCard;
+    targetCard.classList.add('card-expanded');
+    targetCard.scrollTop = 0;
+    const btn = targetCard.querySelector('.card-expand-btn');
+    if (btn) {
+      btn.setAttribute('aria-expanded', 'true');
+      btn.textContent = '✕ Collapse (Esc)';
+    }
+    document.body.classList.add('has-expanded-card');
+    if (cardExpandBackdrop) cardExpandBackdrop.hidden = false;
+  }
+
   if (simpleModeBtn) {
     simpleModeBtn.addEventListener('click', () => {
       const nextSimple = document.documentElement.dataset.view !== 'simple';
@@ -3622,6 +3724,46 @@
       persistSessionState();
     });
   }
+
+  if (expandResultsBtn) {
+    expandResultsBtn.addEventListener('click', () => {
+      setResultsExpandedLayout(document.documentElement.dataset.layout !== 'expanded');
+    });
+  }
+
+  if (expandResultsInlineBtn) {
+    expandResultsInlineBtn.addEventListener('click', () => {
+      setResultsExpandedLayout(document.documentElement.dataset.layout !== 'expanded');
+    });
+  }
+
+  cardExpandButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      toggleCardExpanded(btn.dataset.expandCard);
+    });
+  });
+
+  if (cardExpandBackdrop) {
+    cardExpandBackdrop.addEventListener('click', collapseExpandedCard);
+  }
+
+  if (reportModalExpandBtn && reportModalDialog) {
+    reportModalExpandBtn.addEventListener('click', () => {
+      const isExp = reportModalDialog.classList.toggle('report-modal-expanded');
+      reportModalExpandBtn.setAttribute('aria-pressed', String(isExp));
+      reportModalExpandBtn.textContent = isExp ? '⤡ Standard Size' : '⤢ Full Screen';
+    });
+  }
+
+  document.addEventListener('keydown', (evt) => {
+    if (evt.key === 'Escape') {
+      if (certifiedReportModal && !certifiedReportModal.hidden) {
+        closeCertifiedReport();
+      } else if (expandedCardEl) {
+        collapseExpandedCard();
+      }
+    }
+  });
 
   if (themeToggleBtn) {
     themeToggleBtn.addEventListener('click', () => {
@@ -4047,6 +4189,9 @@
       if (tgt === 'report-modal') {
         if (lastEstimateData) openCertifiedReport(false);
         return;
+      }
+      if (['card-upload', 'card-location', 'materials-spec-card'].includes(tgt) && document.documentElement.dataset.layout === 'expanded') {
+        setResultsExpandedLayout(false);
       }
       const el = tgt ? document.getElementById(tgt) : null;
       if (el && !el.hidden) {

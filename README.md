@@ -59,7 +59,7 @@ flowchart LR
 
 ### Option 1: Signed All-Rust Windows Service MSI Installer (Recommended for Windows)
 
-1. Download **`BuilderCostStudio-1.2.7-x64.msi`** from [GitHub Releases](https://github.com/oyesanyf/BuilderCost/releases/latest) (or build it locally via `cargo run -q -p buildercost-cli -- msi-build --output-dir dist/msi`).
+1. Download **`BuilderCostStudio-1.2.8-x64.msi`** from [GitHub Releases](https://github.com/oyesanyf/BuilderCost/releases/latest) (or build it locally via `cargo run -q -p buildercost-cli -- msi-build --output-dir dist/msi`).
 2. Double-click the `.msi`, check Accept, and click **Install** (with the Windows UAC Shield) — Windows **automatically prompts for Administrator elevation (UAC)** so you simply click **Yes**. It installs into `C:\Program Files\BuilderCost Studio`, registers and automatically starts the **`BuilderCostStudio`** Windows Service (`services.msc`) running `BuilderCostService.exe`, stores persistent SQLite data/logs in `C:\ProgramData\BuilderCostStudio`, and **automatically opens the Web UI in your default browser** with zero DOS console windows.
 3. Anytime later, double-click the **BuilderCost Studio** Desktop or Start Menu shortcut (`BuilderCostService.exe --launch-shortcut`) to connect immediately to the running `BuilderCostStudio` Windows Service (or transparently start a local user session if non-admin). Manage the service via `services.msc` or uninstall cleanly from Windows Settings.
 
@@ -120,7 +120,7 @@ cargo run -q -p buildercost-cli -- msi-build --output-dir dist/msi
 
 # Ship verified changes via solo-dev PR workflow or publish MSI to GitHub Releases
 cargo run -q -p buildercost-cli -- ship --title "feat: ..."
-cargo run -q -p buildercost-cli -- release-msi --version 1.2.7 --msi-dir dist/msi
+cargo run -q -p buildercost-cli -- release-msi --version 1.2.8 --msi-dir dist/msi
 cargo run -q -p buildercost-cli -- setup-branch-protection --verify-only
 ```
 
@@ -138,13 +138,13 @@ cargo run -q -p buildercost-cli -- setup-branch-protection --verify-only
 
 ---
 
-## Code signing policy
+## Code signing & security verification
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+Every Windows release binary (`BuilderCostService.exe`, `buildercost_validator.exe`) and MSI installer (`BuilderCostStudio-<version>-x64.msi`) is **Authenticode SHA-256 + RFC 3161 timestamp signed** (supporting Microsoft Artifact Signing / Azure Trusted Signing and publicly trusted code-signing certificates), verified by automated GitHub Actions builds, Lean 4 formal proofs, RAPTOR/Semgrep, CodeQL, Gitleaks, and `cargo-audit`, and shipped with a per-file SHA-256 manifest.
 
-### Team roles and members
-- **Authors, Committers, and Reviewers:** Repository owner (`@oyesanyf`) — all changes to `main` are submitted through pull requests verified by automated GitHub Actions builds, Lean 4 formal proofs, RAPTOR/Semgrep/CodeQL/Gitleaks/cargo-audit gates, and protected branch rules.
-- **Approvers:** Repository owner (`@oyesanyf`) — every release signing request requires explicit manual approval before signed artifacts are published.
+### Maintainer governance
+- **Authors, Committers, and Reviewers:** Repository owner (`@oyesanyf`) — all changes to `main` are submitted through pull requests verified by protected branch rules and automated CI security & formal-verification gates.
+- **Release Approvals:** Repository owner (`@oyesanyf`) — every release artifact is built and verified via CI before publication.
 
 ### Privacy policy
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
