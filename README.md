@@ -135,3 +135,26 @@ cargo run -q -p buildercost-cli -- setup-branch-protection --verify-only
 - **[Installation, Dynamic Ports & Windows MSI Packaging](docs/INSTALLATION_AND_MSI.md)** — All-Rust `BuilderCostService.exe` service/shortcut architecture, WiX v5 MSI build workflow via `buildercost-cli`, zero-DOS-popup guarantees, and dynamic port conflict handling.
 - **[Security Architecture, RAPTOR CI & Solo-Developer Governance](docs/SECURITY_AND_GOVERNANCE.md)** — Threat model, RAPTOR security workflow, CodeQL, Gitleaks, `cargo-audit`, and solo-developer `main` branch protection via `buildercost-cli`.
 - **[Security Policy](SECURITY.md)** — Vulnerability reporting and security boundaries.
+
+---
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+### Team roles and members
+- **Authors, Committers, and Reviewers:** Repository owner (`@oyesanyf`) — all changes to `main` are submitted through pull requests verified by automated GitHub Actions builds, Lean 4 formal proofs, RAPTOR/Semgrep/CodeQL/Gitleaks/cargo-audit gates, and protected branch rules.
+- **Approvers:** Repository owner (`@oyesanyf`) — every release signing request requires explicit manual approval before signed artifacts are published.
+
+### Privacy policy
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+- Local AI extraction runs against loopback **Ollama** (`127.0.0.1:11434`) by default.
+- Optional online market pricing, geocoding, FX, or cloud AI provider requests (`Gemini`, `OpenAI`, `Anthropic`, `OpenStreetMap Nominatim`, `FRED`, `BLS`, etc.) are sent only when explicitly requested or configured by the user; all paid API keys are strictly blank by default and are never persisted on disk or embedded in installers.
+- When optional third-party services are invoked by the user, those requests are governed by the respective service providers' privacy policies.
+
+---
+
+## License
+
+BuilderCost Studio is open-source software licensed under the **[MIT License](LICENSE)**.
