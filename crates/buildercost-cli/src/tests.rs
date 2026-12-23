@@ -1065,3 +1065,17 @@ fn oss_mit_license_and_signpath_code_signing_policy_are_present() {
     assert!(notes.contains("## Code signing policy"));
     assert!(notes.contains("SignPath Foundation"));
 }
+
+#[test]
+fn frontend_clears_stale_ollama_runner_error_banner_after_recovery() {
+    let root = detect_repo_root();
+    let app_js = fs::read_to_string(root.join("frontend").join("public").join("app.js")).unwrap();
+    assert!(
+        app_js.contains("else if (ollama.reachable && ollama.runner_healthy !== false && ollamaProvisionStatus)"),
+        "renderOllamaStatus must clear stale #ollama-provision-status runner errors when runner_healthy recovers"
+    );
+    assert!(
+        app_js.contains("toolsProvisionFeedback.textContent || '').startsWith('Ollama Runner Error:')"),
+        "renderToolsStatus must clear stale Ollama Runner Error banner once tools recover"
+    );
+}
