@@ -3292,8 +3292,14 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_revision_history_and_restore_endpoints_roundtrip() {
-        let tmp = std::env::temp_dir().join(format!("bc_srv_hist_{}", generate_uuid_v4()));
-        std::fs::create_dir_all(&tmp).unwrap();
+        let base_tmp = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("test-tmp");
+        std::fs::create_dir_all(&base_tmp).unwrap();
+        let tmp = base_tmp.join(format!("bc_srv_hist_{}", generate_uuid_v4()));
+        std::fs::create_dir(&tmp).unwrap();
         let state = test_state(&tmp);
         let app = build_backend_router(state.clone());
 
