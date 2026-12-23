@@ -298,8 +298,8 @@ pub fn run_setup_branch_protection(opts: BranchProtectionOptions) -> Result<()> 
         "enforce_admins": false,
         "required_pull_request_reviews": {
             "dismiss_stale_reviews": true,
-            "require_code_owner_reviews": false,
-            "required_approving_review_count": 0,
+            "require_code_owner_reviews": true,
+            "required_approving_review_count": 1,
         },
         "restrictions": Value::Null,
         "required_linear_history": true,

@@ -1169,3 +1169,49 @@ fn frontend_clears_stale_ollama_runner_error_banner_after_recovery() {
         "renderToolsStatus must clear stale Ollama Runner Error banner once tools recover"
     );
 }
+
+#[test]
+fn solo_developer_branch_protection_ruleset_allows_only_admin_bypass_and_requires_owner_approval() {
+    let root = detect_repo_root();
+    let codeowners = fs::read_to_string(root.join(".github").join("CODEOWNERS")).unwrap();
+    assert!(codeowners.contains("* @oyesanyf"));
+
+    let ruleset_raw = fs::read_to_string(
+        root.join(".github")
+            .join("rulesets")
+            .join("main-solo-dev.json"),
+    )
+    .unwrap();
+    let ruleset: serde_json::Value = serde_json::from_str(&ruleset_raw).unwrap();
+    assert_eq!(ruleset["enforcement"], "active");
+    let bypass = ruleset["bypass_actors"].as_array().unwrap();
+    assert_eq!(bypass.len(), 1);
+    assert_eq!(bypass[0]["actor_id"], 5);
+    assert_eq!(bypass[0]["actor_type"], "RepositoryRole");
+    assert_eq!(bypass[0]["bypass_mode"], "always");
+
+    let pr_rule = ruleset["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["type"] == "pull_request")
+        .expect("pull_request rule must exist");
+    assert_eq!(pr_rule["parameters"]["required_approving_review_count"], 1);
+    assert_eq!(pr_rule["parameters"]["require_code_owner_review"], true);
+    assert_eq!(pr_rule["parameters"]["dismiss_stale_reviews_on_push"], true);
+    assert_eq!(
+        pr_rule["parameters"]["required_review_thread_resolution"],
+        true
+    );
+
+    let bp_src = fs::read_to_string(
+        root.join("crates")
+            .join("buildercost-cli")
+            .join("src")
+            .join("branch_protection.rs"),
+    )
+    .unwrap();
+    assert!(bp_src.contains("\"enforce_admins\": false"));
+    assert!(bp_src.contains("\"require_code_owner_reviews\": true"));
+    assert!(bp_src.contains("\"required_approving_review_count\": 1"));
+}
