@@ -1463,6 +1463,8 @@ pub struct SavedEstimateSummary {
     pub live_priced_count: i64,
     #[serde(default)]
     pub total_line_count: i64,
+    #[serde(default)]
+    pub revision_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1470,6 +1472,45 @@ pub struct SavedEstimateListResponse {
     pub count: usize,
     #[serde(default)]
     pub estimates: Vec<SavedEstimateSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EstimateRevisionSummary {
+    pub revision_id: i64,
+    pub estimate_id: String,
+    pub revision_number: i64,
+    pub created_at_utc: String,
+    pub event_type: String,
+    pub summary_note: String,
+    pub active_tier: String,
+    pub display_currency: String,
+    pub grand_total_usd: f64,
+    pub low_total_usd: f64,
+    pub high_total_usd: f64,
+    #[serde(default)]
+    pub overrides_applied: i64,
+    pub lean_verified: bool,
+    pub certificate_id: String,
+    pub report_sha256: String,
+    #[serde(default)]
+    pub property_location: String,
+    #[serde(default)]
+    pub plan_filename: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EstimateRevisionListResponse {
+    pub estimate_id: String,
+    pub count: usize,
+    #[serde(default)]
+    pub revisions: Vec<EstimateRevisionSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GlobalHistoryListResponse {
+    pub count: usize,
+    #[serde(default)]
+    pub revisions: Vec<EstimateRevisionSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1489,6 +1530,8 @@ pub struct PersistenceStatusResponse {
     pub db_size_bytes: u64,
     #[serde(default)]
     pub saved_estimates_count: i64,
+    #[serde(default)]
+    pub saved_revisions_count: i64,
     #[serde(default)]
     pub cached_macro_series_count: i64,
     #[serde(default)]

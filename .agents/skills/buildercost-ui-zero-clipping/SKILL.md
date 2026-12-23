@@ -44,7 +44,7 @@ Every BuilderCost Studio screen, card, table, KPI tile, badge, modal, and printa
 Users MUST always be able to expand estimate views for comfortable full-width inspection:
 
 1. **Full-Width Workspace Toggle**: `#expand-results-btn` (topbar) and `#expand-results-inline-btn` (results quick-jump bar) toggle `html[data-layout="expanded"]`, hiding `.config-column` and widening `.app-shell` up to `1840px` (persisted in `localStorage`). Clicking a setup breadcrumb (`Upload Plan`, `Location & Currency`, `Systems & Permits`) or `New / Clear` automatically restores the setup panel.
-2. **Per-Card Full-Screen Focus Mode**: Every major result card (`#cost-analytics-card`, `#room-schedule-card`, `#benchmark-card`, `#materials-card`, `#labor-card`, `#rl-card`, `#lean-details-panel`) includes a `.card-expand-btn[data-expand-card="..."]` toggle applying `.card-expanded` (`position: fixed; inset: 16px; z-index: 950;`) with sticky card & table headers, backdrop click-to-close (`#card-expand-backdrop`), and `Escape` key dismissal.
+2. **Per-Card Full-Screen Focus Mode**: Every major result card (`#cost-analytics-card`, `#room-schedule-card`, `#benchmark-card`, `#materials-card`, `#labor-card`, `#rl-card`, `#lean-details-panel`, `#history-card`) includes a `.card-expand-btn[data-expand-card="..."]` toggle applying `.card-expanded` (`position: fixed; inset: 16px; z-index: 950;`) with sticky card & table headers, backdrop click-to-close (`#card-expand-backdrop`), and `Escape` key dismissal.
 3. **Expandable Certified Report Modal**: `#report-modal-expand-btn` toggles `.report-modal-expanded` (`96vw x 96vh`).
 
 ### 4. Intuitive Price Review & Save/Recalculate UX Contract
@@ -53,7 +53,7 @@ Never confuse users with an aggressive `"Save & Regenerate (Lean 4)"` CTA or `"0
 
 - Include a plain-English 1-line helper in `#price-review-bar` explaining that editing Qty, Unit Price, or Labor Rate recalculates, re-verifies in Lean 4, and saves automatically (never re-running AI).
 - When `editCount === 0`: `#regenerate-estimate-btn` & `#regenerate-estimate-labor-btn` MUST appear as calm secondary buttons (`btn-secondary`) labeled `✓ Saved · Re-Verify Totals`, and `#save-estimate-btn` MUST show `✓ Saved`.
-- When `editCount > 0`: switch to high-contrast `btn-primary` labeled `Apply & Recalculate (N edit/edits)` (and `Save Changes (N)` in top bar) alongside `Discard Edits`.
+- When `editCount > 0`: switch to high-contrast `btn-primary` labeled `Apply & Recalculate (N edit/edits)` (and `Save Changes (N)` in top bar) alongside `Discard Edits`. Clicking `Discard Edits` MUST cancel any pending `priceAutosaveTimer` and reset `#agreements-autosave-badge` so no stale `"Auto-saving price edit..."` text lingers.
 - Label `#recalc-teach-rl-checkbox` clearly as `Learn my price edits (RL)`.
 
 ### 5. Mandatory Verification Gate (Rust Tests + Multi-Viewport Browser Proof)

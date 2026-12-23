@@ -48,8 +48,15 @@
   const clearSessionBarBtn = document.getElementById('clear-session-bar-btn');
   const sessionStatusBadge = document.getElementById('session-status-badge');
   const saveEstimateBtn = document.getElementById('save-estimate-btn');
+  const historyDrawerBtn = document.getElementById('history-drawer-btn');
   const recentSessionsSelect = document.getElementById('recent-sessions-select');
   const deleteSavedEstimateBtn = document.getElementById('delete-saved-estimate-btn');
+  const historyCard = document.getElementById('history-card');
+  const historyCountTag = document.getElementById('history-count-tag');
+  const historyScopeButtons = document.querySelectorAll('.filter-pill[data-history-scope]');
+  const historyRefreshBtn = document.getElementById('history-refresh-btn');
+  const historyStatusBanner = document.getElementById('history-status-banner');
+  const historyTbody = document.getElementById('history-tbody');
   const crumbButtons = document.querySelectorAll('.crumb-btn[data-crumb]');
   const quickJumpButtons = document.querySelectorAll('.jump-pill[data-jump]');
   const backToTopBtn = document.getElementById('back-to-top-btn');
@@ -301,6 +308,9 @@
   let lastEstimateData = null;
   let activeTierKey = 'medium';
   let activeMaterialFilter = 'all';
+  let activeHistoryScope = 'current';
+  let currentEstimateRevisions = [];
+  let globalSqliteRevisions = [];
   let showingRoomCodesOverlay = true;
   let expandedCardEl = null;
   let sessionHistory = [];
@@ -483,8 +493,9 @@
         opt.value = `sqlite:${s.estimate_id}`;
         const locShort = String(s.property_location || 'Unknown').split(',').slice(0, 2).join(',');
         const totalTxt = formatUsd(s.grand_total_usd);
+        const revTag = Number(s.revision_count || 0) > 1 ? ` · v${s.revision_count}` : '';
         const editedBadge = Number(s.overrides_applied || 0) > 0 ? ' · Edited' : '';
-        opt.textContent = `[DB] ${locShort} · ${totalTxt}${editedBadge} (${s.plan_filename || 'plan'})`;
+        opt.textContent = `[DB] ${locShort} · ${totalTxt}${revTag}${editedBadge} (${s.plan_filename || 'plan'})`;
       } else {
         const item = entry.row;
         opt.value = `local:${item.estimate_id}`;
@@ -495,6 +506,9 @@
       recentSessionsSelect.appendChild(opt);
     }
     recentSessionsSelect.hidden = combined.length === 0;
+    if (historyStatusBanner) historyStatusBanner.hidden = true;
+    currentEstimateRevisions = [];
+    renderRevisionHistoryTable();
     updateDeleteSavedButton();
   }
 
@@ -540,12 +554,21 @@
         const st = await statusRes.json();
         if (toolPillSqlite) {
           const savedCnt = Number(st.saved_estimates_count || 0);
+          const revCnt = Number(st.saved_revisions_count || 0);
           const cachedCnt = Number(st.cached_macro_series_count || 0) + Number(st.cached_retailer_queries_count || 0);
+          const revPart = revCnt > 0 ? ` · ${revCnt} ${revCnt === 1 ? 'rev' : 'revs'}` : '';
           setStatusPill(
             toolPillSqlite,
-            `SQLite DB: Ready (${savedCnt} saved · ${cachedCnt} cached)`,
+            `SQLite DB: Ready (${savedCnt} saved${revPart} · ${cachedCnt} cached)`,
             'ok'
           );
+        }
+        if (historyDrawerBtn) {
+          const revCnt = Number(st.saved_revisions_count || 0);
+          const savedCnt = Number(st.saved_estimates_count || 0);
+          historyDrawerBtn.textContent = revCnt > 0
+            ? `SQLite History (${revCnt})`
+            : (savedCnt > 0 ? `SQLite History (${savedCnt})` : 'SQLite History');
         }
       } else if (toolPillSqlite) {
         setStatusPill(toolPillSqlite, 'SQLite DB: Unavailable', 'warn');
@@ -557,6 +580,7 @@
           renderSessionHistoryDropdown();
         }
       }
+      await refreshRevisionHistory();
     } catch {
       if (toolPillSqlite) {
         setStatusPill(toolPillSqlite, 'SQLite DB: Offline', 'warn');
@@ -672,6 +696,9 @@
     pendingLaborEdits.clear();
     if (agreementsAutosaveBadge) agreementsAutosaveBadge.hidden = true;
     if (recalcStatusBanner) recalcStatusBanner.hidden = true;
+    if (historyStatusBanner) historyStatusBanner.hidden = true;
+    currentEstimateRevisions = [];
+    renderRevisionHistoryTable();
     updateDeleteSavedButton();
     try {
       localStorage.removeItem(SESSION_STORAGE_KEY);
@@ -2610,6 +2637,274 @@
     renderLeanPanel(activeTier.lean_validation || data.lean_validation);
   }
 
+  function formatLocalTimestamp(isoStr) {
+    if (!isoStr) return '--';
+    try {
+      const d = new Date(isoStr);
+      if (Number.isNaN(d.getTime())) return isoStr;
+      return d.toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+    } catch {
+      return isoStr;
+    }
+  }
+
+  function formatHistoryEventMeta(eventType) {
+    switch (String(eventType || '').toLowerCase()) {
+      case 'initial_estimate':
+        return { label: 'Initial', cls: 'history-ev-initial' };
+      case 'price_edit':
+        return { label: 'Price Edit', cls: 'history-ev-edit' };
+      case 'restored_revision':
+        return { label: 'Restored', cls: 'history-ev-restore' };
+      case 'reverified':
+        return { label: 'Verified', cls: 'history-ev-verify' };
+      default:
+        return { label: eventType || 'Saved', cls: 'history-ev-verify' };
+    }
+  }
+
+  function renderRevisionHistoryTable() {
+    if (!historyCard || !historyTbody) return;
+    const hasCurrent = Boolean(lastEstimateData?.estimate_id);
+    const effectiveScope = (activeHistoryScope === 'current' && hasCurrent) ? 'current' : 'all';
+
+    historyScopeButtons.forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.historyScope === effectiveScope);
+    });
+
+    const rows = effectiveScope === 'current' ? currentEstimateRevisions : globalSqliteRevisions;
+    const hasAnyHistory = currentEstimateRevisions.length > 0 || globalSqliteRevisions.length > 0 || sqliteSavedEstimates.length > 0;
+    if (hasCurrent || hasAnyHistory) {
+      historyCard.hidden = false;
+    }
+
+    if (historyCountTag) {
+      if (effectiveScope === 'current') {
+        historyCountTag.textContent = `${rows.length} ${rows.length === 1 ? 'revision' : 'revisions'}`;
+      } else {
+        historyCountTag.textContent = `${rows.length} SQLite ${rows.length === 1 ? 'snapshot' : 'snapshots'}`;
+      }
+    }
+
+    historyTbody.textContent = '';
+    if (!rows.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 7;
+      td.className = 'muted';
+      td.textContent = effectiveScope === 'current'
+        ? 'No revisions recorded yet for this estimate — edit any price/quantity or click Re-Verify Totals to save a snapshot in SQLite.'
+        : 'No estimate revision history in SQLite yet. Run an estimate to record Revision #1 automatically.';
+      tr.appendChild(td);
+      historyTbody.appendChild(tr);
+      return;
+    }
+
+    const activeEstId = lastEstimateData?.estimate_id || '';
+    const latestCurrentRev = currentEstimateRevisions.length ? Number(currentEstimateRevisions[0].revision_number || 0) : 0;
+
+    for (let i = 0; i < rows.length; i += 1) {
+      const rev = rows[i];
+      const tr = document.createElement('tr');
+      const isCurrentActive = effectiveScope === 'current' && i === 0;
+      if (isCurrentActive) {
+        tr.classList.add('row-agreed');
+      }
+
+      // Col 1: Rev number
+      const revTd = document.createElement('td');
+      const revPill = document.createElement('span');
+      revPill.className = 'history-rev-pill mono';
+      revPill.textContent = `Rev #${rev.revision_number}`;
+      revTd.appendChild(revPill);
+
+      // Col 2: Timestamp
+      const timeTd = document.createElement('td');
+      timeTd.className = 'mono';
+      timeTd.textContent = formatLocalTimestamp(rev.created_at_utc);
+      timeTd.title = rev.created_at_utc || '';
+
+      // Col 3: Event & Summary
+      const sumTd = document.createElement('td');
+      sumTd.className = 'history-summary-cell';
+      const evMeta = formatHistoryEventMeta(rev.event_type);
+      const evBadge = document.createElement('span');
+      evBadge.className = `history-event-badge ${evMeta.cls}`;
+      evBadge.textContent = evMeta.label;
+      const noteSpan = document.createElement('span');
+      noteSpan.className = 'item-title';
+      noteSpan.textContent = rev.summary_note || 'Saved snapshot';
+      sumTd.append(evBadge, noteSpan);
+
+      if (effectiveScope === 'all') {
+        const subDiv = document.createElement('div');
+        subDiv.className = 'history-sub-meta';
+        const locShort = String(rev.property_location || '').split(',').slice(0, 2).join(',');
+        subDiv.textContent = `${locShort || 'Saved Location'} · ${rev.plan_filename || 'plan'}`;
+        sumTd.appendChild(subDiv);
+      } else if (rev.certificate_id) {
+        const subDiv = document.createElement('div');
+        subDiv.className = 'history-sub-meta mono';
+        subDiv.textContent = `Cert: ${rev.certificate_id}`;
+        sumTd.appendChild(subDiv);
+      }
+
+      // Col 4: Tier
+      const tierTd = document.createElement('td');
+      tierTd.className = 'mono';
+      tierTd.textContent = String(rev.active_tier || 'medium').toUpperCase();
+
+      // Col 5: Grand Total + Delta vs previous rev (in current-estimate mode)
+      const totalTd = document.createElement('td');
+      totalTd.className = 'num mono total-cell';
+      const useLoc = (rev.estimate_id === activeEstId && lastEstimateData?.location) ? lastEstimateData.location : null;
+      totalTd.textContent = useLoc
+        ? formatDisplayMoney(rev.grand_total_usd, useLoc)
+        : formatUsd(rev.grand_total_usd);
+      if (effectiveScope === 'current' && i + 1 < rows.length) {
+        const prevGrand = Number(rows[i + 1].grand_total_usd || 0);
+        const curGrand = Number(rev.grand_total_usd || 0);
+        const delta = curGrand - prevGrand;
+        if (Math.abs(delta) >= 0.01) {
+          const deltaSpan = document.createElement('span');
+          deltaSpan.className = `history-delta ${delta > 0 ? 'history-delta-up' : 'history-delta-down'}`;
+          const sign = delta > 0 ? '+' : '-';
+          const absTxt = useLoc ? formatDisplayMoney(Math.abs(delta), useLoc) : formatUsd(Math.abs(delta));
+          deltaSpan.textContent = `${sign}${absTxt}`;
+          totalTd.appendChild(deltaSpan);
+        }
+      }
+
+      // Col 6: Lean 4
+      const leanTd = document.createElement('td');
+      const leanTag = document.createElement('span');
+      leanTag.className = `tag mono ${rev.lean_verified ? 'status-ok' : 'status-err'}`;
+      leanTag.textContent = rev.lean_verified ? 'PASS' : 'FAIL';
+      leanTd.appendChild(leanTag);
+
+      // Col 7: Action
+      const actTd = document.createElement('td');
+      actTd.className = 'num';
+      const isLatestActive = rev.estimate_id === activeEstId && Number(rev.revision_number) === latestCurrentRev;
+      if (isLatestActive) {
+        const curTag = document.createElement('span');
+        curTag.className = 'tag tag-emerald mono';
+        curTag.textContent = 'Current';
+        actTd.appendChild(curTag);
+      } else if (rev.estimate_id === activeEstId) {
+        const restoreBtn = document.createElement('button');
+        restoreBtn.type = 'button';
+        restoreBtn.className = 'btn btn-secondary btn-sm';
+        restoreBtn.textContent = `Restore #${rev.revision_number}`;
+        restoreBtn.dataset.testid = `restore-rev-${rev.revision_number}`;
+        restoreBtn.title = `Restore Rev #${rev.revision_number} as active estimate (non-destructive; records a new revision in SQLite)`;
+        restoreBtn.addEventListener('click', () => restoreRevisionFromSqlite(rev.estimate_id, rev.revision_number, restoreBtn));
+        actTd.appendChild(restoreBtn);
+      } else {
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'btn btn-secondary btn-sm';
+        openBtn.textContent = 'Open';
+        openBtn.title = `Load saved estimate ${rev.plan_filename || rev.estimate_id} from SQLite`;
+        openBtn.addEventListener('click', () => openEstimateFromSqlite(rev.estimate_id, openBtn));
+        actTd.appendChild(openBtn);
+      }
+
+      tr.append(revTd, timeTd, sumTd, tierTd, totalTd, leanTd, actTd);
+      historyTbody.appendChild(tr);
+    }
+  }
+
+  async function refreshRevisionHistory() {
+    try {
+      const estId = lastEstimateData?.estimate_id || '';
+      const fetches = [fetch('/api/history?limit=50').catch(() => null)];
+      if (estId) {
+        fetches.push(fetch(`/api/estimates/${encodeURIComponent(estId)}/revisions?limit=50`).catch(() => null));
+      }
+      const [globalRes, curRes] = await Promise.all(fetches);
+      if (globalRes && globalRes.ok) {
+        const gd = await globalRes.json();
+        globalSqliteRevisions = Array.isArray(gd.revisions) ? gd.revisions : [];
+      }
+      if (estId && curRes && curRes.ok) {
+        const cd = await curRes.json();
+        currentEstimateRevisions = Array.isArray(cd.revisions) ? cd.revisions : [];
+      } else if (!estId) {
+        currentEstimateRevisions = [];
+      }
+      renderRevisionHistoryTable();
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async function openEstimateFromSqlite(estId, triggerBtn) {
+    if (!estId) return;
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      const res = await fetch(`/api/estimates/${encodeURIComponent(estId)}`);
+      if (!res.ok) {
+        showFormError(`Could not load saved estimate from SQLite (HTTP ${res.status}).`);
+        return;
+      }
+      const savedData = await res.json();
+      activeHistoryScope = 'current';
+      renderEstimateSuccess(savedData, { fromSessionRestore: true });
+      persistSessionState();
+      updateDeleteSavedButton();
+      await refreshRevisionHistory();
+      if (sessionStatusBadge) {
+        sessionStatusBadge.textContent = 'Loaded from SQLite DB';
+        sessionStatusBadge.hidden = false;
+      }
+    } catch (err) {
+      showFormError(`Failed to load saved estimate: ${err.message}`);
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
+  async function restoreRevisionFromSqlite(estId, revNum, triggerBtn) {
+    if (!estId || !revNum) return;
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = 'Restoring...';
+    }
+    if (historyStatusBanner) historyStatusBanner.hidden = true;
+    try {
+      const res = await fetch(
+        `/api/estimates/${encodeURIComponent(estId)}/revisions/${encodeURIComponent(String(revNum))}/restore`,
+        { method: 'POST' }
+      );
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || !payload.estimate) {
+        throw new Error(payload.message || `Restore failed (HTTP ${res.status})`);
+      }
+      renderEstimateSuccess(payload.estimate, { fromSessionRestore: true });
+      persistSessionState();
+      await refreshPersistenceStatus();
+      if (historyStatusBanner) {
+        historyStatusBanner.textContent = `✓ Restored Rev #${revNum} from SQLite (recorded as Rev #${payload.new_revision_number} — no history lost).`;
+        historyStatusBanner.hidden = false;
+      }
+      if (sessionStatusBadge) {
+        sessionStatusBadge.textContent = `Restored Rev #${revNum} (SQLite)`;
+        sessionStatusBadge.hidden = false;
+      }
+    } catch (err) {
+      showFormError(`Revision restore failed: ${err.message}`);
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
   function renderEstimateSuccess(data, opts = {}) {
     lastEstimateData = data;
     if (!opts.fromSessionRestore) {
@@ -2710,6 +3005,9 @@
 
     renderTierComparisonBar(data);
     renderActiveTierView(data);
+    if (historyStatusBanner) historyStatusBanner.hidden = true;
+    currentEstimateRevisions = [];
+    renderRevisionHistoryTable();
     updateDeleteSavedButton();
 
     // Performance telemetry badge & Lean 4 report certificate info
@@ -2740,6 +3038,7 @@
       pushSessionHistory(data);
       persistSessionState();
     }
+    refreshRevisionHistory();
     updateBreadcrumbs();
   }
 
@@ -3970,12 +4269,44 @@
   }
   if (resetPriceEditsBtn) {
     resetPriceEditsBtn.addEventListener('click', () => {
+      if (priceAutosaveTimer) {
+        clearTimeout(priceAutosaveTimer);
+        priceAutosaveTimer = null;
+      }
       pendingMaterialEdits.clear();
       pendingLaborEdits.clear();
       if (recalcStatusBanner) recalcStatusBanner.hidden = true;
+      if (agreementsAutosaveBadge) {
+        const hasAgreements = agreedMaterials.size + agreedLabor.size > 0;
+        agreementsAutosaveBadge.textContent = 'Autosaved to SQLite ✓';
+        agreementsAutosaveBadge.hidden = !hasAgreements;
+      }
       const tier = getActiveTierPayload(lastEstimateData);
       renderMaterialsTable(tier?.materials || []);
       renderLaborTable(tier?.labor || []);
+    });
+  }
+  if (historyDrawerBtn) {
+    historyDrawerBtn.addEventListener('click', async () => {
+      if (!lastEstimateData?.estimate_id) {
+        activeHistoryScope = 'all';
+      }
+      if (historyCard) {
+        historyCard.hidden = false;
+        await refreshRevisionHistory();
+        historyCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  }
+  historyScopeButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeHistoryScope = btn.dataset.historyScope || 'current';
+      renderRevisionHistoryTable();
+    });
+  });
+  if (historyRefreshBtn) {
+    historyRefreshBtn.addEventListener('click', () => {
+      refreshPersistenceStatus();
     });
   }
   if (regenerateEstimateBtn) {
@@ -4128,7 +4459,10 @@
           const savedData = await res.json();
           renderEstimateSuccess(savedData, { fromSessionRestore: true });
           persistSessionState();
-          updateDeleteSavedButton();
+          if (historyStatusBanner) historyStatusBanner.hidden = true;
+    currentEstimateRevisions = [];
+    renderRevisionHistoryTable();
+    updateDeleteSavedButton();
           if (sessionStatusBadge) {
             sessionStatusBadge.textContent = 'Loaded from SQLite DB';
             sessionStatusBadge.hidden = false;
@@ -4143,7 +4477,10 @@
       if (match) {
         renderEstimateSuccess(match, { fromSessionRestore: true });
         persistSessionState();
-        updateDeleteSavedButton();
+        if (historyStatusBanner) historyStatusBanner.hidden = true;
+    currentEstimateRevisions = [];
+    renderRevisionHistoryTable();
+    updateDeleteSavedButton();
         if (sessionStatusBadge) {
           sessionStatusBadge.textContent = 'Loaded from History';
           sessionStatusBadge.hidden = false;
