@@ -1228,3 +1228,22 @@ fn solo_developer_branch_protection_ruleset_allows_only_admin_bypass_and_require
     assert!(bp_src.contains("\"require_code_owner_reviews\": true"));
     assert!(bp_src.contains("\"required_approving_review_count\": 1"));
 }
+
+#[test]
+fn ci_workflow_derives_msi_version_dynamically_from_cargo_toml() {
+    let root = detect_repo_root();
+    let wf = fs::read_to_string(
+        root.join(".github")
+            .join("workflows")
+            .join("raptor-security-ci.yml"),
+    )
+    .expect("raptor-security-ci.yml must exist");
+    assert!(
+        wf.contains("msi-build --version $pkgVer"),
+        "CI MSI build must pass dynamic $pkgVer parsed from Cargo.toml instead of a hardcoded version"
+    );
+    assert!(
+        wf.contains("DisplayVersion -ne $pkgVer"),
+        "CI ARP version assertion must validate against dynamic $pkgVer parsed from Cargo.toml"
+    );
+}
