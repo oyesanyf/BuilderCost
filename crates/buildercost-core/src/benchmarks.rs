@@ -1051,20 +1051,17 @@ fn classify_labor(trade: &str) -> usize {
     0
 }
 
-fn partition_tier(
+fn partition_tier_cents(
     mats: &[MaterialLineItem],
     labs: &[LaborLineItem],
-    overhead_usd: f64,
-) -> [f64; 5] {
-    let mut buckets = [0.0, 0.0, 0.0, 0.0, overhead_usd];
+    overhead_cents: i64,
+) -> [i64; 5] {
+    let mut buckets = [0_i64, 0, 0, 0, overhead_cents];
     for m in mats {
-        buckets[classify_material(&m.category)] += m.adjusted_total_usd;
+        buckets[classify_material(&m.category)] += m.adjusted_total_cents;
     }
     for l in labs {
-        buckets[classify_labor(&l.trade)] += l.adjusted_total_usd;
-    }
-    for b in &mut buckets {
-        *b = round_dp(*b, 2);
+        buckets[classify_labor(&l.trade)] += l.adjusted_total_cents;
     }
     buckets
 }
@@ -1089,18 +1086,21 @@ pub fn compute_five_phase_breakdown(
         "Soft Costs, County/Utility Fees, Debris & Contingency",
     ];
 
-    let lo_b = partition_tier(materials_low, labor_low, totals_low.overhead_usd);
-    let md_b = partition_tier(materials_med, labor_med, totals_med.overhead_usd);
-    let hi_b = partition_tier(materials_high, labor_high, totals_high.overhead_usd);
+    let lo_c = partition_tier_cents(materials_low, labor_low, totals_low.overhead_cents);
+    let md_c = partition_tier_cents(materials_med, labor_med, totals_med.overhead_cents);
+    let hi_c = partition_tier_cents(materials_high, labor_high, totals_high.overhead_cents);
 
-    let grand_med = totals_med.grand_total_usd.max(1.0);
+    let grand_med_cents = totals_med.grand_total_cents.max(1) as f64;
     (0..5)
         .map(|i| BenchmarkPhaseBreakdown {
             phase: PHASE_NAMES[i].to_string(),
-            low_usd: lo_b[i],
-            medium_usd: md_b[i],
-            high_usd: hi_b[i],
-            share_of_total_pct: round_dp((md_b[i] / grand_med) * 100.0, 1),
+            low_usd: round_dp(lo_c[i] as f64 / 100.0, 2),
+            medium_usd: round_dp(md_c[i] as f64 / 100.0, 2),
+            high_usd: round_dp(hi_c[i] as f64 / 100.0, 2),
+            low_cents: lo_c[i],
+            medium_cents: md_c[i],
+            high_cents: hi_c[i],
+            share_of_total_pct: round_dp((md_c[i] as f64 / grand_med_cents) * 100.0, 1),
         })
         .collect()
 }

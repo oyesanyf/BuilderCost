@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -41,7 +41,7 @@ use buildercost_core::diagram_loader::{
 };
 use buildercost_core::estimator::{
     build_tiered_estimates, recalculate_tiered_estimates_from_overrides, tier_metadata,
-    ExistingTierLines,
+    ExistingTierLines, TieredEstimatesMap,
 };
 use buildercost_core::excel_report::build_certified_excel_workbook;
 use buildercost_core::geocoder::{geocode_location, list_supported_currencies};
@@ -56,19 +56,20 @@ use buildercost_core::pricing_engine::{
     baseline_for_trade, fetch_bls_series, price_components_and_labor,
     resolve_static_baseline_cents,
 };
-use buildercost_core::report_verifier::verify_report_with_lean;
+use buildercost_core::report_verifier::verify_full_estimate_with_lean;
 use buildercost_core::rl_engine::{get_rl_engine, PricingObservation};
 use buildercost_core::room_coder::{annotate_diagram_with_room_codes, build_room_schedule};
 use buildercost_core::schemas::{
-    existing_structure_label, normalize_existing_structures, BuildSpecOptions, BuildingSummary,
-    DiagramInfo, EstimateAgreementsRequest, EstimateChatHistoryResponse, EstimateChatMessage,
-    EstimateChatRequest, EstimateChatResponse, EstimateRecalculateRequest,
-    EstimateRecalculateResponse, EstimateResponse, EstimateRevisionListResponse,
-    EstimateScopeRequest, EstimateScopeResponse, EstimateTiers, ExcelReportRequest,
-    GeocodeRequest, GlobalHistoryListResponse, HealthResponse, LeanEstimateInput,
-    OllamaProvisionRequest, PipelineTimingInfo, PricingSource, ProvidersStatusResponse,
-    RLFeedbackItem, RLFeedbackRequest, ReportVerifyRequest, SavedEstimateListResponse,
-    TierEstimate, TierKey, ToolsProvisionRequest, RENOVATION_OFFSET_CONTINGENCY_BPS,
+    existing_structure_label, normalize_existing_structures, BenchmarkComparison,
+    BuildSpecOptions, BuildingSummary, DiagramInfo, EstimateAgreementsRequest,
+    EstimateChatHistoryResponse, EstimateChatMessage, EstimateChatRequest, EstimateChatResponse,
+    EstimateRecalculateRequest, EstimateRecalculateResponse, EstimateResponse,
+    EstimateRevisionListResponse, EstimateScopeRequest, EstimateScopeResponse, EstimateTiers,
+    ExcelReportRequest, GeocodeRequest, GlobalHistoryListResponse, HealthResponse,
+    LeanEstimateInput, LocationResponse, OllamaProvisionRequest, PipelineTimingInfo,
+    PricingSource, ProvidersStatusResponse, RLFeedbackItem, RLFeedbackRequest, ReportCertificate,
+    ReportVerifyRequest, SavedEstimateListResponse, TierEstimate, TierKey, ToolsProvisionRequest,
+    ValidationResult, RENOVATION_OFFSET_CONTINGENCY_BPS,
 };
 use buildercost_core::tool_provisioner::{
     ensure_ollama_service_running, inspect_all_tools, provision_all_tools,
@@ -814,15 +815,54 @@ async fn restore_estimate_revision_handler(
     })
     .await
     {
-        Ok(Ok((Some((new_rev, estimate)), revisions))) => Json(json!({
-            "restored": true,
-            "estimate_id": estimate_id,
-            "restored_from_revision": revision_number,
-            "new_revision_number": new_rev,
-            "estimate": estimate,
-            "revisions": revisions,
-        }))
-        .into_response(),
+        Ok(Ok((Some((new_rev, mut estimate)), revisions))) => {
+            // Re-verify the restored snapshot through the Lean 4 bundle prover (fail closed if tampered)
+            if let (Ok(bs), Ok(loc), Ok(tiers)) = (
+                serde_json::from_value::<BuildingSummary>(estimate["building_summary"].clone()),
+                serde_json::from_value::<LocationResponse>(estimate["location"].clone()),
+                serde_json::from_value::<EstimateTiers>(estimate["tiers"].clone()),
+            ) {
+                let build_spec = estimate
+                    .get("build_spec_applied")
+                    .and_then(|v| serde_json::from_value::<BuildSpecOptions>(v.clone()).ok());
+                let bench_comp = estimate
+                    .get("benchmark_comparison")
+                    .and_then(|v| serde_json::from_value::<BenchmarkComparison>(v.clone()).ok());
+                let cert = verify_full_estimate_with_lean(
+                    &estimate_id,
+                    &bs,
+                    &loc,
+                    &tiers,
+                    build_spec.as_ref(),
+                    bench_comp.as_ref(),
+                    &state.settings,
+                )
+                .await;
+                if !cert.verified {
+                    return (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(json!({
+                            "error": "LEAN_VALIDATION_FAILED",
+                            "message": "Lean 4 refused to restore revision because formal accuracy verification failed.",
+                            "certificate": cert,
+                        })),
+                    )
+                        .into_response();
+                }
+                if let Ok(cert_val) = serde_json::to_value(&cert) {
+                    estimate["report_certificate"] = cert_val;
+                }
+            }
+            Json(json!({
+                "restored": true,
+                "estimate_id": estimate_id,
+                "restored_from_revision": revision_number,
+                "new_revision_number": new_rev,
+                "estimate": estimate,
+                "revisions": revisions,
+            }))
+            .into_response()
+        }
         Ok(Ok((None, _))) => error_json(
             StatusCode::NOT_FOUND,
             "REVISION_NOT_FOUND",
@@ -1100,16 +1140,134 @@ async fn validate_lean_handler(
     (status, Json(result)).into_response()
 }
 
+/// Formally verify a complete 3-tier estimate (all 3 tiers, overhead bounds, cross-tier consistency,
+/// Low <= Medium <= High ordering, Renovation zero-cost-leakage, FX local-currency exactness, and
+/// 5-phase benchmark conservation) using the Lean 4 kernel (`BuilderCost.validateBundle_sound`).
+/// Fails closed with HTTP 422 `LEAN_VALIDATION_FAILED` if any accuracy invariant fails.
+#[allow(clippy::too_many_arguments)]
+async fn verify_and_assemble_lean_tiers(
+    estimate_id: &str,
+    building_summary: &BuildingSummary,
+    location: &LocationResponse,
+    tiered_calcs: &TieredEstimatesMap,
+    build_spec: Option<&BuildSpecOptions>,
+    benchmark_comparison: Option<&BenchmarkComparison>,
+    settings: &Settings,
+    context_label: &str,
+) -> Result<(EstimateTiers, ReportCertificate), Response> {
+    let pending_val = ValidationResult {
+        valid: false,
+        exit_code: 2,
+        lean_version: "4.36.0".to_string(),
+        theorem_ref: "BuilderCost.validateEstimate_sound".to_string(),
+        checked_invariants: Vec::new(),
+        errors: Vec::new(),
+        computed: None,
+    };
+    let mut tiers_payload = EstimateTiers {
+        low: TierEstimate {
+            tier: TierKey::Low,
+            label: tier_metadata(TierKey::Low).0.to_string(),
+            description: tier_metadata(TierKey::Low).1.to_string(),
+            materials: tiered_calcs.low.materials.clone(),
+            labor: tiered_calcs.low.labor.clone(),
+            totals: tiered_calcs.low.totals.clone(),
+            lean_validation: pending_val.clone(),
+        },
+        medium: TierEstimate {
+            tier: TierKey::Medium,
+            label: tier_metadata(TierKey::Medium).0.to_string(),
+            description: tier_metadata(TierKey::Medium).1.to_string(),
+            materials: tiered_calcs.medium.materials.clone(),
+            labor: tiered_calcs.medium.labor.clone(),
+            totals: tiered_calcs.medium.totals.clone(),
+            lean_validation: pending_val.clone(),
+        },
+        high: TierEstimate {
+            tier: TierKey::High,
+            label: tier_metadata(TierKey::High).0.to_string(),
+            description: tier_metadata(TierKey::High).1.to_string(),
+            materials: tiered_calcs.high.materials.clone(),
+            labor: tiered_calcs.high.labor.clone(),
+            totals: tiered_calcs.high.totals.clone(),
+            lean_validation: pending_val,
+        },
+    };
+
+    let cert = verify_full_estimate_with_lean(
+        estimate_id,
+        building_summary,
+        location,
+        &tiers_payload,
+        build_spec,
+        benchmark_comparison,
+        settings,
+    )
+    .await;
+
+    let attach_bundle_invariants = |res: Option<&ValidationResult>| -> ValidationResult {
+        let mut out = res.cloned().unwrap_or(ValidationResult {
+            valid: false,
+            exit_code: 2,
+            lean_version: cert.lean_version.clone(),
+            theorem_ref: cert.theorem_ref.clone(),
+            checked_invariants: cert.checked_invariants.clone(),
+            errors: cert.errors.clone(),
+            computed: None,
+        });
+        if !cert.checked_invariants.is_empty() {
+            out.checked_invariants = cert.checked_invariants.clone();
+        }
+        out
+    };
+
+    tiers_payload.low.lean_validation = attach_bundle_invariants(cert.tier_results.get("low"));
+    tiers_payload.medium.lean_validation = attach_bundle_invariants(cert.tier_results.get("medium"));
+    tiers_payload.high.lean_validation = attach_bundle_invariants(cert.tier_results.get("high"));
+
+    if !cert.verified {
+        let failed_tier = if !tiers_payload.medium.lean_validation.valid {
+            &tiers_payload.medium.lean_validation
+        } else if !tiers_payload.low.lean_validation.valid {
+            &tiers_payload.low.lean_validation
+        } else if !tiers_payload.high.lean_validation.valid {
+            &tiers_payload.high.lean_validation
+        } else {
+            &tiers_payload.medium.lean_validation
+        };
+        let mut combined_lean = failed_tier.clone();
+        combined_lean.valid = false;
+        combined_lean.exit_code = 2;
+        combined_lean.theorem_ref = cert.theorem_ref.clone();
+        if !cert.errors.is_empty() {
+            combined_lean.errors = cert.errors.clone();
+        }
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({
+                "error": "LEAN_VALIDATION_FAILED",
+                "message": format!("Lean 4 formal verification rejected {context_label}: {}", cert.errors.join("; ")),
+                "lean_validation": combined_lean,
+                "certificate": cert,
+            })),
+        )
+            .into_response());
+    }
+
+    Ok((tiers_payload, cert))
+}
+
 async fn verify_report_handler(
     State(state): State<Arc<AppState>>,
     Json(body): Json<ReportVerifyRequest>,
 ) -> Response {
-    let cert = verify_report_with_lean(
+    let cert = verify_full_estimate_with_lean(
         &body.estimate_id,
         &body.building_summary,
         &body.location,
         &body.tiers,
-        None,
+        body.build_spec_applied.as_ref(),
+        body.benchmark_comparison.as_ref(),
         &state.settings,
     )
     .await;
@@ -1125,12 +1283,17 @@ async fn export_excel_report_handler(
     State(state): State<Arc<AppState>>,
     Json(mut body): Json<ExcelReportRequest>,
 ) -> Response {
-    let cert = verify_report_with_lean(
+    let parsed_bench = body
+        .benchmark_comparison
+        .as_ref()
+        .and_then(|v| serde_json::from_value::<BenchmarkComparison>(v.clone()).ok());
+    let cert = verify_full_estimate_with_lean(
         &body.estimate_id,
         &body.building_summary,
         &body.location,
         &body.tiers,
-        None,
+        body.build_spec_applied.as_ref(),
+        parsed_bench.as_ref(),
         &state.settings,
     )
     .await;
@@ -1252,75 +1415,6 @@ async fn recalculate_estimate_handler(
         &lab_overrides,
     );
 
-    let (lean_low, lean_med, lean_high) = tokio::join!(
-        validate_with_lean(&recalc.tiers.low.lean_input, cfg),
-        validate_with_lean(&recalc.tiers.medium.lean_input, cfg),
-        validate_with_lean(&recalc.tiers.high.lean_input, cfg),
-    );
-
-    for (tier_name, lean_res) in [
-        ("low", &lean_low),
-        ("medium", &lean_med),
-        ("high", &lean_high),
-    ] {
-        if !lean_res.valid {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({
-                    "error": "LEAN_VALIDATION_FAILED",
-                    "message": format!("Lean 4 rejected recalculated {tier_name}-tier estimate."),
-                    "lean_validation": lean_res,
-                })),
-            )
-                .into_response();
-        }
-    }
-
-    let tiers_payload = EstimateTiers {
-        low: TierEstimate {
-            tier: TierKey::Low,
-            label: tier_metadata(TierKey::Low).0.to_string(),
-            description: tier_metadata(TierKey::Low).1.to_string(),
-            materials: recalc.tiers.low.materials.clone(),
-            labor: recalc.tiers.low.labor.clone(),
-            totals: recalc.tiers.low.totals.clone(),
-            lean_validation: lean_low.clone(),
-        },
-        medium: TierEstimate {
-            tier: TierKey::Medium,
-            label: tier_metadata(TierKey::Medium).0.to_string(),
-            description: tier_metadata(TierKey::Medium).1.to_string(),
-            materials: recalc.tiers.medium.materials.clone(),
-            labor: recalc.tiers.medium.labor.clone(),
-            totals: recalc.tiers.medium.totals.clone(),
-            lean_validation: lean_med.clone(),
-        },
-        high: TierEstimate {
-            tier: TierKey::High,
-            label: tier_metadata(TierKey::High).0.to_string(),
-            description: tier_metadata(TierKey::High).1.to_string(),
-            materials: recalc.tiers.high.materials.clone(),
-            labor: recalc.tiers.high.labor.clone(),
-            totals: recalc.tiers.high.totals.clone(),
-            lean_validation: lean_high.clone(),
-        },
-    };
-
-    let mut precomputed = BTreeMap::new();
-    precomputed.insert("low".to_string(), lean_low);
-    precomputed.insert("medium".to_string(), lean_med);
-    precomputed.insert("high".to_string(), lean_high);
-
-    let report_cert = verify_report_with_lean(
-        &body.estimate_id,
-        &body.building_summary,
-        &body.location,
-        &tiers_payload,
-        Some(&precomputed),
-        cfg,
-    )
-    .await;
-
     let recalc_scope = body
         .build_spec_applied
         .as_ref()
@@ -1334,20 +1428,36 @@ async fn recalculate_estimate_handler(
     let benchmark_comp = evaluate_benchmark_alignment_with_scope(
         &body.location,
         body.building_summary.conditioned_sqft,
-        &tiers_payload.low.totals,
-        &tiers_payload.medium.totals,
-        &tiers_payload.high.totals,
-        &tiers_payload.low.materials,
-        &tiers_payload.medium.materials,
-        &tiers_payload.high.materials,
-        &tiers_payload.low.labor,
-        &tiers_payload.medium.labor,
-        &tiers_payload.high.labor,
+        &recalc.tiers.low.totals,
+        &recalc.tiers.medium.totals,
+        &recalc.tiers.high.totals,
+        &recalc.tiers.low.materials,
+        &recalc.tiers.medium.materials,
+        &recalc.tiers.high.materials,
+        &recalc.tiers.low.labor,
+        &recalc.tiers.medium.labor,
+        &recalc.tiers.high.labor,
         None,
         None,
         recalc_scope,
         recalc_existing,
     );
+
+    let (tiers_payload, report_cert) = match verify_and_assemble_lean_tiers(
+        &body.estimate_id,
+        &body.building_summary,
+        &body.location,
+        &recalc.tiers,
+        body.build_spec_applied.as_ref(),
+        Some(&benchmark_comp),
+        cfg,
+        "recalculated estimate bundle",
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
 
     let mut rl_updates_applied = 0_usize;
     if body.teach_rl && !recalc.rl_corrections.is_empty() && cfg.enable_continuous_rl {
@@ -1546,91 +1656,39 @@ async fn estimate_scope_handler(
         overhead_bps,
     );
 
-    let (lean_low, lean_med, lean_high) = tokio::join!(
-        validate_with_lean(&recomputed.low.lean_input, cfg),
-        validate_with_lean(&recomputed.medium.lean_input, cfg),
-        validate_with_lean(&recomputed.high.lean_input, cfg),
-    );
-    for (tier_name, lean_res) in [
-        ("low", &lean_low),
-        ("medium", &lean_med),
-        ("high", &lean_high),
-    ] {
-        if !lean_res.valid {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({
-                    "error": "LEAN_VALIDATION_FAILED",
-                    "message": format!("Lean 4 rejected {tier_name}-tier scope update."),
-                    "lean_validation": lean_res,
-                })),
-            )
-                .into_response();
-        }
-    }
-
-    let tiers_payload = EstimateTiers {
-        low: TierEstimate {
-            tier: TierKey::Low,
-            label: tier_metadata(TierKey::Low).0.to_string(),
-            description: tier_metadata(TierKey::Low).1.to_string(),
-            materials: recomputed.low.materials.clone(),
-            labor: recomputed.low.labor.clone(),
-            totals: recomputed.low.totals.clone(),
-            lean_validation: lean_low.clone(),
-        },
-        medium: TierEstimate {
-            tier: TierKey::Medium,
-            label: tier_metadata(TierKey::Medium).0.to_string(),
-            description: tier_metadata(TierKey::Medium).1.to_string(),
-            materials: recomputed.medium.materials.clone(),
-            labor: recomputed.medium.labor.clone(),
-            totals: recomputed.medium.totals.clone(),
-            lean_validation: lean_med.clone(),
-        },
-        high: TierEstimate {
-            tier: TierKey::High,
-            label: tier_metadata(TierKey::High).0.to_string(),
-            description: tier_metadata(TierKey::High).1.to_string(),
-            materials: recomputed.high.materials.clone(),
-            labor: recomputed.high.labor.clone(),
-            totals: recomputed.high.totals.clone(),
-            lean_validation: lean_high.clone(),
-        },
-    };
-
-    let mut precomputed = BTreeMap::new();
-    precomputed.insert("low".to_string(), lean_low);
-    precomputed.insert("medium".to_string(), lean_med);
-    precomputed.insert("high".to_string(), lean_high);
-
-    let report_cert = verify_report_with_lean(
-        &body.estimate_id,
-        &body.building_summary,
-        &body.location,
-        &tiers_payload,
-        Some(&precomputed),
-        cfg,
-    )
-    .await;
-
     let benchmark_comp = evaluate_benchmark_alignment_with_scope(
         &body.location,
         body.building_summary.conditioned_sqft,
-        &tiers_payload.low.totals,
-        &tiers_payload.medium.totals,
-        &tiers_payload.high.totals,
-        &tiers_payload.low.materials,
-        &tiers_payload.medium.materials,
-        &tiers_payload.high.materials,
-        &tiers_payload.low.labor,
-        &tiers_payload.medium.labor,
-        &tiers_payload.high.labor,
+        &recomputed.low.totals,
+        &recomputed.medium.totals,
+        &recomputed.high.totals,
+        &recomputed.low.materials,
+        &recomputed.medium.materials,
+        &recomputed.high.materials,
+        &recomputed.low.labor,
+        &recomputed.medium.labor,
+        &recomputed.high.labor,
         None,
         None,
         &resolved_spec.project_scope,
         &resolved_spec.existing_structures,
     );
+
+    let (tiers_payload, report_cert) = match verify_and_assemble_lean_tiers(
+        &body.estimate_id,
+        &body.building_summary,
+        &body.location,
+        &recomputed,
+        Some(&resolved_spec),
+        Some(&benchmark_comp),
+        cfg,
+        "scope-updated estimate bundle",
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
 
     let active_res = match body.active_tier {
         TierKey::Low => &tiers_payload.low,
@@ -1774,91 +1832,39 @@ async fn estimate_chat_handler(
     .await;
 
     let (tiers_payload, report_cert, benchmark_comp, new_rev, prev_rev) = if applied.updated {
-        let (lean_low, lean_med, lean_high) = tokio::join!(
-            validate_with_lean(&applied.tiers.low.lean_input, cfg),
-            validate_with_lean(&applied.tiers.medium.lean_input, cfg),
-            validate_with_lean(&applied.tiers.high.lean_input, cfg),
-        );
-        for (tier_name, lean_res) in [
-            ("low", &lean_low),
-            ("medium", &lean_med),
-            ("high", &lean_high),
-        ] {
-            if !lean_res.valid {
-                return (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(json!({
-                        "error": "LEAN_VALIDATION_FAILED",
-                        "message": format!("Lean 4 rejected chat-updated {tier_name}-tier estimate."),
-                        "lean_validation": lean_res,
-                    })),
-                )
-                    .into_response();
-            }
-        }
-
-        let tiers_obj = EstimateTiers {
-            low: TierEstimate {
-                tier: TierKey::Low,
-                label: tier_metadata(TierKey::Low).0.to_string(),
-                description: tier_metadata(TierKey::Low).1.to_string(),
-                materials: applied.tiers.low.materials.clone(),
-                labor: applied.tiers.low.labor.clone(),
-                totals: applied.tiers.low.totals.clone(),
-                lean_validation: lean_low.clone(),
-            },
-            medium: TierEstimate {
-                tier: TierKey::Medium,
-                label: tier_metadata(TierKey::Medium).0.to_string(),
-                description: tier_metadata(TierKey::Medium).1.to_string(),
-                materials: applied.tiers.medium.materials.clone(),
-                labor: applied.tiers.medium.labor.clone(),
-                totals: applied.tiers.medium.totals.clone(),
-                lean_validation: lean_med.clone(),
-            },
-            high: TierEstimate {
-                tier: TierKey::High,
-                label: tier_metadata(TierKey::High).0.to_string(),
-                description: tier_metadata(TierKey::High).1.to_string(),
-                materials: applied.tiers.high.materials.clone(),
-                labor: applied.tiers.high.labor.clone(),
-                totals: applied.tiers.high.totals.clone(),
-                lean_validation: lean_high.clone(),
-            },
-        };
-
-        let mut precomputed = BTreeMap::new();
-        precomputed.insert("low".to_string(), lean_low);
-        precomputed.insert("medium".to_string(), lean_med);
-        precomputed.insert("high".to_string(), lean_high);
-
-        let cert = verify_report_with_lean(
-            &body.estimate_id,
-            &applied.building_summary,
-            &applied.location,
-            &tiers_obj,
-            Some(&precomputed),
-            cfg,
-        )
-        .await;
-
         let bench = evaluate_benchmark_alignment_with_scope(
             &applied.location,
             applied.building_summary.conditioned_sqft,
-            &tiers_obj.low.totals,
-            &tiers_obj.medium.totals,
-            &tiers_obj.high.totals,
-            &tiers_obj.low.materials,
-            &tiers_obj.medium.materials,
-            &tiers_obj.high.materials,
-            &tiers_obj.low.labor,
-            &tiers_obj.medium.labor,
-            &tiers_obj.high.labor,
+            &applied.tiers.low.totals,
+            &applied.tiers.medium.totals,
+            &applied.tiers.high.totals,
+            &applied.tiers.low.materials,
+            &applied.tiers.medium.materials,
+            &applied.tiers.high.materials,
+            &applied.tiers.low.labor,
+            &applied.tiers.medium.labor,
+            &applied.tiers.high.labor,
             None,
             None,
             &applied.build_spec_applied.project_scope,
             &applied.build_spec_applied.existing_structures,
         );
+
+        let (tiers_obj, cert) = match verify_and_assemble_lean_tiers(
+            &body.estimate_id,
+            &applied.building_summary,
+            &applied.location,
+            &applied.tiers,
+            Some(&applied.build_spec_applied),
+            Some(&bench),
+            cfg,
+            "chat-updated estimate bundle",
+        )
+        .await
+        {
+            Ok(pair) => pair,
+            Err(resp) => return resp,
+        };
 
         let active_tier_ref = match applied.active_tier {
             TierKey::Low => &tiers_obj.low,
@@ -1917,11 +1923,12 @@ async fn estimate_chat_handler(
         };
         (tiers_obj, cert, Some(bench), nr, pr)
     } else {
-        let cert = verify_report_with_lean(
+        let cert = verify_full_estimate_with_lean(
             &body.estimate_id,
             &body.building_summary,
             &body.location,
             &body.tiers,
+            body.build_spec_applied.as_ref(),
             None,
             cfg,
         )
@@ -2745,96 +2752,7 @@ async fn estimate_handler(
         effective_overhead_bps,
     );
 
-    let t_lean_start = Instant::now();
-    let room_fut = async {
-        let Some(preview_img) = loaded_diagram.preview_image.clone() else {
-            return (Vec::new(), None);
-        };
-        let rooms = building_summary.rooms.clone();
-        let cond_sqft = building_summary.conditioned_sqft;
-        let stories = building_summary.stories;
-        run_in_io_pool(move || {
-            let schedule = build_room_schedule(&rooms, cond_sqft, stories, &preview_img);
-            let annotated = annotate_diagram_with_room_codes(&preview_img, &schedule).ok();
-            (schedule, annotated)
-        })
-        .await
-        .unwrap_or_else(|_| (Vec::new(), None))
-    };
-
-    let (lean_low, lean_med, lean_high, (room_schedule, annotated_preview_url)) = tokio::join!(
-        validate_with_lean(&tiered_calcs.low.lean_input, cfg),
-        validate_with_lean(&tiered_calcs.medium.lean_input, cfg),
-        validate_with_lean(&tiered_calcs.high.lean_input, cfg),
-        room_fut,
-    );
-    let lean_ms = t_lean_start.elapsed().as_millis() as u64;
-
-    for (tier_name, lean_res) in [
-        ("medium", &lean_med),
-        ("low", &lean_low),
-        ("high", &lean_high),
-    ] {
-        if !lean_res.valid {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(json!({
-                    "error": "LEAN_VALIDATION_FAILED",
-                    "message": format!("Lean 4 formal validation rejected the {tier_name}-tier components or cost arithmetic."),
-                    "lean_validation": lean_res,
-                })),
-            )
-                .into_response();
-        }
-    }
-
     let estimate_id = generate_uuid_v4();
-    let computed = &tiered_calcs.medium;
-    let tiers_payload = EstimateTiers {
-        low: TierEstimate {
-            tier: TierKey::Low,
-            label: tier_metadata(TierKey::Low).0.to_string(),
-            description: tier_metadata(TierKey::Low).1.to_string(),
-            materials: tiered_calcs.low.materials.clone(),
-            labor: tiered_calcs.low.labor.clone(),
-            totals: tiered_calcs.low.totals.clone(),
-            lean_validation: lean_low.clone(),
-        },
-        medium: TierEstimate {
-            tier: TierKey::Medium,
-            label: tier_metadata(TierKey::Medium).0.to_string(),
-            description: tier_metadata(TierKey::Medium).1.to_string(),
-            materials: computed.materials.clone(),
-            labor: computed.labor.clone(),
-            totals: computed.totals.clone(),
-            lean_validation: lean_med.clone(),
-        },
-        high: TierEstimate {
-            tier: TierKey::High,
-            label: tier_metadata(TierKey::High).0.to_string(),
-            description: tier_metadata(TierKey::High).1.to_string(),
-            materials: tiered_calcs.high.materials.clone(),
-            labor: tiered_calcs.high.labor.clone(),
-            totals: tiered_calcs.high.totals.clone(),
-            lean_validation: lean_high.clone(),
-        },
-    };
-
-    let mut precomputed = BTreeMap::new();
-    precomputed.insert("low".to_string(), lean_low);
-    precomputed.insert("medium".to_string(), lean_med.clone());
-    precomputed.insert("high".to_string(), lean_high);
-
-    let report_cert = verify_report_with_lean(
-        &estimate_id,
-        &building_summary,
-        &loc_result,
-        &tiers_payload,
-        Some(&precomputed),
-        cfg,
-    )
-    .await;
-
     let mut permit_drivers = loaded_diagram
         .permit_specs
         .as_ref()
@@ -2860,20 +2778,59 @@ async fn estimate_handler(
     let benchmark_comp = evaluate_benchmark_alignment_with_scope(
         &loc_result,
         building_summary.conditioned_sqft,
-        &tiers_payload.low.totals,
-        &tiers_payload.medium.totals,
-        &tiers_payload.high.totals,
-        &tiers_payload.low.materials,
-        &tiers_payload.medium.materials,
-        &tiers_payload.high.materials,
-        &tiers_payload.low.labor,
-        &tiers_payload.medium.labor,
-        &tiers_payload.high.labor,
+        &tiered_calcs.low.totals,
+        &tiered_calcs.medium.totals,
+        &tiered_calcs.high.totals,
+        &tiered_calcs.low.materials,
+        &tiered_calcs.medium.materials,
+        &tiered_calcs.high.materials,
+        &tiered_calcs.low.labor,
+        &tiered_calcs.medium.labor,
+        &tiered_calcs.high.labor,
         Some(&permit_drivers),
         None,
         est_scope,
         est_existing,
     );
+
+    let t_lean_start = Instant::now();
+    let room_fut = async {
+        let Some(preview_img) = loaded_diagram.preview_image.clone() else {
+            return (Vec::new(), None);
+        };
+        let rooms = building_summary.rooms.clone();
+        let cond_sqft = building_summary.conditioned_sqft;
+        let stories = building_summary.stories;
+        run_in_io_pool(move || {
+            let schedule = build_room_schedule(&rooms, cond_sqft, stories, &preview_img);
+            let annotated = annotate_diagram_with_room_codes(&preview_img, &schedule).ok();
+            (schedule, annotated)
+        })
+        .await
+        .unwrap_or_else(|_| (Vec::new(), None))
+    };
+
+    let (lean_bundle_res, (room_schedule, annotated_preview_url)) = tokio::join!(
+        verify_and_assemble_lean_tiers(
+            &estimate_id,
+            &building_summary,
+            &loc_result,
+            &tiered_calcs,
+            applied_spec.as_ref(),
+            Some(&benchmark_comp),
+            cfg,
+            "full 3-tier estimate bundle",
+        ),
+        room_fut,
+    );
+    let lean_ms = t_lean_start.elapsed().as_millis() as u64;
+
+    let (tiers_payload, report_cert) = match lean_bundle_res {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    let lean_med = tiers_payload.medium.lean_validation.clone();
+    let computed = &tiered_calcs.medium;
 
     let rl_step = if let (Some(eng), Some(policy)) = (rl_engine, rl_policy) {
         let live_observations: Vec<PricingObservation> = priced_materials
@@ -3598,6 +3555,8 @@ mod tests {
             building_summary: bs.clone(),
             location: loc.clone(),
             tiers: tiers.clone(),
+            build_spec_applied: None,
+            benchmark_comparison: None,
         };
         let r_ver = app
             .clone()
@@ -3628,6 +3587,8 @@ mod tests {
             building_summary: bs.clone(),
             location: loc.clone(),
             tiers: bad_tiers.clone(),
+            build_spec_applied: None,
+            benchmark_comparison: None,
         };
         let r_ver_bad = app
             .clone()
@@ -4558,8 +4519,137 @@ mod tests {
         assert_eq!(scope_j["report_certificate"]["verified"], true);
         assert_eq!(scope_j["report_certificate"]["all_tiers_verified"], true);
         assert_eq!(scope_j["report_certificate"]["tier_ordering_verified"], true);
+        assert_eq!(scope_j["report_certificate"]["cross_tier_consistency_verified"], true);
+        assert_eq!(scope_j["report_certificate"]["renovation_scope_verified"], true);
+        assert_eq!(scope_j["report_certificate"]["fx_conversion_verified"], true);
+        assert_eq!(scope_j["report_certificate"]["phase_conservation_verified"], true);
+        assert_eq!(
+            scope_j["report_certificate"]["theorem_ref"],
+            "BuilderCost.validateBundle_sound"
+        );
         assert_eq!(scope_j["revision_number"], 2);
         assert_eq!(scope_j["previous_revision_number"], 1);
+
+        // 2b. POST /api/report/verify verifies full renovation bundle (200 OK),
+        // and rejects both renovation foundation leakage & 1-cent 5-phase drift with 422!
+        let full_verify_req = json!({
+            "estimate_id": est_id,
+            "building_summary": scope_j["building_summary"],
+            "location": scope_j["location"],
+            "tiers": scope_j["tiers"],
+            "build_spec_applied": scope_j["build_spec_applied"],
+            "benchmark_comparison": scope_j["benchmark_comparison"]
+        });
+        let r_full_ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/report/verify")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(full_verify_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_full_ok.status(), StatusCode::OK);
+        let full_ok_j = read_body_json(r_full_ok).await;
+        assert_eq!(full_ok_j["verified"], true);
+        assert_eq!(full_ok_j["renovation_scope_verified"], true);
+        assert_eq!(full_ok_j["phase_conservation_verified"], true);
+        assert!(full_ok_j["checked_invariants"].as_array().unwrap().len() >= 14);
+
+        // Tamper 5-phase benchmark by +1 cent -> Lean 4 bundle theorem rejects with 422
+        let mut drifted_verify = full_verify_req.clone();
+        let orig_med_c = drifted_verify["benchmark_comparison"]["five_phase_breakdown"][0]["medium_cents"]
+            .as_i64()
+            .unwrap();
+        drifted_verify["benchmark_comparison"]["five_phase_breakdown"][0]["medium_cents"] =
+            json!(orig_med_c + 1);
+        let r_drift = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/report/verify")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(drifted_verify.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_drift.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let drift_j = read_body_json(r_drift).await;
+        assert_eq!(drift_j["verified"], false);
+        assert_eq!(drift_j["phase_conservation_verified"], false);
+
+        // Tamper renovation scope: inject a foundation category line across all 3 tiers
+        // while claiming foundation is existing -> Lean 4 renovation_no_foundation_leakage rejects (422)
+        let mut leaked_tiers = tiers.clone();
+        leaked_tiers.low.materials[0].category = "foundation".to_string();
+        leaked_tiers.medium.materials[0].category = "foundation".to_string();
+        leaked_tiers.high.materials[0].category = "foundation".to_string();
+        let leaked_verify = json!({
+            "estimate_id": est_id,
+            "building_summary": bs,
+            "location": loc,
+            "tiers": leaked_tiers,
+            "build_spec_applied": {
+                "project_scope": "renovation",
+                "existing_structures": ["foundation"]
+            }
+        });
+        let r_leak = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/report/verify")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(leaked_verify.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_leak.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let leak_j = read_body_json(r_leak).await;
+        assert_eq!(leak_j["verified"], false);
+        assert_eq!(leak_j["renovation_scope_verified"], false);
+
+        // Tampered SQLite revision -> restore endpoint fails closed in Lean 4 (422)
+        let tampered_id = "est-tampered-rev-1";
+        let mut tampered_tiers = tiers.clone();
+        tampered_tiers.medium.totals.grand_total_cents += 1;
+        let tampered_doc = json!({
+            "estimate_id": tampered_id,
+            "building_summary": bs,
+            "location": loc,
+            "diagram": {"filename": "tampered.pdf"},
+            "tiers": tampered_tiers,
+            "materials": tampered_tiers.medium.materials,
+            "labor": tampered_tiers.medium.labor,
+            "totals": tampered_tiers.medium.totals,
+            "lean_validation": tampered_tiers.medium.lean_validation,
+            "report_certificate": {"verified": true, "certificate_id": "L4-TAMPER", "report_sha256": "deadbeef"},
+        });
+        {
+            let store = get_store(&state.settings).unwrap();
+            assert!(store.save_estimate(&tampered_doc, "medium", 0));
+        }
+        let r_bad_restore = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/api/estimates/{tampered_id}/revisions/1/restore"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_bad_restore.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bad_restore_j = read_body_json(r_bad_restore).await;
+        assert_eq!(bad_restore_j["error"], "LEAN_VALIDATION_FAILED");
 
         // 3. POST /api/estimate/chat -> add new item + direct total update + overhead edit (Lean 4 verified + SQLite persisted)
         let chat_req = json!({

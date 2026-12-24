@@ -121,6 +121,24 @@ pub fn round_bps(amount_cents: i64, bps: i64) -> i64 {
     ((a * b + 5000) / 10000) as i64
 }
 
+/// Convert a positive FX rate (local per 1 USD) into exact integer micros for Lean 4 verification.
+pub fn fx_to_micros(fx_rate: f64) -> i64 {
+    let clean = if fx_rate.is_finite() && fx_rate > 0.0 {
+        fx_rate
+    } else {
+        1.0
+    };
+    ((clean * 1_000_000.0).round_ties_even() as i64).max(1)
+}
+
+/// Exact half-up micro-unit FX conversion matching Lean 4 `BuilderCost.roundMicros`:
+/// `(amount_cents * fx_micros + 500000) / 1000000`.
+pub fn round_micros(amount_cents: i64, fx_micros: i64) -> i64 {
+    let a = amount_cents as i128;
+    let f = fx_micros.max(1) as i128;
+    ((a * f + 500_000) / 1_000_000) as i64
+}
+
 pub fn to_milli(val: f64) -> i64 {
     ((val * 1000.0).round_ties_even() as i64).max(1)
 }
@@ -345,7 +363,9 @@ pub fn try_build_estimate_calculation(
     let overhead_cents = round_bps(subtotal_adjusted_cents, overhead_bps);
     let grand_total_cents = subtotal_adjusted_cents + overhead_cents;
     let grand_total_usd = round_dp(grand_total_cents as f64 / 100.0, 2);
-    let grand_total_local = round_dp(grand_total_usd * location.fx_rate_from_usd, 2);
+    let fx_micros = fx_to_micros(location.fx_rate_from_usd);
+    let grand_total_local_cents = round_micros(grand_total_cents, fx_micros);
+    let grand_total_local = round_dp(grand_total_local_cents as f64 / 100.0, 2);
 
     let totals = EstimateTotals {
         material_base_total_cents,

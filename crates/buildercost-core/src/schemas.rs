@@ -156,6 +156,61 @@ pub struct LeanComputedTotals {
     pub grand_total_cents: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LeanPhaseInput {
+    pub phase: String,
+    pub low_cents: i64,
+    pub medium_cents: i64,
+    pub high_cents: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LeanBundleInput {
+    pub low: LeanEstimateInput,
+    pub medium: LeanEstimateInput,
+    pub high: LeanEstimateInput,
+    pub project_scope: String,
+    #[serde(default)]
+    pub existing_structures: Vec<String>,
+    pub fx_rate_micros: i64,
+    pub low_local_cents: i64,
+    pub medium_local_cents: i64,
+    pub high_local_cents: i64,
+    #[serde(default)]
+    pub phases: Vec<LeanPhaseInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LeanBundleValidationResult {
+    pub valid: bool,
+    pub exit_code: i32,
+    #[serde(default = "default_lean_version")]
+    pub lean_version: String,
+    #[serde(default = "default_bundle_theorem_ref")]
+    pub theorem_ref: String,
+    #[serde(default)]
+    pub checked_invariants: Vec<String>,
+    #[serde(default)]
+    pub errors: Vec<String>,
+    pub low_result: ValidationResult,
+    pub medium_result: ValidationResult,
+    pub high_result: ValidationResult,
+    #[serde(default)]
+    pub tier_ordering_verified: bool,
+    #[serde(default)]
+    pub cross_tier_consistency_verified: bool,
+    #[serde(default)]
+    pub renovation_scope_verified: bool,
+    #[serde(default)]
+    pub fx_conversion_verified: bool,
+    #[serde(default)]
+    pub phase_conservation_verified: bool,
+}
+
+fn default_bundle_theorem_ref() -> String {
+    "BuilderCost.validateBundle_sound".to_string()
+}
+
 fn default_lean_version() -> String {
     "4.36.0".to_string()
 }
@@ -1209,6 +1264,16 @@ pub struct ReportCertificate {
     pub all_tiers_verified: bool,
     pub tier_ordering_verified: bool,
     #[serde(default)]
+    pub cross_tier_consistency_verified: bool,
+    #[serde(default)]
+    pub renovation_scope_verified: bool,
+    #[serde(default)]
+    pub fx_conversion_verified: bool,
+    #[serde(default)]
+    pub phase_conservation_verified: bool,
+    #[serde(default)]
+    pub checked_invariants: Vec<String>,
+    #[serde(default)]
     pub tier_results: BTreeMap<String, ValidationResult>,
     #[serde(default)]
     pub errors: Vec<String>,
@@ -1220,6 +1285,10 @@ pub struct ReportVerifyRequest {
     pub building_summary: BuildingSummary,
     pub location: LocationResponse,
     pub tiers: EstimateTiers,
+    #[serde(default)]
+    pub build_spec_applied: Option<BuildSpecOptions>,
+    #[serde(default)]
+    pub benchmark_comparison: Option<BenchmarkComparison>,
 }
 
 fn default_medium_str() -> String {
@@ -1499,6 +1568,12 @@ pub struct BenchmarkPhaseBreakdown {
     pub low_usd: f64,
     pub medium_usd: f64,
     pub high_usd: f64,
+    #[serde(default)]
+    pub low_cents: i64,
+    #[serde(default)]
+    pub medium_cents: i64,
+    #[serde(default)]
+    pub high_cents: i64,
     pub share_of_total_pct: f64,
 }
 

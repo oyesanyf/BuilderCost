@@ -2740,6 +2740,63 @@ pub fn build_certified_excel_workbook(
         r += 1;
     }
 
+    r += 1;
+    r = style_section_header(
+        &mut ws_audit,
+        r,
+        8,
+        "Lean 4 Kernel-Checked Full-Accuracy Bundle Theorems (BuilderCost.validateBundle_sound)",
+    )?;
+    let bundle_checks: &[(&str, bool, &str)] = &[
+        (
+            "All 3 Tiers Exact Cent Arithmetic & Bounds",
+            cert.all_tiers_verified,
+            "Exact half-up roundMilli/roundBps, canonical categories, dims, overhead <= 50%",
+        ),
+        (
+            "Cross-Tier Parameter Invariance",
+            cert.cross_tier_consistency_verified,
+            "Low, Medium & High share identical geometry, multipliers, overhead & line counts",
+        ),
+        (
+            "Multi-Tier & Per-Line Monotonicity",
+            cert.tier_ordering_verified,
+            "Low <= Medium <= High proved across totals and every material/labor line",
+        ),
+        (
+            "Renovation Scope Zero-Cost-Leakage",
+            cert.renovation_scope_verified,
+            "Excluded existing baseline CSI categories mathematically absent across all tiers",
+        ),
+        (
+            "FX Local-Currency Exactness",
+            cert.fx_conversion_verified,
+            "Local totals match roundMicros(grand_total_cents, fx_rate_micros) bit-for-bit",
+        ),
+        (
+            "5-Phase Benchmark Cent Conservation",
+            cert.phase_conservation_verified,
+            "Sum of 5 construction phases equals Low/Medium/High grand totals to the exact cent",
+        ),
+    ];
+    for &(label, passed, detail) in bundle_checks {
+        let p_fmt = cell_border_fmt()
+            .set_font_name("Calibri")
+            .set_font_size(10)
+            .set_bold()
+            .set_font_color(Color::RGB(if passed { GREEN_TXT } else { RED_TXT }));
+        let d_fmt = cell_border_fmt().set_font_name("Calibri").set_font_size(10);
+        ws_audit.write_string_with_format(r0(r), c0(1), label, &k_lbl_fmt)?;
+        ws_audit.write_string_with_format(
+            r0(r),
+            c0(2),
+            if passed { "PROVED" } else { "FAILED" },
+            &p_fmt,
+        )?;
+        ws_audit.merge_range(r0(r), c0(3), r0(r), c0(8), detail, &d_fmt)?;
+        r += 1;
+    }
+
     if let Some(rl) = rl_learning.as_ref().filter(|v| v.is_object()) {
         r += 1;
         r = style_section_header(
