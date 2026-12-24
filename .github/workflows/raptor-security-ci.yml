@@ -32,7 +32,7 @@ jobs:
       actions: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -123,7 +123,7 @@ jobs:
         language: ["rust", "javascript-typescript"]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Rust stable toolchain
         if: matrix.language == 'rust'
@@ -146,7 +146,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Verify Zero 'sorry' in Lean 4 Formal Proofs
         run: |
@@ -192,7 +192,7 @@ jobs:
     needs: [raptor-security-scan, lean4-formal-proof-and-tests]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
