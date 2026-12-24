@@ -141,6 +141,13 @@
   const diagramPdfNotice = document.getElementById('diagram-pdf-notice');
   const diagramQualityBadge = document.getElementById('diagram-quality-badge');
   const diagramAddressBanner = document.getElementById('diagram-address-banner');
+  const scopeOfWorkInput = document.getElementById('scope-of-work-input');
+  const scopeFileInput = document.getElementById('scope-file-input');
+  const scopeFileBtn = document.getElementById('scope-file-btn');
+  const scopeFileClearBtn = document.getElementById('scope-file-clear-btn');
+  const scopeFileName = document.getElementById('scope-file-name');
+  const analyzeScopeBtn = document.getElementById('analyze-scope-btn');
+  const diagramScopeBanner = document.getElementById('diagram-scope-banner');
 
   const locationInput = document.getElementById('location-input');
   const useDiagramAddressInput = document.getElementById('use-diagram-address-input');
@@ -154,6 +161,36 @@
   const geocodeLabMult = document.getElementById('geocode-lab-mult');
   const geocodeFx = document.getElementById('geocode-fx');
   const locationChips = document.querySelectorAll('.chip[data-location]');
+  const scopeAutoBtn = document.getElementById('scope-auto-btn');
+  const scopeNewBuildBtn = document.getElementById('scope-new-build-btn');
+  const scopeRenovationBtn = document.getElementById('scope-renovation-btn');
+  const projectScopeBadge = document.getElementById('project-scope-badge');
+  const projectScopeHint = document.getElementById('project-scope-hint');
+  const existingStructuresPanel = document.getElementById('existing-structures-panel');
+  const existingStructureCheckboxes = document.querySelectorAll('input[name="existing_structure"]');
+  const renoPresetButtons = document.querySelectorAll('.reno-preset-btn[data-reno-preset]');
+  const resetRenovationDefaultsBtn = document.getElementById('reset-renovation-defaults-btn');
+  const applyScopeLiveBtn = document.getElementById('apply-scope-live-btn');
+
+  const resultsScopeBar = document.getElementById('results-scope-bar');
+  const resultsScopePill = document.getElementById('results-scope-pill');
+  const resultsScopeSummary = document.getElementById('results-scope-summary');
+  const resultsRenovationBtn = document.getElementById('results-renovation-btn');
+  const resultsNewBuildBtn = document.getElementById('results-new-build-btn');
+  const resultsOpenChatBtn = document.getElementById('results-open-chat-btn');
+  const summaryProjectScope = document.getElementById('summary-project-scope');
+  const summaryScopeOfWork = document.getElementById('summary-scope-of-work');
+
+  const estimateChatCard = document.getElementById('estimate-chat-card');
+  const chatEngineTag = document.getElementById('chat-engine-tag');
+  const chatMsgCountTag = document.getElementById('chat-msg-count-tag');
+  const chatClearBtn = document.getElementById('chat-clear-btn');
+  const chatQuickChips = document.querySelectorAll('.chat-quick-chip[data-chat-prompt]');
+  const chatMessagesLog = document.getElementById('chat-messages-log');
+  const estimateChatForm = document.getElementById('estimate-chat-form');
+  const chatInput = document.getElementById('chat-input');
+  const chatStatusText = document.getElementById('chat-status-text');
+  const chatSendBtn = document.getElementById('chat-send-btn');
 
   const structureTypeSelect = document.getElementById('structure-type-select');
   const rebarSpecSelect = document.getElementById('rebar-spec-select');
@@ -315,6 +352,8 @@
   const rlFeedbackMsg = document.getElementById('rl-feedback-msg');
 
   let selectedFile = null;
+  let selectedScopeFile = null;
+  let lastScopeAnalysis = null;
   let elapsedTimer = null;
   let lastEstimateData = null;
   let activeTierKey = 'medium';
@@ -325,6 +364,42 @@
   let showingRoomCodesOverlay = true;
   let expandedCardEl = null;
   let sessionHistory = [];
+  let selectedProjectScope = 'auto';
+  let currentChatHistory = [];
+  let chatInFlight = false;
+  let scopeUpdateInFlight = false;
+  const DEFAULT_RENOVATION_STRUCTURES = [
+    'foundation',
+    'structural_frame',
+    'roof_structure',
+    'exterior_shell',
+    'site_utilities',
+    'vertical_hardscape',
+  ];
+  const RENO_PRESETS = {
+    light: [
+      'foundation',
+      'structural_frame',
+      'roof_structure',
+      'exterior_shell',
+      'site_utilities',
+      'vertical_hardscape',
+      'windows_doors',
+      'mep_roughin',
+    ],
+    major: DEFAULT_RENOVATION_STRUCTURES,
+    gut: ['foundation', 'structural_frame', 'site_utilities'],
+  };
+  const EXISTING_STRUCTURE_LABELS = {
+    foundation: 'Foundation, Slab & Waterproofing',
+    structural_frame: 'Structural Shell & Walls',
+    roof_structure: 'Roof Deck & Shingles',
+    exterior_shell: 'Exterior Cladding & WRB',
+    site_utilities: 'Earthwork, Utility Taps & Impact Fees',
+    vertical_hardscape: 'Stairs, Chimneys & Hardscape',
+    windows_doors: 'Existing Windows & Doors',
+    mep_roughin: 'Core MEP Trunks & Stacks',
+  };
   const agreedMaterials = new Set();
   const agreedLabor = new Set();
   let agreementAutosaveTimer = null;
@@ -436,6 +511,9 @@
         layoutExpanded: document.documentElement.dataset.layout === 'expanded',
         location: locationInput?.value || 'Austin, TX, USA',
         displayCurrency: currencySelect?.value || 'AUTO',
+        projectScope: selectedProjectScope,
+        existingStructures: getSelectedExistingStructures(),
+        scopeOfWork: scopeOfWorkInput?.value || '',
         overheadPct: overheadPctInput?.value || '15',
         allowLivePricing: Boolean(allowLivePricingInput?.checked ?? true),
         useDiagramAddress: Boolean(useDiagramAddressInput?.checked ?? true),
@@ -657,6 +735,16 @@
       }
       if (s.location && locationInput) locationInput.value = s.location;
       if (s.displayCurrency && currencySelect) currencySelect.value = s.displayCurrency;
+      if (s.projectScope) {
+        setProjectScopeUi(
+          s.projectScope,
+          Array.isArray(s.existingStructures) ? s.existingStructures : DEFAULT_RENOVATION_STRUCTURES,
+          { syncCheckboxes: true }
+        );
+      }
+      if (typeof s.scopeOfWork === 'string' && scopeOfWorkInput) {
+        scopeOfWorkInput.value = s.scopeOfWork;
+      }
       if (s.overheadPct && overheadPctInput) overheadPctInput.value = s.overheadPct;
       if (typeof s.allowLivePricing === 'boolean' && allowLivePricingInput) allowLivePricingInput.checked = s.allowLivePricing;
       if (typeof s.useDiagramAddress === 'boolean' && useDiagramAddressInput) useDiagramAddressInput.checked = s.useDiagramAddress;
@@ -706,6 +794,8 @@
     collapseExpandedCard();
     setResultsExpandedLayout(false, { persist: false });
     selectedFile = null;
+    selectedScopeFile = null;
+    lastScopeAnalysis = null;
     lastEstimateData = null;
     activeTierKey = 'medium';
     activeMaterialFilter = 'all';
@@ -733,11 +823,28 @@
     if (diagramPdfNotice) diagramPdfNotice.hidden = true;
     if (diagramQualityBadge) diagramQualityBadge.hidden = true;
     if (diagramAddressBanner) diagramAddressBanner.hidden = true;
+    if (diagramScopeBanner) {
+      diagramScopeBanner.textContent = '';
+      diagramScopeBanner.hidden = true;
+    }
+    if (scopeOfWorkInput) scopeOfWorkInput.value = '';
+    if (scopeFileInput) scopeFileInput.value = '';
+    if (scopeFileName) {
+      scopeFileName.textContent = '';
+      scopeFileName.hidden = true;
+    }
+    if (scopeFileClearBtn) scopeFileClearBtn.hidden = true;
     if (geocodePreviewCard) geocodePreviewCard.hidden = true;
 
     if (locationInput) locationInput.value = 'Austin, TX, USA';
     locationChips.forEach((c) => c.classList.toggle('chip-active', c.dataset.location === 'Austin, TX, USA'));
     if (currencySelect) currencySelect.value = 'AUTO';
+    setProjectScopeUi('auto', DEFAULT_RENOVATION_STRUCTURES, { syncCheckboxes: true });
+    currentChatHistory = [];
+    if (resultsScopeBar) resultsScopeBar.hidden = true;
+    if (estimateChatCard) estimateChatCard.hidden = true;
+    if (chatMessagesLog) chatMessagesLog.textContent = '';
+    if (chatInput) chatInput.value = '';
     if (overheadPctInput) overheadPctInput.value = '15';
     if (allowLivePricingInput) allowLivePricingInput.checked = true;
     if (useDiagramAddressInput) useDiagramAddressInput.checked = true;
@@ -759,6 +866,10 @@
     setProviderMode('ollama');
 
     if (resultsDashboard) resultsDashboard.hidden = true;
+    if (resultsScopeBar) resultsScopeBar.hidden = true;
+    if (estimateChatCard) estimateChatCard.hidden = true;
+    currentChatHistory = [];
+    if (chatMessagesLog) chatMessagesLog.textContent = '';
     if (emptyState) emptyState.hidden = false;
     if (roomScheduleCard) roomScheduleCard.hidden = true;
     if (benchmarkCard) benchmarkCard.hidden = true;
@@ -980,10 +1091,70 @@
     inspectUploadedDiagram(file);
   }
 
-  async function inspectUploadedDiagram(file) {
+  function renderScopeAnalysisBanner(sa) {
+    if (!diagramScopeBanner) return;
+    lastScopeAnalysis = sa || null;
+    if (!sa || typeof sa !== 'object') {
+      diagramScopeBanner.hidden = true;
+      return;
+    }
+    const isReno = sa.detected_project_scope === 'renovation';
+    const existing = Array.isArray(sa.detected_existing_structures) ? sa.detected_existing_structures : [];
+    const replaces = Array.isArray(sa.explicit_replace_structures) ? sa.explicit_replace_structures : [];
+    const items = Array.isArray(sa.detected_work_items) ? sa.detected_work_items : [];
+    const cues = Array.isArray(sa.detected_scope_cues) ? sa.detected_scope_cues : [];
+
+    if (!isReno && items.length === 0 && cues.length === 0 && !sa.user_scope_of_work_text) {
+      diagramScopeBanner.hidden = true;
+      return;
+    }
+
+    const parts = [];
+    if (sa.plan_layer_summary) {
+      parts.push(sa.plan_layer_summary);
+    } else {
+      parts.push(
+        isReno
+          ? `Plan & Scope Detected: RENOVATION (${(sa.scope_confidence || 'medium').toUpperCase()})`
+          : `Plan & Scope Detected: NEW CONSTRUCTION (${(sa.scope_confidence || 'medium').toUpperCase()})`
+      );
+      if (existing.length) {
+        parts.push(`Existing In Place: ${existing.map((k) => EXISTING_STRUCTURE_LABELS[k] || k).join(', ')}`);
+      }
+      if (replaces.length) {
+        parts.push(`Replace / New: ${replaces.map((k) => EXISTING_STRUCTURE_LABELS[k] || k).join(', ')}`);
+      }
+    }
+    if (items.length) {
+      parts.push(`Scope Deliverables: ${items.slice(0, 4).join(', ')}`);
+    }
+    diagramScopeBanner.textContent = parts.join(' · ');
+    diagramScopeBanner.hidden = false;
+
+    // If user is in Auto mode and Plan + Scope indicate Renovation, surface the detected existing structures
+    if (isReno && selectedProjectScope === 'auto') {
+      setProjectScopeUi('renovation', existing.length ? existing : DEFAULT_RENOVATION_STRUCTURES, {
+        syncCheckboxes: true,
+      });
+    }
+  }
+
+  async function inspectUploadedDiagram(file, opts = {}) {
+    if (!file) return;
+    const isRaster = !/\.pdf$/i.test(file.name || '');
+    const runVision = opts.runVision === true || isRaster;
     try {
       const fd = new FormData();
       fd.append('diagram', file);
+      if (scopeOfWorkInput?.value?.trim()) {
+        fd.append('scope_of_work', scopeOfWorkInput.value.trim());
+      }
+      if (selectedScopeFile) {
+        fd.append('scope_file', selectedScopeFile);
+      }
+      if (runVision) {
+        fd.append('run_vision', 'true');
+      }
       const res = await fetch('/api/diagram/inspect', { method: 'POST', body: fd });
       if (!res.ok) return;
       const info = await res.json().catch(() => null);
@@ -1014,6 +1185,9 @@
           locationInput.value = info.detected_address;
           locationChips.forEach((c) => c.classList.remove('chip-active'));
         }
+      }
+      if (info.scope_analysis) {
+        renderScopeAnalysisBanner(info.scope_analysis);
       }
     } catch {
       // Non-fatal preview enhancement check
@@ -2225,6 +2399,7 @@
           building_summary: lastEstimateData.building_summary,
           location: lastEstimateData.location,
           tiers: lastEstimateData.tiers,
+          build_spec_applied: lastEstimateData.build_spec_applied || null,
           material_edits: matEditsPayload,
           labor_edits: labEditsPayload,
           teach_rl: recalcTeachRlCheckbox ? Boolean(recalcTeachRlCheckbox.checked) : true,
@@ -2539,6 +2714,7 @@
           building_summary: lastEstimateData.building_summary,
           location: lastEstimateData.location,
           tiers: lastEstimateData.tiers,
+          build_spec_applied: lastEstimateData.build_spec_applied || null,
           diagram: lastEstimateData.diagram || null,
           benchmark_comparison: lastEstimateData.benchmark_comparison || null,
           rl_learning: lastEstimateData.rl_learning || null,
@@ -2680,12 +2856,556 @@
         return { label: 'Initial', cls: 'history-ev-initial' };
       case 'price_edit':
         return { label: 'Price Edit', cls: 'history-ev-edit' };
+      case 'renovation_mode':
+        return { label: 'Renovation', cls: 'history-ev-initial' };
+      case 'scope_change':
+        return { label: 'Scope', cls: 'history-ev-edit' };
+      case 'chat_edit':
+        return { label: 'Chat Edit', cls: 'history-ev-restore' };
       case 'restored_revision':
         return { label: 'Restored', cls: 'history-ev-restore' };
       case 'reverified':
         return { label: 'Verified', cls: 'history-ev-verify' };
       default:
         return { label: eventType || 'Saved', cls: 'history-ev-verify' };
+    }
+  }
+
+  function getSelectedExistingStructures() {
+    const checked = [];
+    existingStructureCheckboxes.forEach((cb) => {
+      if (cb.checked && cb.value) checked.push(cb.value);
+    });
+    return checked;
+  }
+
+  function formatProjectScopeSummary(spec) {
+    if (spec && spec.project_scope === 'renovation') {
+      const list = Array.isArray(spec.existing_structures) && spec.existing_structures.length
+        ? spec.existing_structures
+        : DEFAULT_RENOVATION_STRUCTURES;
+      const labels = list.map((k) => EXISTING_STRUCTURE_LABELS[k] || k);
+      return `Renovation — ${labels.length} major existing structure${labels.length === 1 ? '' : 's'} already in place (${labels.join(', ')}).`;
+    }
+    return 'Full ground-up New Construction (all structural, foundation, shell & site systems included).';
+  }
+
+  function setProjectScopeUi(scope, existingStructures = null, opts = {}) {
+    const norm = scope === 'renovation' ? 'renovation' : (scope === 'new_build' ? 'new_build' : 'auto');
+    selectedProjectScope = norm;
+    const isReno = norm === 'renovation';
+    const isAuto = norm === 'auto';
+
+    if (scopeAutoBtn) {
+      scopeAutoBtn.classList.toggle('active', isAuto);
+      scopeAutoBtn.setAttribute('aria-pressed', String(isAuto));
+    }
+    if (scopeNewBuildBtn) {
+      scopeNewBuildBtn.classList.toggle('active', norm === 'new_build');
+      scopeNewBuildBtn.setAttribute('aria-pressed', String(norm === 'new_build'));
+    }
+    if (scopeRenovationBtn) {
+      scopeRenovationBtn.classList.toggle('active', isReno);
+      scopeRenovationBtn.setAttribute('aria-pressed', String(isReno));
+    }
+    if (projectScopeBadge) {
+      projectScopeBadge.textContent = isReno ? 'Renovation' : (isAuto ? 'Auto (Plan & Scope)' : 'New Build');
+      projectScopeBadge.className = `tag mono ${isReno ? 'tag-teal' : (isAuto ? 'tag-violet' : 'tag-blue')}`;
+    }
+    if (projectScopeHint) {
+      projectScopeHint.innerHTML = isReno
+        ? '<strong>Renovation Mode:</strong> Assumes checked major structures are already in place and focuses costs on remodel, finishes, MEP updates &amp; selective demolition.'
+        : (isAuto
+          ? '<strong>Auto Mode:</strong> Inspects both the architectural plan &amp; Scope of Work to detect existing structures. Click <strong>Renovation</strong> anytime to assume major structures are in place.'
+          : 'New Construction prices a ground-up build. Click <strong>Renovation</strong> when major structures are already in place.');
+    }
+    if (existingStructuresPanel) {
+      existingStructuresPanel.hidden = !isReno;
+    }
+    if (opts.syncCheckboxes !== false && Array.isArray(existingStructures)) {
+      const activeSet = new Set(existingStructures.length ? existingStructures : DEFAULT_RENOVATION_STRUCTURES);
+      existingStructureCheckboxes.forEach((cb) => {
+        cb.checked = activeSet.has(cb.value);
+      });
+    }
+    if (applyScopeLiveBtn) {
+      applyScopeLiveBtn.hidden = !(isReno && Boolean(lastEstimateData?.estimate_id));
+    }
+  }
+
+  function renderResultsScopeBar(data) {
+    if (!resultsScopeBar) return;
+    if (!data || !data.estimate_id) {
+      resultsScopeBar.hidden = true;
+      return;
+    }
+    const spec = data.build_spec_applied || null;
+    const isReno = spec?.project_scope === 'renovation';
+    const existingList = isReno
+      ? (Array.isArray(spec.existing_structures) && spec.existing_structures.length ? spec.existing_structures : DEFAULT_RENOVATION_STRUCTURES)
+      : [];
+
+    resultsScopeBar.hidden = false;
+    if (resultsScopePill) {
+      resultsScopePill.textContent = isReno
+        ? `RENOVATION · ${existingList.length} IN PLACE`
+        : 'NEW CONSTRUCTION';
+      resultsScopePill.className = `tag mono ${isReno ? 'tag-teal' : 'tag-blue'}`;
+    }
+    if (resultsScopeSummary) {
+      resultsScopeSummary.textContent = formatProjectScopeSummary(spec);
+    }
+    if (summaryProjectScope) {
+      summaryProjectScope.textContent = isReno
+        ? `Renovation (${existingList.map((k) => EXISTING_STRUCTURE_LABELS[k] || k).join(', ')} in place)`
+        : 'New Construction (Full Ground-Up)';
+    }
+    if (summaryScopeOfWork) {
+      const sa = data.diagram?.scope_analysis || null;
+      const sow = (spec?.scope_of_work || sa?.user_scope_of_work_text || '').trim();
+      const workItems = Array.isArray(sa?.detected_work_items) ? sa.detected_work_items : [];
+      if (sow) {
+        summaryScopeOfWork.textContent = sow.length > 220 ? `${sow.slice(0, 220)}…` : sow;
+      } else if (workItems.length) {
+        summaryScopeOfWork.textContent = `Plan deliverables: ${workItems.join(', ')}`;
+      } else {
+        summaryScopeOfWork.textContent = 'Derived from architectural plan';
+      }
+    }
+    if (resultsRenovationBtn) {
+      resultsRenovationBtn.hidden = isReno;
+    }
+    if (resultsNewBuildBtn) {
+      resultsNewBuildBtn.hidden = !isReno;
+    }
+    if (applyScopeLiveBtn) {
+      applyScopeLiveBtn.hidden = !(selectedProjectScope === 'renovation' && Boolean(data.estimate_id));
+    }
+  }
+
+  async function applyScopeToCurrentEstimate(targetScope, existingStructures, triggerBtn = null) {
+    if (!lastEstimateData || !lastEstimateData.tiers || scopeUpdateInFlight) return;
+    scopeUpdateInFlight = true;
+    const normScope = targetScope === 'renovation' ? 'renovation' : 'new_build';
+    const finalExisting = normScope === 'renovation'
+      ? (Array.isArray(existingStructures) && existingStructures.length ? existingStructures : DEFAULT_RENOVATION_STRUCTURES)
+      : [];
+
+    const origLabel = triggerBtn ? triggerBtn.textContent : '';
+    const btns = [resultsRenovationBtn, resultsNewBuildBtn, applyScopeLiveBtn].filter(Boolean);
+    btns.forEach((b) => { b.disabled = true; });
+    if (triggerBtn) triggerBtn.textContent = normScope === 'renovation' ? 'Applying Renovation...' : 'Switching to New Build...';
+    clearFormError();
+
+    try {
+      const res = await fetch('/api/estimate/scope', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          estimate_id: lastEstimateData.estimate_id,
+          project_scope: normScope,
+          existing_structures: finalExisting,
+          scope_of_work: lastEstimateData.build_spec_applied?.scope_of_work || scopeOfWorkInput?.value?.trim() || '',
+          active_tier: activeTierKey,
+          building_summary: lastEstimateData.building_summary,
+          location: lastEstimateData.location,
+          tiers: lastEstimateData.tiers,
+          build_spec_applied: lastEstimateData.build_spec_applied || null,
+          permit_specs: lastEstimateData.diagram?.permit_specs || null,
+          scope_analysis: lastEstimateData.diagram?.scope_analysis || null,
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.message || payload.detail || `Scope update failed (HTTP ${res.status})`);
+      }
+
+      pendingMaterialEdits.clear();
+      pendingLaborEdits.clear();
+      lastEstimateData = {
+        ...lastEstimateData,
+        build_spec_applied: payload.build_spec_applied,
+        building_summary: payload.building_summary,
+        location: payload.location,
+        tiers: payload.tiers,
+        materials: payload.materials,
+        labor: payload.labor,
+        totals: payload.totals,
+        lean_validation: payload.lean_validation,
+        report_certificate: payload.report_certificate,
+        benchmark_comparison: payload.benchmark_comparison || lastEstimateData.benchmark_comparison,
+      };
+      setProjectScopeUi(normScope, payload.existing_structures || finalExisting, { syncCheckboxes: true });
+      renderResultsScopeBar(lastEstimateData);
+      renderTierComparisonBar(lastEstimateData);
+      renderActiveTierView(lastEstimateData);
+      renderBenchmarkPanel(lastEstimateData);
+      if (leanCertId) leanCertId.textContent = payload.report_certificate?.certificate_id || '--';
+      if (leanCertHash && payload.report_certificate?.report_sha256) {
+        leanCertHash.textContent = `${payload.report_certificate.report_sha256.slice(0, 16)}…`;
+      }
+      persistSessionState();
+      refreshPersistenceStatus();
+
+      if (recalcStatusBanner) {
+        const beforeTxt = formatDisplayMoney(payload.before_grand_total_usd || 0, lastEstimateData.location || {});
+        const afterTxt = formatDisplayMoney(payload.after_grand_total_usd || 0, lastEstimateData.location || {});
+        const revTag = payload.revision_number ? ` · Saved as SQLite Rev #${payload.revision_number}` : '';
+        const modeTitle = normScope === 'renovation'
+          ? 'Renovation Mode applied (major structures assumed in place)'
+          : 'Switched back to New Construction (full build)';
+        recalcStatusBanner.textContent = `✓ ${modeTitle} & Lean 4 verified · ${activeTierKey.toUpperCase()} Total: ${beforeTxt} → ${afterTxt}${revTag}.`;
+        recalcStatusBanner.hidden = false;
+      }
+      if (sessionStatusBadge) {
+        sessionStatusBadge.textContent = normScope === 'renovation' ? 'Renovation Scope Saved' : 'New Build Scope Saved';
+        sessionStatusBadge.hidden = false;
+      }
+    } catch (err) {
+      showFormError(`Project scope update failed: ${err.message}`);
+    } finally {
+      scopeUpdateInFlight = false;
+      btns.forEach((b) => { b.disabled = false; });
+      if (triggerBtn) triggerBtn.textContent = origLabel;
+      renderResultsScopeBar(lastEstimateData);
+    }
+  }
+
+  function renderChatHistory(messages) {
+    if (!chatMessagesLog) return;
+    const list = Array.isArray(messages) ? messages : [];
+    currentChatHistory = list;
+    chatMessagesLog.textContent = '';
+
+    if (chatMsgCountTag) {
+      chatMsgCountTag.textContent = list.length === 0
+        ? 'Ready'
+        : `${list.length} ${list.length === 1 ? 'message' : 'messages'}`;
+    }
+
+    if (list.length === 0) {
+      const welcome = document.createElement('div');
+      welcome.className = 'chat-bubble chat-bubble-assistant';
+      const head = document.createElement('div');
+      head.className = 'chat-bubble-head';
+      const who = document.createElement('strong');
+      who.textContent = 'BuilderCost Assistant';
+      const badge = document.createElement('span');
+      badge.className = 'mono';
+      badge.textContent = 'Lean 4 Verified Edits';
+      head.append(who, badge);
+
+      const txt = document.createElement('div');
+      txt.className = 'chat-bubble-text';
+      txt.textContent =
+        'Tell me any edit to update this estimate live — I know your Plan, Scope of Work, and every line item:\n'
+        + '• Direct costs: "Set kitchen cabinets total to $18,000", "Set drywall price to $16", "Target grand total $280k"\n'
+        + '• Remove items: "Remove foundation, framing, and roofing" or "Remove excavation labor"\n'
+        + '• Add new stuff: "Add a new bathroom", "Add 300 sqft composite deck", "Add 15 recessed lights at $125"\n'
+        + '• Scope & edits: "Switch to renovation mode", "Keep existing roof", "Change location to Miami, FL", "Set overhead to 12%"';
+      welcome.append(head, txt);
+      chatMessagesLog.appendChild(welcome);
+      return;
+    }
+
+    const loc = lastEstimateData?.location || {};
+    for (const msg of list) {
+      const isUser = msg.role === 'user';
+      const bubble = document.createElement('div');
+      bubble.className = `chat-bubble ${isUser ? 'chat-bubble-user' : 'chat-bubble-assistant'}`;
+      bubble.dataset.testid = isUser ? 'chat-msg-user' : 'chat-msg-assistant';
+
+      const head = document.createElement('div');
+      head.className = 'chat-bubble-head';
+      const who = document.createElement('strong');
+      who.textContent = isUser ? 'You' : 'BuilderCost Assistant';
+      const meta = document.createElement('span');
+      meta.className = 'mono';
+      const ts = msg.created_at_utc ? formatLocalTimestamp(msg.created_at_utc) : '';
+      const eng = (!isUser && msg.engine_used && msg.engine_used !== 'deterministic_engine')
+        ? `${msg.engine_used.toUpperCase()} · `
+        : '';
+      meta.textContent = `${eng}${ts}`;
+      head.append(who, meta);
+
+      const textEl = document.createElement('div');
+      textEl.className = 'chat-bubble-text';
+      textEl.textContent = msg.text || '';
+      bubble.append(head, textEl);
+
+      const changes = Array.isArray(msg.changes_applied) ? msg.changes_applied : [];
+      if (!isUser && changes.length > 0) {
+        const chipsWrap = document.createElement('div');
+        chipsWrap.className = 'chat-changes-list';
+        for (const ch of changes) {
+          const sp = document.createElement('span');
+          sp.className = 'chat-change-chip';
+          sp.textContent = `✓ ${ch}`;
+          chipsWrap.appendChild(sp);
+        }
+        bubble.appendChild(chipsWrap);
+      }
+
+      if (!isUser && Number.isFinite(Number(msg.before_grand_total_usd)) && Number.isFinite(Number(msg.after_grand_total_usd))) {
+        const beforeUsd = Number(msg.before_grand_total_usd);
+        const afterUsd = Number(msg.after_grand_total_usd);
+        const delta = afterUsd - beforeUsd;
+        const pct = beforeUsd > 0.01 ? (delta / beforeUsd) * 100 : 0;
+
+        const footer = document.createElement('div');
+        footer.className = 'chat-bubble-footer mono';
+
+        const deltaEl = document.createElement('span');
+        deltaEl.className = `chat-delta-pill ${delta < -0.01 ? 'delta-down' : (delta > 0.01 ? 'delta-up' : '')}`;
+        const pctTxt = `${delta >= 0 ? '+' : ''}${pct.toFixed(1)}%`;
+        const revTxt = msg.revision_number ? ` · Rev #${msg.revision_number}` : '';
+        deltaEl.textContent = `${formatDisplayMoney(beforeUsd, loc)} → ${formatDisplayMoney(afterUsd, loc)} (${pctTxt})${revTxt}`;
+        footer.appendChild(deltaEl);
+
+        if (msg.previous_revision_number && lastEstimateData?.estimate_id) {
+          const undoBtn = document.createElement('button');
+          undoBtn.type = 'button';
+          undoBtn.className = 'btn btn-ghost btn-xs';
+          undoBtn.textContent = `Undo (Restore #${msg.previous_revision_number})`;
+          undoBtn.dataset.testid = `chat-undo-rev-${msg.previous_revision_number}`;
+          undoBtn.addEventListener('click', () => {
+            restoreRevisionFromSqlite(lastEstimateData.estimate_id, msg.previous_revision_number, undoBtn);
+          });
+          footer.appendChild(undoBtn);
+        }
+        bubble.appendChild(footer);
+      }
+
+      chatMessagesLog.appendChild(bubble);
+    }
+
+    chatMessagesLog.scrollTop = chatMessagesLog.scrollHeight;
+  }
+
+  async function loadEstimateChatHistory(estimateId) {
+    if (!estimateId) {
+      renderChatHistory([]);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/estimates/${encodeURIComponent(estimateId)}/chat`);
+      if (res.ok) {
+        const data = await res.json();
+        if (lastEstimateData?.estimate_id === estimateId && Array.isArray(data.messages)) {
+          renderChatHistory(data.messages);
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async function sendEstimateChatMessage(rawText) {
+    if (!lastEstimateData || !lastEstimateData.tiers || chatInFlight) return;
+    const message = String(rawText || '').trim();
+    if (!message) {
+      chatInput?.focus();
+      return;
+    }
+
+    chatInFlight = true;
+    if (chatSendBtn) {
+      chatSendBtn.disabled = true;
+      chatSendBtn.textContent = 'Updating...';
+    }
+    if (chatStatusText) {
+      chatStatusText.textContent = 'Applying changes, recalculating & verifying in Lean 4...';
+    }
+    clearFormError();
+
+    // Optimistically display user message immediately
+    const optimisticList = [
+      ...currentChatHistory,
+      {
+        message_id: Date.now(),
+        estimate_id: lastEstimateData.estimate_id,
+        created_at_utc: new Date().toISOString(),
+        role: 'user',
+        text: message,
+        changes_applied: [],
+      },
+    ];
+    renderChatHistory(optimisticList);
+    if (chatInput) chatInput.value = '';
+
+    const provider = providerSelect?.value || 'ollama';
+    const aiApiKey = provider !== 'ollama' ? (paidApiKeyInput?.value?.trim() || '') : '';
+    const aiModel = provider !== 'ollama' ? (paidModelInput?.value?.trim() || '') : '';
+    const aiBaseUrl = provider !== 'ollama' ? (paidBaseUrlInput?.value?.trim() || '') : '';
+
+    try {
+      const res = await fetch('/api/estimate/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          estimate_id: lastEstimateData.estimate_id,
+          message,
+          active_tier: activeTierKey,
+          building_summary: lastEstimateData.building_summary,
+          location: lastEstimateData.location,
+          tiers: lastEstimateData.tiers,
+          build_spec_applied: lastEstimateData.build_spec_applied || null,
+          permit_specs: lastEstimateData.diagram?.permit_specs || null,
+          scope_of_work: lastEstimateData.build_spec_applied?.scope_of_work || lastEstimateData.diagram?.scope_analysis?.user_scope_of_work_text || scopeOfWorkInput?.value?.trim() || '',
+          plan_notes: lastEstimateData.diagram?.scope_analysis?.plan_notes_excerpt || lastEstimateData.building_summary?.vision_notes || '',
+          room_schedule: lastEstimateData.diagram?.room_schedule || [],
+          scope_analysis: lastEstimateData.diagram?.scope_analysis || null,
+          ai_provider: provider,
+          ai_api_key: aiApiKey,
+          ai_model: aiModel,
+          ai_base_url: aiBaseUrl,
+          teach_rl: recalcTeachRlCheckbox ? Boolean(recalcTeachRlCheckbox.checked) : true,
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.message || payload.detail || `Chat update failed (HTTP ${res.status})`);
+      }
+
+      if (payload.updated) {
+        pendingMaterialEdits.clear();
+        pendingLaborEdits.clear();
+        if (payload.active_tier && ['low', 'medium', 'high'].includes(payload.active_tier)) {
+          activeTierKey = payload.active_tier;
+        }
+        const nextDiagram = lastEstimateData.diagram ? { ...lastEstimateData.diagram } : null;
+        if (nextDiagram && payload.scope_analysis) {
+          nextDiagram.scope_analysis = payload.scope_analysis;
+        }
+        lastEstimateData = {
+          ...lastEstimateData,
+          diagram: nextDiagram || lastEstimateData.diagram,
+          build_spec_applied: payload.build_spec_applied || lastEstimateData.build_spec_applied,
+          building_summary: payload.building_summary || lastEstimateData.building_summary,
+          location: payload.location || lastEstimateData.location,
+          tiers: payload.tiers,
+          materials: payload.materials,
+          labor: payload.labor,
+          totals: payload.totals,
+          lean_validation: payload.lean_validation,
+          report_certificate: payload.report_certificate,
+          benchmark_comparison: payload.benchmark_comparison || lastEstimateData.benchmark_comparison,
+          chat_history: Array.isArray(payload.chat_history) ? payload.chat_history : currentChatHistory,
+        };
+        const spec = lastEstimateData.build_spec_applied;
+        if (spec) {
+          setProjectScopeUi(spec.project_scope || 'new_build', spec.existing_structures || [], { syncCheckboxes: true });
+        }
+        renderResultsScopeBar(lastEstimateData);
+        renderTierComparisonBar(lastEstimateData);
+        renderActiveTierView(lastEstimateData);
+        renderBenchmarkPanel(lastEstimateData);
+        if (lastEstimateData.building_summary) {
+          const bs = lastEstimateData.building_summary;
+          if (summaryBuildingType) summaryBuildingType.textContent = bs.building_type || '--';
+          if (summaryConditioned) summaryConditioned.textContent = `${formatNumber(bs.conditioned_sqft, 0)} sq ft`;
+          if (summaryFootprint) summaryFootprint.textContent = `${formatNumber(bs.footprint_sqft, 0)} sq ft`;
+          if (summaryStories) summaryStories.textContent = String(bs.stories ?? '--');
+          if (summaryDimensions) summaryDimensions.textContent = bs.dimensions_ft || '--';
+          if (summaryRooms && Array.isArray(bs.rooms)) summaryRooms.textContent = bs.rooms.join(', ') || '--';
+        }
+        if (lastEstimateData.location) {
+          const l = lastEstimateData.location;
+          const mM = l.material_multiplier ?? ((l.material_multiplier_bps || 10000) / 10000);
+          const lM = l.labor_multiplier ?? ((l.labor_multiplier_bps || 10000) / 10000);
+          if (locDisplayName) locDisplayName.textContent = l.display_name || l.query || '--';
+          if (locCoords) locCoords.textContent = `${l.country_code || '--'} (${Number(l.latitude || 0).toFixed(4)}, ${Number(l.longitude || 0).toFixed(4)})`;
+          if (locMatMult) locMatMult.textContent = `${Number(mM).toFixed(2)}x (${l.material_multiplier_bps || 10000} bps)`;
+          if (locLabMult) locLabMult.textContent = `${Number(lM).toFixed(2)}x (${l.labor_multiplier_bps || 10000} bps)`;
+          if (locFxRate) locFxRate.textContent = `1 USD = ${Number(l.fx_rate_from_usd || 1).toFixed(4)} ${l.currency_code || 'USD'} (${l.fx_source || 'usd_base'})`;
+          if (pricingMixTag) pricingMixTag.textContent = l.currency_code || 'USD';
+        }
+        if (leanCertId) leanCertId.textContent = payload.report_certificate?.certificate_id || '--';
+        if (leanCertHash && payload.report_certificate?.report_sha256) {
+          leanCertHash.textContent = `${payload.report_certificate.report_sha256.slice(0, 16)}…`;
+        }
+        persistSessionState();
+        refreshPersistenceStatus();
+        if (sessionStatusBadge) {
+          sessionStatusBadge.textContent = payload.revision_number
+            ? `Updated via Chat (Rev #${payload.revision_number})`
+            : 'Updated via Chat';
+          sessionStatusBadge.hidden = false;
+        }
+      }
+
+      if (chatEngineTag && payload.engine_used) {
+        chatEngineTag.textContent = payload.engine_used === 'deterministic_engine'
+          ? 'Instant + Lean 4'
+          : `${payload.engine_used.toUpperCase()} + Lean 4`;
+      }
+
+      if (Array.isArray(payload.chat_history) && payload.chat_history.length > 0) {
+        renderChatHistory(payload.chat_history);
+      } else {
+        renderChatHistory([
+          ...optimisticList,
+          {
+            message_id: Date.now() + 1,
+            estimate_id: lastEstimateData.estimate_id,
+            created_at_utc: new Date().toISOString(),
+            role: 'assistant',
+            text: payload.reply || 'Done.',
+            changes_applied: payload.changes_applied || [],
+            before_grand_total_usd: payload.updated ? payload.before_grand_total_usd : null,
+            after_grand_total_usd: payload.updated ? payload.after_grand_total_usd : null,
+            revision_number: payload.revision_number || null,
+            previous_revision_number: payload.previous_revision_number || null,
+            engine_used: payload.engine_used || 'deterministic_engine',
+          },
+        ]);
+      }
+      if (chatStatusText) {
+        chatStatusText.textContent = payload.updated
+          ? '✓ Estimate updated, verified by Lean 4 & saved to SQLite.'
+          : 'Enter to apply · Shift+Enter for new line';
+      }
+    } catch (err) {
+      showFormError(`Estimate chat error: ${err.message}`);
+      renderChatHistory([
+        ...optimisticList,
+        {
+          message_id: Date.now() + 1,
+          estimate_id: lastEstimateData.estimate_id,
+          created_at_utc: new Date().toISOString(),
+          role: 'assistant',
+          text: `Could not apply change: ${err.message}`,
+          changes_applied: [],
+          engine_used: 'error',
+        },
+      ]);
+      if (chatStatusText) {
+        chatStatusText.textContent = 'Error applying change — try rephrasing or check details above.';
+      }
+    } finally {
+      chatInFlight = false;
+      if (chatSendBtn) {
+        chatSendBtn.disabled = false;
+        chatSendBtn.textContent = 'Apply Change';
+      }
+      chatInput?.focus();
+    }
+  }
+
+  async function clearEstimateChat() {
+    if (!lastEstimateData?.estimate_id) return;
+    try {
+      await fetch(`/api/estimates/${encodeURIComponent(lastEstimateData.estimate_id)}/chat`, {
+        method: 'DELETE',
+      });
+    } catch {
+      // Non-fatal
+    }
+    currentChatHistory = [];
+    if (lastEstimateData) lastEstimateData.chat_history = [];
+    renderChatHistory([]);
+    if (chatStatusText) {
+      chatStatusText.textContent = 'Chat cleared · SQLite estimate revisions are untouched.';
     }
   }
 
@@ -2766,6 +3486,10 @@
       // ignore
     }
     if (resultsDashboard) resultsDashboard.hidden = true;
+    if (resultsScopeBar) resultsScopeBar.hidden = true;
+    if (estimateChatCard) estimateChatCard.hidden = true;
+    currentChatHistory = [];
+    if (chatMessagesLog) chatMessagesLog.textContent = '';
     if (emptyState) emptyState.hidden = false;
     if (roomScheduleCard) roomScheduleCard.hidden = true;
     if (benchmarkCard) benchmarkCard.hidden = true;
@@ -3309,6 +4033,23 @@
     summaryPanels.hidden = false;
     materialsCard.hidden = false;
     laborCard.hidden = false;
+    if (estimateChatCard) estimateChatCard.hidden = false;
+    if (data.build_spec_applied && data.build_spec_applied.project_scope) {
+      setProjectScopeUi(
+        data.build_spec_applied.project_scope,
+        data.build_spec_applied.existing_structures || DEFAULT_RENOVATION_STRUCTURES,
+        { syncCheckboxes: true }
+      );
+    }
+    renderResultsScopeBar(data);
+    if (Array.isArray(data.chat_history) && data.chat_history.length > 0) {
+      renderChatHistory(data.chat_history);
+    } else {
+      renderChatHistory([]);
+      if (data.estimate_id) {
+        loadEstimateChatHistory(data.estimate_id);
+      }
+    }
 
     if (data.diagram && data.diagram.preview_data_url) {
       showingRoomCodesOverlay = Boolean(data.diagram.annotated_preview_data_url);
@@ -4004,6 +4745,8 @@
       <h3 class="rpt-section-h">Building &amp; Regional Parameters</h3>
       <div class="rpt-table-wrap"><table class="rpt-table">
         <tbody>
+          <tr><td><strong>Project Scope</strong></td><td>${escapeHtml(formatProjectScopeSummary(data.build_spec_applied))}</td></tr>
+          ${(data.build_spec_applied?.scope_of_work || diag.scope_analysis?.user_scope_of_work_text) ? `<tr><td><strong>Scope of Work</strong></td><td>${escapeHtml((data.build_spec_applied?.scope_of_work || diag.scope_analysis?.user_scope_of_work_text || '').slice(0, 420))}</td></tr>` : ''}
           <tr><td><strong>Building Type</strong></td><td>${escapeHtml(b.building_type)} (${escapeHtml(b.stories)} stories)</td></tr>
           <tr><td><strong>Footprint / Conditioned Area</strong></td><td class="mono">${escapeHtml(formatNumber(b.footprint_sqft, 0))} sq ft footprint · ${escapeHtml(formatNumber(b.conditioned_sqft, 0))} sq ft total</td></tr>
           <tr><td><strong>Regional Multipliers</strong></td><td class="mono">Material ${escapeHtml(Number(loc.material_multiplier || 1).toFixed(2))}x · Labor ${escapeHtml(Number(loc.labor_multiplier || 1).toFixed(2))}x</td></tr>
@@ -4132,8 +4875,8 @@
     estimateSubmitBtn.disabled = true;
     loadingIndicator.hidden = false;
     loadingStage.textContent = provider === 'ollama'
-      ? 'Running diagram vision + reasoning, online pricing, and Lean 4 proof check...'
-      : `Querying ${provider} vision extraction, online pricing, and Lean 4 verification...`;
+      ? 'Reading architectural plan in diagram first (existing vs. proposed layers), reconciling Scope of Work, pricing & verifying in Lean 4...'
+      : `Reading diagram plan first with ${provider}, reconciling Scope of Work, pricing & verifying in Lean 4...`;
     loadingElapsed.textContent = 'Elapsed: 0s';
 
     if (elapsedTimer) clearInterval(elapsedTimer);
@@ -4206,6 +4949,20 @@
     formData.append('allow_live_pricing', allowLivePricingInput.checked ? 'true' : 'false');
     formData.append('use_diagram_address', useDiagramAddressInput?.checked ? 'true' : 'false');
     formData.append('display_currency', currencySelect?.value || 'AUTO');
+    formData.append('project_scope', selectedProjectScope || 'auto');
+    if (selectedProjectScope === 'renovation') {
+      const checked = getSelectedExistingStructures();
+      formData.append(
+        'existing_structures',
+        (checked.length ? checked : DEFAULT_RENOVATION_STRUCTURES).join(',')
+      );
+    }
+    if (scopeOfWorkInput?.value?.trim()) {
+      formData.append('scope_of_work', scopeOfWorkInput.value.trim());
+    }
+    if (selectedScopeFile) {
+      formData.append('scope_file', selectedScopeFile);
+    }
     formData.append('structure_type', structureTypeSelect?.value || 'auto');
     formData.append('rebar_spec', rebarSpecSelect?.value || 'auto');
     formData.append('ceiling_type', ceilingTypeSelect?.value || 'auto');
@@ -4933,7 +5690,178 @@
     });
   });
 
-  refreshStatusBtn.addEventListener('click', refreshSystemStatus);
+  if (refreshStatusBtn) {
+    refreshStatusBtn.addEventListener('click', refreshSystemStatus);
+  }
+  if (scopeFileBtn && scopeFileInput) {
+    scopeFileBtn.addEventListener('click', () => scopeFileInput.click());
+  }
+  if (scopeFileInput) {
+    scopeFileInput.addEventListener('change', () => {
+      const sf = scopeFileInput.files?.[0] || null;
+      selectedScopeFile = sf;
+      if (scopeFileName) {
+        scopeFileName.textContent = sf ? `Attached Scope: ${sf.name} (${formatBytes(sf.size)})` : '';
+        scopeFileName.hidden = !sf;
+      }
+      if (scopeFileClearBtn) scopeFileClearBtn.hidden = !sf;
+      if (sf && selectedFile) {
+        inspectUploadedDiagram(selectedFile);
+      }
+    });
+  }
+  if (scopeFileClearBtn) {
+    scopeFileClearBtn.addEventListener('click', () => {
+      selectedScopeFile = null;
+      if (scopeFileInput) scopeFileInput.value = '';
+      if (scopeFileName) {
+        scopeFileName.textContent = '';
+        scopeFileName.hidden = true;
+      }
+      scopeFileClearBtn.hidden = true;
+      if (selectedFile) inspectUploadedDiagram(selectedFile);
+    });
+  }
+  if (analyzeScopeBtn) {
+    analyzeScopeBtn.addEventListener('click', () => {
+      if (selectedFile) {
+        inspectUploadedDiagram(selectedFile, { runVision: true });
+      } else if (scopeOfWorkInput?.value?.trim()) {
+        const text = scopeOfWorkInput.value.trim().toLowerCase();
+        const isReno = /(renovat|remodel|alteration|existing to remain|existing foundation|existing framing|existing roof|already in place|selective demo)/i.test(text);
+        if (isReno) {
+          renderScopeAnalysisBanner({
+            detected_project_scope: 'renovation',
+            scope_confidence: 'high',
+            detected_existing_structures: DEFAULT_RENOVATION_STRUCTURES,
+            explicit_replace_structures: [],
+            detected_scope_cues: ['Detected renovation cues in written Scope of Work'],
+            detected_work_items: [],
+            user_scope_of_work_text: scopeOfWorkInput.value.trim(),
+          });
+        } else {
+          renderScopeAnalysisBanner({
+            detected_project_scope: 'new_build',
+            scope_confidence: 'medium',
+            detected_existing_structures: [],
+            explicit_replace_structures: [],
+            detected_scope_cues: ['Scope of Work captured — will be reconciled with uploaded plan'],
+            detected_work_items: [],
+            user_scope_of_work_text: scopeOfWorkInput.value.trim(),
+          });
+        }
+      }
+    });
+  }
+  if (scopeOfWorkInput) {
+    scopeOfWorkInput.addEventListener('change', () => persistSessionState());
+  }
+  if (scopeAutoBtn) {
+    scopeAutoBtn.addEventListener('click', () => {
+      setProjectScopeUi('auto', DEFAULT_RENOVATION_STRUCTURES, { syncCheckboxes: false });
+      persistSessionState();
+      if (selectedFile) {
+        inspectUploadedDiagram(selectedFile);
+      }
+    });
+  }
+  if (scopeNewBuildBtn) {
+    scopeNewBuildBtn.addEventListener('click', () => {
+      setProjectScopeUi('new_build', [], { syncCheckboxes: false });
+      persistSessionState();
+      if (lastEstimateData?.estimate_id && lastEstimateData?.build_spec_applied?.project_scope === 'renovation') {
+        applyScopeToCurrentEstimate('new_build', [], scopeNewBuildBtn);
+      }
+    });
+  }
+  if (scopeRenovationBtn) {
+    scopeRenovationBtn.addEventListener('click', () => {
+      const existing = getSelectedExistingStructures();
+      const targetExisting = existing.length ? existing : DEFAULT_RENOVATION_STRUCTURES;
+      setProjectScopeUi('renovation', targetExisting, { syncCheckboxes: existing.length === 0 });
+      persistSessionState();
+      if (lastEstimateData?.estimate_id && lastEstimateData?.build_spec_applied?.project_scope !== 'renovation') {
+        applyScopeToCurrentEstimate('renovation', targetExisting, scopeRenovationBtn);
+      }
+    });
+  }
+  if (resetRenovationDefaultsBtn) {
+    resetRenovationDefaultsBtn.addEventListener('click', () => {
+      setProjectScopeUi('renovation', DEFAULT_RENOVATION_STRUCTURES, { syncCheckboxes: true });
+      persistSessionState();
+    });
+  }
+  renoPresetButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.renoPreset || 'major';
+      const presetList = RENO_PRESETS[key] || DEFAULT_RENOVATION_STRUCTURES;
+      setProjectScopeUi('renovation', presetList, { syncCheckboxes: true });
+      persistSessionState();
+      if (lastEstimateData?.estimate_id) {
+        applyScopeToCurrentEstimate('renovation', presetList, btn);
+      }
+    });
+  });
+  existingStructureCheckboxes.forEach((cb) => {
+    cb.addEventListener('change', () => {
+      persistSessionState();
+      if (applyScopeLiveBtn && lastEstimateData?.estimate_id && selectedProjectScope === 'renovation') {
+        applyScopeLiveBtn.hidden = false;
+      }
+    });
+  });
+  if (applyScopeLiveBtn) {
+    applyScopeLiveBtn.addEventListener('click', () => {
+      const existing = getSelectedExistingStructures();
+      applyScopeToCurrentEstimate(
+        selectedProjectScope,
+        existing.length ? existing : DEFAULT_RENOVATION_STRUCTURES,
+        applyScopeLiveBtn
+      );
+    });
+  }
+  if (resultsRenovationBtn) {
+    resultsRenovationBtn.addEventListener('click', () => {
+      applyScopeToCurrentEstimate('renovation', DEFAULT_RENOVATION_STRUCTURES, resultsRenovationBtn);
+    });
+  }
+  if (resultsNewBuildBtn) {
+    resultsNewBuildBtn.addEventListener('click', () => {
+      applyScopeToCurrentEstimate('new_build', [], resultsNewBuildBtn);
+    });
+  }
+  if (resultsOpenChatBtn && estimateChatCard) {
+    resultsOpenChatBtn.addEventListener('click', () => {
+      estimateChatCard.hidden = false;
+      estimateChatCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      chatInput?.focus();
+    });
+  }
+  chatQuickChips.forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const prompt = chip.dataset.chatPrompt || '';
+      if (prompt) {
+        sendEstimateChatMessage(prompt);
+      }
+    });
+  });
+  if (estimateChatForm) {
+    estimateChatForm.addEventListener('submit', (evt) => {
+      evt.preventDefault();
+      sendEstimateChatMessage(chatInput?.value || '');
+    });
+  }
+  if (chatInput) {
+    chatInput.addEventListener('keydown', (evt) => {
+      if (evt.key === 'Enter' && !evt.shiftKey) {
+        evt.preventDefault();
+        sendEstimateChatMessage(chatInput.value || '');
+      }
+    });
+  }
+  if (chatClearBtn) {
+    chatClearBtn.addEventListener('click', clearEstimateChat);
+  }
   provisionAllToolsBtn.addEventListener('click', provisionAllTools);
   estimateForm.addEventListener('submit', submitEstimate);
 

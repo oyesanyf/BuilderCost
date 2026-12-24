@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use crate::estimator::round_dp;
 use crate::schemas::{
     BenchmarkComparison, BenchmarkPhaseBreakdown, EstimateTotals, LaborLineItem, LocationResponse,
-    MaterialLineItem,
+    MaterialLineItem, existing_structure_label, normalize_existing_structures,
 };
 
 pub const BENCHMARK_ANCHOR_YEAR: i32 = 2026;
@@ -1105,6 +1105,27 @@ pub fn compute_five_phase_breakdown(
         .collect()
 }
 
+/// Compute the hard-cost benchmark scale factor for a Renovation project given which major structures are already in place.
+pub fn renovation_scope_benchmark_factor(existing_structures: &[String]) -> f64 {
+    let mut reduction = 0.0_f64;
+    for key in existing_structures {
+        reduction += match key.as_str() {
+            "foundation" => 0.14,
+            "structural_frame" => 0.18,
+            "roof_structure" => 0.08,
+            "exterior_shell" => 0.09,
+            "site_utilities" => 0.06,
+            "vertical_hardscape" => 0.04,
+            "windows_doors" => 0.06,
+            "mep_roughin" => 0.10,
+            _ => 0.0,
+        };
+    }
+    // Renovation Offset Rule: selective demolition, dust containment & patch-and-blend finishes (+5%)
+    let demo_allowance = if reduction > 0.0 { 0.05 } else { 0.0 };
+    round_dp((1.0 - reduction + demo_allowance).clamp(0.22, 0.95), 3)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_benchmark_alignment(
     location: &LocationResponse,
@@ -1121,9 +1142,71 @@ pub fn evaluate_benchmark_alignment(
     detected_permit_drivers: Option<&[String]>,
     target_year: Option<i32>,
 ) -> BenchmarkComparison {
-    let bench = lookup_location_benchmark(location, target_year);
+    evaluate_benchmark_alignment_with_scope(
+        location,
+        conditioned_sqft,
+        totals_low,
+        totals_med,
+        totals_high,
+        materials_low,
+        materials_med,
+        materials_high,
+        labor_low,
+        labor_med,
+        labor_high,
+        detected_permit_drivers,
+        target_year,
+        "new_build",
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_benchmark_alignment_with_scope(
+    location: &LocationResponse,
+    conditioned_sqft: float_like!(f64),
+    totals_low: &EstimateTotals,
+    totals_med: &EstimateTotals,
+    totals_high: &EstimateTotals,
+    materials_low: &[MaterialLineItem],
+    materials_med: &[MaterialLineItem],
+    materials_high: &[MaterialLineItem],
+    labor_low: &[LaborLineItem],
+    labor_med: &[LaborLineItem],
+    labor_high: &[LaborLineItem],
+    detected_permit_drivers: Option<&[String]>,
+    target_year: Option<i32>,
+    project_scope: &str,
+    existing_structures: &[String],
+) -> BenchmarkComparison {
+    let mut bench = lookup_location_benchmark(location, target_year);
     let (yr, esc_factor) = compute_year_escalation_factor(&location.country_code, target_year);
     let area = conditioned_sqft.max(100.0);
+
+    if project_scope == "renovation" {
+        let norm_existing = normalize_existing_structures("renovation", existing_structures);
+        let scope_factor = renovation_scope_benchmark_factor(&norm_existing);
+        bench.hard_low_psf = round_dp(bench.hard_low_psf * scope_factor, 1);
+        bench.hard_mid_psf = round_dp(bench.hard_mid_psf * scope_factor, 1);
+        bench.hard_high_psf = round_dp(bench.hard_high_psf * scope_factor, 1);
+        bench.region_label = format!("{} (Renovation Scope)", bench.region_label);
+        bench.benchmark_source = format!(
+            "{} · Renovation Adjusted ({:.0}% active scope)",
+            bench.benchmark_source,
+            scope_factor * 100.0
+        );
+        let labels: Vec<&str> = norm_existing
+            .iter()
+            .map(|k| existing_structure_label(k))
+            .collect();
+        bench.local_cost_drivers.insert(
+            0,
+            format!(
+                "Renovation Mode: Major structures in place ({})",
+                labels.join(", ")
+            ),
+        );
+    }
 
     let soft_mult = 1.0 + bench.typical_soft_pct;
     let bench_total_low = round_dp(

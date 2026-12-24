@@ -1719,6 +1719,7 @@ async fn persistence_compaction_id_validation_and_excel_cwe1236_sanitization() {
         location: evil_loc,
         tiers,
         diagram: Some(est["diagram"].clone()),
+        build_spec_applied: None,
         benchmark_comparison: Some(est["benchmark_comparison"].clone()),
         rl_learning: None,
     };

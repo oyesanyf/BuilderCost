@@ -367,12 +367,12 @@
       <!-- Left Column: Configuration & Upload -->
       <section class="config-column" aria-label="Estimate configuration">
         <form id="estimate-form" novalidate autocomplete="off">
-          <!-- 1. Building Diagram Upload -->
+          <!-- 1. Building Plan & Scope of Work Upload -->
           <div id="card-upload" class="card card-accent-blue">
             <div class="card-header">
               <div class="card-title-group">
                 <span class="step-badge step-blue" aria-hidden="true">01</span>
-                <h2>1. Building Diagram</h2>
+                <h2>1. Plan &amp; Scope of Work</h2>
               </div>
               <span class="tag tag-blue">PNG · JPG · WEBP · PDF</span>
             </div>
@@ -420,6 +420,38 @@
                   <span id="diagram-address-banner" class="address-banner" data-testid="diagram-address-banner" hidden></span>
                 </div>
               </div>
+            </div>
+
+            <!-- Scope of Work Input (Optional Text or Document — Reconciled Jointly with the Plan) -->
+            <div id="scope-of-work-box" class="scope-of-work-box" data-testid="scope-of-work-box">
+              <div class="scope-of-work-head">
+                <label for="scope-of-work-input" class="scope-selector-label">Scope of Work (Optional — Checked with Plan)</label>
+                <div class="scope-doc-actions">
+                  <input
+                    id="scope-file-input"
+                    name="scope_file"
+                    type="file"
+                    accept=".pdf,.txt,.md,.rtf,.csv"
+                    data-testid="scope-file-input"
+                    class="sr-only"
+                  />
+                  <button id="scope-file-btn" type="button" class="btn btn-ghost btn-xs" data-testid="scope-file-btn" title="Attach a PDF, TXT, MD, or RTF Scope of Work document">Attach Scope File</button>
+                  <button id="scope-file-clear-btn" type="button" class="btn btn-ghost btn-xs" data-testid="scope-file-clear-btn" hidden>Clear File</button>
+                  <button id="analyze-scope-btn" type="button" class="btn btn-secondary btn-xs" data-testid="analyze-scope-btn" title="Read the architectural plan in the diagram first (existing vs. proposed layers &amp; notes) and reconcile with your Scope of Work">Read Plan &amp; Scope</button>
+                </div>
+              </div>
+              <p class="field-hint" style="margin:0;">BuilderCost reads the architectural plan in your diagram first (existing-conditions vs. proposed layers, demolition &amp; general notes), then reconciles it with any Scope of Work below.</p>
+              <span id="scope-file-name" class="scope-file-badge mono" data-testid="scope-file-name" hidden></span>
+              <textarea
+                id="scope-of-work-input"
+                name="scope_of_work"
+                class="scope-of-work-textarea"
+                data-testid="scope-of-work-input"
+                rows="3"
+                maxlength="16000"
+                placeholder="Optional: Paste written Scope of Work (e.g. 'Interior kitchen &amp; 2 bath remodel. Existing foundation, structural framing, roof, and siding to remain. Replace all windows, add 250 sq ft composite deck.')..."
+              ></textarea>
+              <div id="diagram-scope-banner" class="scope-detected-banner" data-testid="diagram-scope-banner" hidden></div>
             </div>
           </div>
 
@@ -487,6 +519,55 @@
                 <option value="PHP">PHP (₱) — Philippine Peso</option>
               </select>
               <span class="field-hint">Build in one country and view every line item, tier &amp; chart in any currency.</span>
+            </div>
+
+            <!-- Project Scope: Auto-Detect (Plan & Scope) vs. New Construction vs. Renovation -->
+            <div id="project-scope-block" class="scope-selector-block" data-testid="project-scope-block">
+              <div class="scope-selector-head">
+                <label class="scope-selector-label">Project Scope</label>
+                <span id="project-scope-badge" class="tag tag-violet mono" data-testid="project-scope-badge">Auto (Plan &amp; Scope)</span>
+              </div>
+              <div class="scope-mode-toggle" role="group" aria-label="Project construction scope">
+                <button id="scope-auto-btn" type="button" class="scope-mode-btn scope-mode-auto active" data-scope-choice="auto" data-testid="scope-auto-btn" aria-pressed="true" title="Automatically inspect both the uploaded plan and Scope of Work to detect Renovation vs. New Construction">
+                  Auto (Plan &amp; Scope)
+                </button>
+                <button id="scope-new-build-btn" type="button" class="scope-mode-btn" data-scope-choice="new_build" data-testid="scope-new-build-btn" aria-pressed="false">
+                  New Construction
+                </button>
+                <button id="scope-renovation-btn" type="button" class="scope-mode-btn scope-mode-renovation" data-scope-choice="renovation" data-testid="scope-renovation-btn" aria-pressed="false" title="Assume major structures (foundation, structural frame, roof structure, exterior shell &amp; site utilities) are already in place">
+                  Renovation (In Place)
+                </button>
+              </div>
+              <p id="project-scope-hint" class="field-hint">
+                <strong>Auto Mode:</strong> Inspects both the architectural plan &amp; Scope of Work to detect existing structures. Click <strong>Renovation</strong> anytime to assume major structures are in place.
+              </p>
+              <div id="existing-structures-panel" class="existing-structures-panel" data-testid="existing-structures-panel" hidden>
+                <div class="existing-structures-head">
+                  <span class="label-sm">Existing / Retained Baseline Assets (Excluded from New Cost):</span>
+                  <button id="reset-renovation-defaults-btn" type="button" class="btn btn-ghost btn-xs" data-testid="reset-renovation-defaults-btn">Reset Defaults</button>
+                </div>
+                <div class="reno-presets-row" role="group" aria-label="Renovation depth presets">
+                  <button type="button" class="reno-preset-btn" data-reno-preset="light" data-testid="reno-preset-light" title="Retains all structures, openings &amp; core MEP trunks (localized branch tie-ins &amp; finishes)">Light Remodel</button>
+                  <button type="button" class="reno-preset-btn" data-reno-preset="major" data-testid="reno-preset-major" title="Retains foundation, structural frame, roof, exterior cladding, site/utilities &amp; stairs/hardscape">Major Structures In Place</button>
+                  <button type="button" class="reno-preset-btn" data-reno-preset="gut" data-testid="reno-preset-gut" title="Retains only foundation, structural shell &amp; utility taps (replaces roof, siding, windows &amp; full MEP)">Structural Gut</button>
+                </div>
+                <div class="existing-structures-grid">
+                  <label class="existing-struct-check"><input type="checkbox" name="existing_structure" value="foundation" data-testid="existing-foundation" checked /> <span>Foundation, Slab &amp; Waterproofing</span></label>
+                  <label class="existing-struct-check"><input type="checkbox" name="existing_structure" value="structural_frame" data-testid="existing-structural_frame" checked /> <span>Structural Shell, Walls &amp; Joists</span></label>
+                  <label class="existing-struct-check"><input type="checkbox" name="existing_structure" value="roof_structure" data-testid="existing-roof_structure" checked /> <span>Roof Deck, Shingles &amp; Gutters</span></label>
+                  <label class="existing-struct-check"><input type="checkbox" name="existing_structure" value="exterior_shell" data-testid="existing-exterior_shell" checked /> <span>Exterior Cladding &amp; WRB</span></label>
+                  <label class="existing-struct-check"><input type="checkbox" name="existing_structure" value="site_utilities" data-testid="existing-site_utilities" checked /> <span>Earthwork, Utility Taps &amp; Impact Fees</span></label>
+                  <label class="existing-struct-check"><input type="checkbox" name="existing_structure" value="vertical_hardscape" data-testid="existing-vertical_hardscape" checked /> <span>Stairs, Chimneys &amp; Hardscape</span></label>
+                  <label class="existing-struct-check"><input type="checkbox" name="existing_structure" value="windows_doors" data-testid="existing-windows_doors" /> <span>Existing Windows &amp; Doors</span></label>
+                  <label class="existing-struct-check"><input type="checkbox" name="existing_structure" value="mep_roughin" data-testid="existing-mep_roughin" /> <span>Core MEP Trunks &amp; Stacks (Tie-Ins Only)</span></label>
+                </div>
+                <p class="field-hint" style="margin:0;">
+                  <strong>Renovation Offset Rule:</strong> Automatically pairs exclusions with selective demolition, dust containment, patch-and-blend finishes &amp; 18% unforeseen-condition contingency.
+                </p>
+                <button id="apply-scope-live-btn" type="button" class="btn btn-accent-teal btn-sm btn-block" data-testid="apply-scope-live-btn" hidden>
+                  Apply Scope to Current Estimate (Lean 4 Verified)
+                </button>
+              </div>
             </div>
 
             <div id="geocode-preview-card" class="geocode-preview" hidden>
@@ -887,6 +968,25 @@
         </div>
 
         <div id="results-dashboard" class="results-stack" hidden>
+          <!-- Project Scope Banner & 1-Click Renovation Toggle -->
+          <div id="results-scope-bar" class="results-scope-bar card" data-testid="results-scope-bar" hidden>
+            <div class="results-scope-info">
+              <span id="results-scope-pill" class="tag tag-blue mono" data-testid="results-scope-pill">NEW CONSTRUCTION</span>
+              <span id="results-scope-summary" class="results-scope-summary" data-testid="results-scope-summary">Full ground-up construction (all major structural systems included).</span>
+            </div>
+            <div class="results-scope-actions">
+              <button id="results-renovation-btn" type="button" class="btn btn-accent-teal btn-sm" data-testid="results-renovation-btn" title="Assume major structures (foundation, structural frame, roof structure, exterior shell &amp; site utilities) are already in place and recalculate">
+                Renovation: Major Structures In Place
+              </button>
+              <button id="results-new-build-btn" type="button" class="btn btn-secondary btn-sm" data-testid="results-new-build-btn" hidden>
+                Switch to New Construction
+              </button>
+              <button id="results-open-chat-btn" type="button" class="btn btn-ghost btn-sm" data-testid="results-open-chat-btn">
+                Modify via Chat
+              </button>
+            </div>
+          </div>
+
           <!-- Low / Medium / High Material Tier Comparison Selector -->
           <div id="tier-comparison-bar" class="tier-comparison-bar" data-testid="tier-comparison-bar" hidden>
             <button type="button" class="tier-card tier-low" data-tier="low" data-testid="tier-btn-low" aria-pressed="false">
@@ -996,6 +1096,7 @@
             </div>
             <div class="quick-jump-row" aria-label="Quick section jump">
               <span class="muted">Jump to:</span>
+              <button type="button" class="jump-pill" data-jump="estimate-chat-card">Change Chat</button>
               <button type="button" class="jump-pill" data-jump="room-schedule-card">Room Codes</button>
               <button type="button" class="jump-pill" data-jump="benchmark-card">5-Phase Benchmark</button>
               <button type="button" class="jump-pill" data-jump="materials-card">Itemized Materials</button>
@@ -1018,6 +1119,51 @@
                 <div id="category-bars-container" class="category-bars"></div>
               </div>
             </div>
+          </div>
+
+          <!-- Interactive Estimate Change Chatbox (Live Lean 4 & SQLite Updates) -->
+          <div id="estimate-chat-card" class="card card-accent-violet estimate-chat-card" data-testid="estimate-chat-card" hidden>
+            <div class="card-header table-header-wrap">
+              <div class="card-title-group">
+                <h3>Estimate Change Chatbox</h3>
+                <span id="chat-engine-tag" class="tag tag-violet mono" data-testid="chat-engine-tag">Live AI + Lean 4</span>
+                <span id="chat-msg-count-tag" class="tag tag-blue mono" data-testid="chat-msg-count-tag">Ready</span>
+              </div>
+              <div class="action-toolbar">
+                <button id="chat-clear-btn" type="button" class="btn btn-ghost btn-sm" data-testid="chat-clear-btn" title="Clear chat transcript for this estimate (does not delete SQLite revisions)">Clear Chat</button>
+                <button type="button" class="btn btn-ghost btn-sm card-expand-btn" data-expand-card="estimate-chat-card" data-testid="expand-chat-btn" aria-expanded="false" title="Expand Estimate Change Chatbox to full screen">⤢ Expand</button>
+              </div>
+            </div>
+            <p class="price-review-hint" style="margin-bottom:10px;">
+              Direct any cost update, remove single or multiple items, edit any quantity/price/spec/rate/location/area/overhead/scope, add new rooms or custom items, or ask about the Plan &amp; Scope of Work. Every edit recalculates, re-verifies in Lean 4, and saves a SQLite revision with 1-click Undo.
+            </p>
+            <div class="chat-quick-chips" role="group" aria-label="Quick estimate change prompts">
+              <button type="button" class="chat-quick-chip chat-chip-reno" data-chat-prompt="Switch to renovation mode, major structures are already in place" data-testid="chat-chip-renovation">Renovation (Major Structures In Place)</button>
+              <button type="button" class="chat-quick-chip" data-chat-prompt="Switch to new build" data-testid="chat-chip-new-build">Switch to New Build</button>
+              <button type="button" class="chat-quick-chip" data-chat-prompt="Remove roofing" data-testid="chat-chip-remove-roof">Remove Roofing</button>
+              <button type="button" class="chat-quick-chip" data-chat-prompt="Set overhead to 10%" data-testid="chat-chip-overhead">Overhead 10%</button>
+              <button type="button" class="chat-quick-chip" data-chat-prompt="Reduce all material prices by 10%" data-testid="chat-chip-discount">-10% Materials</button>
+              <button type="button" class="chat-quick-chip" data-chat-prompt="Add a new bathroom" data-testid="chat-chip-add-bath">+ Add New Bathroom</button>
+              <button type="button" class="chat-quick-chip" data-chat-prompt="Add 300 sqft composite deck" data-testid="chat-chip-add-deck">+ Add 300sf Deck</button>
+              <button type="button" class="chat-quick-chip" data-chat-prompt="Add selective demolition $4500" data-testid="chat-chip-demo">+ Add Demolition $4,500</button>
+              <button type="button" class="chat-quick-chip" data-chat-prompt="What does the plan and scope of work say?" data-testid="chat-chip-inspect-scope">Inspect Plan &amp; Scope</button>
+            </div>
+            <div id="chat-messages-log" class="chat-messages-log" data-testid="chat-messages-log" role="log" aria-live="polite" aria-label="Estimate change conversation"></div>
+            <form id="estimate-chat-form" class="chat-input-form" data-testid="estimate-chat-form" novalidate>
+              <label for="chat-input" class="sr-only">Describe a change to apply to this estimate</label>
+              <textarea
+                id="chat-input"
+                class="chat-input-textarea"
+                data-testid="chat-input"
+                rows="2"
+                maxlength="4000"
+                placeholder="Type any edit (e.g. 'set kitchen cabinets total to $18,000', 'remove foundation, framing, and roof', 'add a new bathroom', 'add 20 recessed lights at $125', 'target grand total $280k', 'change location to Miami, FL', 'scope of work: ...')..."
+              ></textarea>
+              <div class="chat-input-actions">
+                <span id="chat-status-text" class="chat-status-text muted mono" data-testid="chat-status-text">Enter to apply · Shift+Enter for new line</span>
+                <button id="chat-send-btn" type="submit" class="btn btn-primary btn-sm" data-testid="chat-send-btn">Apply Change</button>
+              </div>
+            </form>
           </div>
 
           <!-- Architectural Room-Coded Plan & Schedule -->
@@ -1094,6 +1240,8 @@
                 <span id="provider-used-tag" class="tag tag-violet mono"></span>
               </div>
               <dl class="detail-dl">
+                <div><dt>Project Scope</dt><dd id="summary-project-scope" data-testid="summary-project-scope">New Construction</dd></div>
+                <div><dt>Scope of Work</dt><dd id="summary-scope-of-work" data-testid="summary-scope-of-work" class="muted">Derived from architectural plan</dd></div>
                 <div><dt>Building Type</dt><dd id="summary-building-type"></dd></div>
                 <div><dt>Stories</dt><dd id="summary-stories" class="mono"></dd></div>
                 <div><dt>Footprint</dt><dd id="summary-footprint" class="mono"></dd></div>
