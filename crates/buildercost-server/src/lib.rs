@@ -20,15 +20,24 @@ use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
 use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 
-use buildercost_core::ai_providers::extract_diagram_components;
-use buildercost_core::benchmarks::{
-    evaluate_benchmark_alignment, list_global_benchmarks, lookup_location_benchmark,
+use buildercost_core::ai_providers::{
+    extract_diagram_components, inspect_diagram_plan_vision_quick,
 };
-use buildercost_core::build_spec::apply_build_spec_to_extraction;
+use buildercost_core::benchmarks::{
+    evaluate_benchmark_alignment_with_scope, list_global_benchmarks, lookup_location_benchmark,
+};
+use buildercost_core::build_spec::{
+    apply_build_spec_to_extraction_with_scope, apply_project_scope_to_priced_lines,
+};
+use buildercost_core::chat_engine::{
+    apply_chat_ops_to_estimate, extract_priced_lines_from_tiers, plan_chat_ops_hybrid,
+    ChatPlanContext,
+};
 use buildercost_core::config::Settings;
 use buildercost_core::diagram_loader::{
-    extract_residential_address_from_text, load_diagram_bytes, to_inspect_response,
-    MAX_DIAGRAM_BYTES,
+    extract_residential_address_from_text, extract_scope_document_text, load_diagram_bytes,
+    reanalyze_loaded_diagram_with_scope, to_inspect_response, MAX_DIAGRAM_BYTES,
+    MAX_SCOPE_DOC_BYTES,
 };
 use buildercost_core::estimator::{
     build_tiered_estimates, recalculate_tiered_estimates_from_overrides, tier_metadata,
@@ -44,18 +53,22 @@ use buildercost_core::ollama_provisioner::{
 use buildercost_core::parallel::{get_worker_counts, run_in_io_pool};
 use buildercost_core::persistence::{get_store, is_valid_estimate_id};
 use buildercost_core::pricing_engine::{
-    fetch_bls_series, price_components_and_labor, resolve_static_baseline_cents,
+    baseline_for_trade, fetch_bls_series, price_components_and_labor,
+    resolve_static_baseline_cents,
 };
 use buildercost_core::report_verifier::verify_report_with_lean;
 use buildercost_core::rl_engine::{get_rl_engine, PricingObservation};
 use buildercost_core::room_coder::{annotate_diagram_with_room_codes, build_room_schedule};
 use buildercost_core::schemas::{
-    BuildSpecOptions, BuildingSummary, DiagramInfo, EstimateAgreementsRequest,
-    EstimateRecalculateRequest, EstimateRecalculateResponse, EstimateResponse,
-    EstimateRevisionListResponse, EstimateTiers, ExcelReportRequest, GeocodeRequest,
-    GlobalHistoryListResponse, HealthResponse, LeanEstimateInput, OllamaProvisionRequest,
-    PipelineTimingInfo, PricingSource, ProvidersStatusResponse, RLFeedbackItem, RLFeedbackRequest,
-    ReportVerifyRequest, SavedEstimateListResponse, TierEstimate, TierKey, ToolsProvisionRequest,
+    existing_structure_label, normalize_existing_structures, BuildSpecOptions, BuildingSummary,
+    DiagramInfo, EstimateAgreementsRequest, EstimateChatHistoryResponse, EstimateChatMessage,
+    EstimateChatRequest, EstimateChatResponse, EstimateRecalculateRequest,
+    EstimateRecalculateResponse, EstimateResponse, EstimateRevisionListResponse,
+    EstimateScopeRequest, EstimateScopeResponse, EstimateTiers, ExcelReportRequest,
+    GeocodeRequest, GlobalHistoryListResponse, HealthResponse, LeanEstimateInput,
+    OllamaProvisionRequest, PipelineTimingInfo, PricingSource, ProvidersStatusResponse,
+    RLFeedbackItem, RLFeedbackRequest, ReportVerifyRequest, SavedEstimateListResponse,
+    TierEstimate, TierKey, ToolsProvisionRequest, RENOVATION_OFFSET_CONTINGENCY_BPS,
 };
 use buildercost_core::tool_provisioner::{
     ensure_ollama_service_running, inspect_all_tools, provision_all_tools,
@@ -608,7 +621,16 @@ async fn get_saved_estimate_handler(
     let id_clone = estimate_id.clone();
     match run_in_io_pool(move || {
         let store = get_store(&cfg)?;
-        Ok::<_, anyhow::Error>(store.get_estimate(&id_clone))
+        let Some(mut saved) = store.get_estimate(&id_clone) else {
+            return Ok::<_, anyhow::Error>(None);
+        };
+        let chat_msgs = store.list_chat_messages(&id_clone, 100);
+        if let Some(obj) = saved.as_object_mut() {
+            if let Ok(v) = serde_json::to_value(chat_msgs) {
+                obj.insert("chat_history".to_string(), v);
+            }
+        }
+        Ok(Some(saved))
     })
     .await
     {
@@ -905,14 +927,22 @@ async fn delete_all_saved_estimates_handler(State(state): State<Arc<AppState>>) 
     }
 }
 
-async fn inspect_diagram_handler(mut multipart: Multipart) -> Response {
+async fn inspect_diagram_handler(
+    State(state): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> Response {
     let mut diagram_filename = String::from("diagram.png");
     let mut diagram_bytes: Option<Vec<u8>> = None;
+    let mut scope_text = String::new();
+    let mut scope_file_name = String::new();
+    let mut scope_file_bytes: Option<Vec<u8>> = None;
+    let mut run_vision = false;
 
     loop {
         match multipart.next_field().await {
             Ok(Some(field)) => {
-                if field.name() == Some("diagram") {
+                let name = field.name().unwrap_or("").to_string();
+                if name == "diagram" {
                     if let Some(fname) = field.file_name() {
                         if !fname.trim().is_empty() {
                             diagram_filename = fname.to_string();
@@ -931,7 +961,6 @@ async fn inspect_diagram_handler(mut multipart: Multipart) -> Response {
                                 );
                             }
                             diagram_bytes = Some(b.to_vec());
-                            break;
                         }
                         Err(e) => {
                             let status = if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
@@ -945,6 +974,23 @@ async fn inspect_diagram_handler(mut multipart: Multipart) -> Response {
                                 format!("Failed reading uploaded diagram: {e}"),
                             );
                         }
+                    }
+                } else if name == "scope_file" {
+                    if let Some(fname) = field.file_name() {
+                        scope_file_name = fname.to_string();
+                    }
+                    if let Ok(b) = field.bytes().await {
+                        if !b.is_empty() && b.len() <= MAX_SCOPE_DOC_BYTES {
+                            scope_file_bytes = Some(b.to_vec());
+                        }
+                    }
+                } else if name == "scope_of_work" {
+                    if let Ok(t) = field.text().await {
+                        scope_text = t;
+                    }
+                } else if name == "run_vision" {
+                    if let Ok(t) = field.text().await {
+                        run_vision = parse_bool_form(&t, false);
                     }
                 }
             }
@@ -972,18 +1018,58 @@ async fn inspect_diagram_handler(mut multipart: Multipart) -> Response {
         );
     };
 
-    match run_in_io_pool(move || load_diagram_bytes(&diagram_filename, &raw_bytes)).await {
-        Ok(Ok(loaded)) => Json(to_inspect_response(&loaded)).into_response(),
+    let loaded_pair = match run_in_io_pool(move || {
+        let mut loaded = load_diagram_bytes(&diagram_filename, &raw_bytes)?;
+        let mut combined_scope = scope_text.trim().to_string();
+        if let Some(ref sf_bytes) = scope_file_bytes {
+            if let Ok(doc_txt) = extract_scope_document_text(&scope_file_name, sf_bytes) {
+                if !doc_txt.is_empty() {
+                    if !combined_scope.is_empty() {
+                        combined_scope.push_str("\n\n");
+                    }
+                    combined_scope.push_str(&doc_txt);
+                }
+            }
+        }
+        if !combined_scope.is_empty() || loaded.scope_analysis.is_none() {
+            reanalyze_loaded_diagram_with_scope(&mut loaded, &combined_scope, "");
+        }
+        Ok::<_, buildercost_core::diagram_loader::DiagramLoaderError>((loaded, combined_scope))
+    })
+    .await
+    {
+        Ok(Ok(pair)) => pair,
         Ok(Err(exc)) => {
             let status = StatusCode::from_u16(exc.status_code).unwrap_or(StatusCode::BAD_REQUEST);
-            error_json(status, &exc.error_code, exc.message)
+            return error_json(status, &exc.error_code, exc.message);
         }
-        Err(e) => error_json(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "DIAGRAM_PROCESSING_ERROR",
-            e.to_string(),
-        ),
+        Err(e) => {
+            return error_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DIAGRAM_PROCESSING_ERROR",
+                e.to_string(),
+            );
+        }
+    };
+
+    let (mut loaded, combined_scope) = loaded_pair;
+    // When requested on a raster image or scanned PDF with little selectable text, read the
+    // architectural plan visually FIRST using local Ollama Vision so existing vs. proposed layers
+    // are inferred directly from the drawing before estimating.
+    if run_vision && loaded.pdf_text.trim().len() < 80 {
+        if let Some(vision_plan_read) =
+            inspect_diagram_plan_vision_quick(&loaded, &state.settings).await
+        {
+            if loaded.detected_address.is_none() {
+                if let Some(addr) = extract_residential_address_from_text(&vision_plan_read) {
+                    loaded.detected_address = Some(addr);
+                }
+            }
+            reanalyze_loaded_diagram_with_scope(&mut loaded, &combined_scope, &vision_plan_read);
+        }
     }
+
+    Json(to_inspect_response(&loaded)).into_response()
 }
 
 async fn geocode_handler(
@@ -1235,7 +1321,17 @@ async fn recalculate_estimate_handler(
     )
     .await;
 
-    let benchmark_comp = evaluate_benchmark_alignment(
+    let recalc_scope = body
+        .build_spec_applied
+        .as_ref()
+        .map(|s| s.project_scope.as_str())
+        .unwrap_or("new_build");
+    let recalc_existing = body
+        .build_spec_applied
+        .as_ref()
+        .map(|s| s.existing_structures.as_slice())
+        .unwrap_or(&[]);
+    let benchmark_comp = evaluate_benchmark_alignment_with_scope(
         &body.location,
         body.building_summary.conditioned_sqft,
         &tiers_payload.low.totals,
@@ -1249,6 +1345,8 @@ async fn recalculate_estimate_handler(
         &tiers_payload.high.labor,
         None,
         None,
+        recalc_scope,
+        recalc_existing,
     );
 
     let mut rl_updates_applied = 0_usize;
@@ -1321,6 +1419,635 @@ async fn recalculate_estimate_handler(
     Json(recalc_response).into_response()
 }
 
+async fn get_estimate_chat_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath(estimate_id): AxumPath<String>,
+) -> Response {
+    if !is_valid_estimate_id(&estimate_id) {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ESTIMATE_ID",
+            "Invalid estimate identifier format.",
+        );
+    }
+    let cfg = state.settings.clone();
+    let id_clone = estimate_id.clone();
+    match run_in_io_pool(move || {
+        let store = get_store(&cfg)?;
+        Ok::<_, anyhow::Error>(store.list_chat_messages(&id_clone, 100))
+    })
+    .await
+    {
+        Ok(Ok(messages)) => Json(EstimateChatHistoryResponse {
+            estimate_id,
+            count: messages.len(),
+            messages,
+        })
+        .into_response(),
+        Ok(Err(e)) | Err(e) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "PERSISTENCE_ERROR",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn clear_estimate_chat_handler(
+    State(state): State<Arc<AppState>>,
+    AxumPath(estimate_id): AxumPath<String>,
+) -> Response {
+    if !is_valid_estimate_id(&estimate_id) {
+        return error_json(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ESTIMATE_ID",
+            "Invalid estimate identifier format.",
+        );
+    }
+    let cfg = state.settings.clone();
+    let id_clone = estimate_id.clone();
+    match run_in_io_pool(move || {
+        let store = get_store(&cfg)?;
+        Ok::<_, anyhow::Error>(store.clear_chat_messages(&id_clone))
+    })
+    .await
+    {
+        Ok(Ok(cleared_count)) => Json(json!({
+            "cleared": true,
+            "estimate_id": estimate_id,
+            "cleared_count": cleared_count,
+        }))
+        .into_response(),
+        Ok(Err(e)) | Err(e) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "PERSISTENCE_ERROR",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn estimate_scope_handler(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<EstimateScopeRequest>,
+) -> Response {
+    if let Err(msg) = body.validate() {
+        return error_json(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_ERROR", msg);
+    }
+    let cfg = &state.settings;
+    let before_grand = match body.active_tier {
+        TierKey::Low => body.tiers.low.totals.grand_total_usd,
+        TierKey::Medium => body.tiers.medium.totals.grand_total_usd,
+        TierKey::High => body.tiers.high.totals.grand_total_usd,
+    };
+
+    let (priced_mats, priced_labs) = extract_priced_lines_from_tiers(&body.tiers);
+    let mut target_spec = body.build_spec_applied.clone().unwrap_or_default();
+    if !body.scope_of_work.trim().is_empty() {
+        target_spec.scope_of_work = body.scope_of_work.trim().to_string();
+    }
+    target_spec.project_scope = body.project_scope.clone();
+    target_spec.existing_structures =
+        normalize_existing_structures(&body.project_scope, &body.existing_structures);
+    let regional_bench = lookup_location_benchmark(&body.location, None);
+
+    let (mut next_mats, next_labs, resolved_spec, mut changes_applied) =
+        apply_project_scope_to_priced_lines(
+            &priced_mats,
+            &priced_labs,
+            &body.building_summary,
+            &body.location,
+            &target_spec,
+            body.permit_specs.as_ref(),
+            regional_bench.mandatory_fire_sprinkler,
+            resolve_static_baseline_cents,
+            |trade| baseline_for_trade(trade).0,
+        );
+    let _ = &mut next_mats;
+
+    let was_new_build = body
+        .build_spec_applied
+        .as_ref()
+        .is_none_or(|s| s.project_scope != "renovation");
+    let mut overhead_bps = body.tiers.medium.totals.overhead_bps.clamp(0, 5000);
+    if resolved_spec.project_scope == "renovation"
+        && was_new_build
+        && overhead_bps < RENOVATION_OFFSET_CONTINGENCY_BPS
+    {
+        overhead_bps = RENOVATION_OFFSET_CONTINGENCY_BPS;
+        changes_applied.push(
+            "Renovation Offset Rule: Raised unforeseen-condition contingency to 18.00% (15–20% renovation standard)"
+                .to_string(),
+        );
+    }
+    let recomputed = build_tiered_estimates(
+        &body.building_summary,
+        &body.location,
+        &next_mats,
+        &next_labs,
+        overhead_bps,
+    );
+
+    let (lean_low, lean_med, lean_high) = tokio::join!(
+        validate_with_lean(&recomputed.low.lean_input, cfg),
+        validate_with_lean(&recomputed.medium.lean_input, cfg),
+        validate_with_lean(&recomputed.high.lean_input, cfg),
+    );
+    for (tier_name, lean_res) in [
+        ("low", &lean_low),
+        ("medium", &lean_med),
+        ("high", &lean_high),
+    ] {
+        if !lean_res.valid {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({
+                    "error": "LEAN_VALIDATION_FAILED",
+                    "message": format!("Lean 4 rejected {tier_name}-tier scope update."),
+                    "lean_validation": lean_res,
+                })),
+            )
+                .into_response();
+        }
+    }
+
+    let tiers_payload = EstimateTiers {
+        low: TierEstimate {
+            tier: TierKey::Low,
+            label: tier_metadata(TierKey::Low).0.to_string(),
+            description: tier_metadata(TierKey::Low).1.to_string(),
+            materials: recomputed.low.materials.clone(),
+            labor: recomputed.low.labor.clone(),
+            totals: recomputed.low.totals.clone(),
+            lean_validation: lean_low.clone(),
+        },
+        medium: TierEstimate {
+            tier: TierKey::Medium,
+            label: tier_metadata(TierKey::Medium).0.to_string(),
+            description: tier_metadata(TierKey::Medium).1.to_string(),
+            materials: recomputed.medium.materials.clone(),
+            labor: recomputed.medium.labor.clone(),
+            totals: recomputed.medium.totals.clone(),
+            lean_validation: lean_med.clone(),
+        },
+        high: TierEstimate {
+            tier: TierKey::High,
+            label: tier_metadata(TierKey::High).0.to_string(),
+            description: tier_metadata(TierKey::High).1.to_string(),
+            materials: recomputed.high.materials.clone(),
+            labor: recomputed.high.labor.clone(),
+            totals: recomputed.high.totals.clone(),
+            lean_validation: lean_high.clone(),
+        },
+    };
+
+    let mut precomputed = BTreeMap::new();
+    precomputed.insert("low".to_string(), lean_low);
+    precomputed.insert("medium".to_string(), lean_med);
+    precomputed.insert("high".to_string(), lean_high);
+
+    let report_cert = verify_report_with_lean(
+        &body.estimate_id,
+        &body.building_summary,
+        &body.location,
+        &tiers_payload,
+        Some(&precomputed),
+        cfg,
+    )
+    .await;
+
+    let benchmark_comp = evaluate_benchmark_alignment_with_scope(
+        &body.location,
+        body.building_summary.conditioned_sqft,
+        &tiers_payload.low.totals,
+        &tiers_payload.medium.totals,
+        &tiers_payload.high.totals,
+        &tiers_payload.low.materials,
+        &tiers_payload.medium.materials,
+        &tiers_payload.high.materials,
+        &tiers_payload.low.labor,
+        &tiers_payload.medium.labor,
+        &tiers_payload.high.labor,
+        None,
+        None,
+        &resolved_spec.project_scope,
+        &resolved_spec.existing_structures,
+    );
+
+    let active_res = match body.active_tier {
+        TierKey::Low => &tiers_payload.low,
+        TierKey::Medium => &tiers_payload.medium,
+        TierKey::High => &tiers_payload.high,
+    };
+    let after_grand = active_res.totals.grand_total_usd;
+
+    let mut scope_response = EstimateScopeResponse {
+        estimate_id: body.estimate_id.clone(),
+        active_tier: body.active_tier,
+        project_scope: resolved_spec.project_scope.clone(),
+        existing_structures: resolved_spec.existing_structures.clone(),
+        changes_applied: changes_applied.clone(),
+        before_grand_total_usd: before_grand,
+        after_grand_total_usd: after_grand,
+        revision_number: None,
+        previous_revision_number: None,
+        build_spec_applied: resolved_spec.clone(),
+        building_summary: body.building_summary.clone(),
+        location: body.location.clone(),
+        materials: active_res.materials.clone(),
+        labor: active_res.labor.clone(),
+        totals: active_res.totals.clone(),
+        lean_validation: active_res.lean_validation.clone(),
+        tiers: tiers_payload,
+        report_certificate: report_cert,
+        benchmark_comparison: Some(benchmark_comp),
+    };
+
+    let event_type = if resolved_spec.project_scope == "renovation" {
+        "renovation_mode"
+    } else {
+        "scope_change"
+    };
+    let summary_note = if resolved_spec.project_scope == "renovation" {
+        let labels: Vec<&str> = resolved_spec
+            .existing_structures
+            .iter()
+            .map(|k| existing_structure_label(k))
+            .collect();
+        format!("Renovation Mode ({} in place: {})", labels.len(), labels.join(", "))
+    } else {
+        "Switched to New Construction (full build)".to_string()
+    };
+
+    let cfg_store = cfg.clone();
+    let est_id_save = body.estimate_id.clone();
+    let tier_str = body.active_tier.as_str().to_string();
+    if let (Ok(resp_val), Ok(bs_val), Ok(loc_val)) = (
+        serde_json::to_value(&scope_response),
+        serde_json::to_value(&body.building_summary),
+        serde_json::to_value(&body.location),
+    ) {
+        if let Ok(Some((new_rev, prev_rev))) = run_in_io_pool(move || {
+            let store = get_store(&cfg_store).ok()?;
+            store.update_estimate_from_change(
+                &est_id_save,
+                &resp_val,
+                &bs_val,
+                &loc_val,
+                &tier_str,
+                event_type,
+                &summary_note,
+            )
+        })
+        .await
+        {
+            scope_response.revision_number = Some(new_rev);
+            scope_response.previous_revision_number = prev_rev;
+        }
+    }
+
+    Json(scope_response).into_response()
+}
+
+async fn estimate_chat_handler(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<EstimateChatRequest>,
+) -> Response {
+    if let Err(msg) = body.validate() {
+        return error_json(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_ERROR", msg);
+    }
+    let cfg = &state.settings;
+    let before_grand = match body.active_tier {
+        TierKey::Low => body.tiers.low.totals.grand_total_usd,
+        TierKey::Medium => body.tiers.medium.totals.grand_total_usd,
+        TierKey::High => body.tiers.high.totals.grand_total_usd,
+    };
+
+    let plan_ctx = ChatPlanContext {
+        scope_of_work: if !body.scope_of_work.trim().is_empty() {
+            body.scope_of_work.trim().to_string()
+        } else {
+            body.build_spec_applied
+                .as_ref()
+                .map(|s| s.scope_of_work.clone())
+                .unwrap_or_default()
+        },
+        plan_notes: if !body.plan_notes.trim().is_empty() {
+            body.plan_notes.trim().to_string()
+        } else {
+            body.scope_analysis
+                .as_ref()
+                .map(|sa| sa.plan_notes_excerpt.clone())
+                .unwrap_or_else(|| body.building_summary.vision_notes.clone())
+        },
+        room_schedule: body.room_schedule.clone(),
+        scope_analysis: body.scope_analysis.clone(),
+        permit_specs: body.permit_specs.clone(),
+    };
+
+    let plan = plan_chat_ops_hybrid(
+        &body.message,
+        &body.building_summary,
+        &body.location,
+        &body.tiers,
+        body.active_tier,
+        body.build_spec_applied.as_ref(),
+        &plan_ctx,
+        &body.ai_provider,
+        &body.ai_api_key,
+        &body.ai_model,
+        &body.ai_base_url,
+        cfg,
+    )
+    .await;
+
+    let regional_bench = lookup_location_benchmark(&body.location, None);
+    let applied = apply_chat_ops_to_estimate(
+        &plan.ops,
+        &body.building_summary,
+        &body.location,
+        &body.tiers,
+        body.active_tier,
+        body.build_spec_applied.as_ref(),
+        &plan_ctx,
+        regional_bench.mandatory_fire_sprinkler,
+        cfg,
+    )
+    .await;
+
+    let (tiers_payload, report_cert, benchmark_comp, new_rev, prev_rev) = if applied.updated {
+        let (lean_low, lean_med, lean_high) = tokio::join!(
+            validate_with_lean(&applied.tiers.low.lean_input, cfg),
+            validate_with_lean(&applied.tiers.medium.lean_input, cfg),
+            validate_with_lean(&applied.tiers.high.lean_input, cfg),
+        );
+        for (tier_name, lean_res) in [
+            ("low", &lean_low),
+            ("medium", &lean_med),
+            ("high", &lean_high),
+        ] {
+            if !lean_res.valid {
+                return (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(json!({
+                        "error": "LEAN_VALIDATION_FAILED",
+                        "message": format!("Lean 4 rejected chat-updated {tier_name}-tier estimate."),
+                        "lean_validation": lean_res,
+                    })),
+                )
+                    .into_response();
+            }
+        }
+
+        let tiers_obj = EstimateTiers {
+            low: TierEstimate {
+                tier: TierKey::Low,
+                label: tier_metadata(TierKey::Low).0.to_string(),
+                description: tier_metadata(TierKey::Low).1.to_string(),
+                materials: applied.tiers.low.materials.clone(),
+                labor: applied.tiers.low.labor.clone(),
+                totals: applied.tiers.low.totals.clone(),
+                lean_validation: lean_low.clone(),
+            },
+            medium: TierEstimate {
+                tier: TierKey::Medium,
+                label: tier_metadata(TierKey::Medium).0.to_string(),
+                description: tier_metadata(TierKey::Medium).1.to_string(),
+                materials: applied.tiers.medium.materials.clone(),
+                labor: applied.tiers.medium.labor.clone(),
+                totals: applied.tiers.medium.totals.clone(),
+                lean_validation: lean_med.clone(),
+            },
+            high: TierEstimate {
+                tier: TierKey::High,
+                label: tier_metadata(TierKey::High).0.to_string(),
+                description: tier_metadata(TierKey::High).1.to_string(),
+                materials: applied.tiers.high.materials.clone(),
+                labor: applied.tiers.high.labor.clone(),
+                totals: applied.tiers.high.totals.clone(),
+                lean_validation: lean_high.clone(),
+            },
+        };
+
+        let mut precomputed = BTreeMap::new();
+        precomputed.insert("low".to_string(), lean_low);
+        precomputed.insert("medium".to_string(), lean_med);
+        precomputed.insert("high".to_string(), lean_high);
+
+        let cert = verify_report_with_lean(
+            &body.estimate_id,
+            &applied.building_summary,
+            &applied.location,
+            &tiers_obj,
+            Some(&precomputed),
+            cfg,
+        )
+        .await;
+
+        let bench = evaluate_benchmark_alignment_with_scope(
+            &applied.location,
+            applied.building_summary.conditioned_sqft,
+            &tiers_obj.low.totals,
+            &tiers_obj.medium.totals,
+            &tiers_obj.high.totals,
+            &tiers_obj.low.materials,
+            &tiers_obj.medium.materials,
+            &tiers_obj.high.materials,
+            &tiers_obj.low.labor,
+            &tiers_obj.medium.labor,
+            &tiers_obj.high.labor,
+            None,
+            None,
+            &applied.build_spec_applied.project_scope,
+            &applied.build_spec_applied.existing_structures,
+        );
+
+        let active_tier_ref = match applied.active_tier {
+            TierKey::Low => &tiers_obj.low,
+            TierKey::Medium => &tiers_obj.medium,
+            TierKey::High => &tiers_obj.high,
+        };
+        let is_reno_event = applied
+            .changes_applied
+            .iter()
+            .any(|c| c.starts_with("Renovation Mode") || c.starts_with("Switched to New Construction"));
+        let ev_type = if is_reno_event {
+            "renovation_mode"
+        } else {
+            "chat_edit"
+        };
+        let note = if applied.changes_applied.is_empty() {
+            "Updated via Estimate Change Chatbox".to_string()
+        } else {
+            format!("Chat: {}", applied.changes_applied.join("; "))
+        };
+
+        let change_json = json!({
+            "tiers": &tiers_obj,
+            "materials": &active_tier_ref.materials,
+            "labor": &active_tier_ref.labor,
+            "totals": &active_tier_ref.totals,
+            "lean_validation": &active_tier_ref.lean_validation,
+            "report_certificate": &cert,
+            "benchmark_comparison": &bench,
+            "build_spec_applied": &applied.build_spec_applied,
+        });
+        let cfg_store = cfg.clone();
+        let est_id_save = body.estimate_id.clone();
+        let tier_str = applied.active_tier.as_str().to_string();
+        let bs_val = serde_json::to_value(&applied.building_summary).unwrap_or(Value::Null);
+        let loc_val = serde_json::to_value(&applied.location).unwrap_or(Value::Null);
+        let rev_pair = run_in_io_pool(move || {
+            let store = get_store(&cfg_store).ok()?;
+            store.update_estimate_from_change(
+                &est_id_save,
+                &change_json,
+                &bs_val,
+                &loc_val,
+                &tier_str,
+                ev_type,
+                &note,
+            )
+        })
+        .await
+        .ok()
+        .flatten();
+
+        let (nr, pr) = match rev_pair {
+            Some((n, p)) => (Some(n), p),
+            None => (None, None),
+        };
+        (tiers_obj, cert, Some(bench), nr, pr)
+    } else {
+        let cert = verify_report_with_lean(
+            &body.estimate_id,
+            &body.building_summary,
+            &body.location,
+            &body.tiers,
+            None,
+            cfg,
+        )
+        .await;
+        (body.tiers.clone(), cert, None, None, None)
+    };
+
+    let active_res = match applied.active_tier {
+        TierKey::Low => &tiers_payload.low,
+        TierKey::Medium => &tiers_payload.medium,
+        TierKey::High => &tiers_payload.high,
+    };
+    let after_grand = active_res.totals.grand_total_usd;
+
+    let reply = if applied.updated {
+        let delta = after_grand - before_grand;
+        let pct = if before_grand > 0.01 {
+            (delta / before_grand) * 100.0
+        } else {
+            0.0
+        };
+        let sign = if delta >= 0.0 { "+" } else { "-" };
+        let rev_suffix = new_rev
+            .map(|r| format!(" Saved as SQLite Rev #{r}."))
+            .unwrap_or_default();
+        let base_reply = if let Some(adv) = plan.advisory_reply {
+            format!(
+                "{adv} Updated {} tier total: ${:.2} -> ${:.2} USD ({}${:.2}, {:+.1}%). Lean 4 verified ({}).{}",
+                applied.active_tier.as_str().to_uppercase(),
+                before_grand,
+                after_grand,
+                sign,
+                delta.abs(),
+                pct,
+                report_cert.certificate_id,
+                rev_suffix
+            )
+        } else {
+            format!(
+                "Updated your estimate ({}). {} tier Grand Total: ${:.2} -> ${:.2} USD ({}${:.2}, {:+.1}%). All 3 tiers formally verified by Lean 4 ({}).{}",
+                applied.changes_applied.join("; "),
+                applied.active_tier.as_str().to_uppercase(),
+                before_grand,
+                after_grand,
+                sign,
+                delta.abs(),
+                pct,
+                report_cert.certificate_id,
+                rev_suffix
+            )
+        };
+        base_reply
+    } else {
+        plan.advisory_reply.unwrap_or_else(|| {
+            "No matching items were changed on this estimate. Try specifying the exact item name, category, quantity, price, or 'switch to renovation mode'."
+                .to_string()
+        })
+    };
+
+    // Persist chat turns in SQLite when this estimate exists in buildercost.db
+    let cfg_chat = cfg.clone();
+    let est_id_chat = body.estimate_id.clone();
+    let user_msg_text = body.message.trim().to_string();
+    let reply_clone = reply.clone();
+    let changes_clone = applied.changes_applied.clone();
+    let engine_clone = plan.engine_used.clone();
+    let was_updated = applied.updated;
+    let chat_history: Vec<EstimateChatMessage> = run_in_io_pool(move || {
+        let Ok(store) = get_store(&cfg_chat) else {
+            return Vec::new();
+        };
+        let _ = store.append_chat_message(
+            &est_id_chat,
+            "user",
+            &user_msg_text,
+            &[],
+            None,
+            None,
+            None,
+            None,
+            "user",
+        );
+        let _ = store.append_chat_message(
+            &est_id_chat,
+            "assistant",
+            &reply_clone,
+            &changes_clone,
+            if was_updated { Some(before_grand) } else { None },
+            if was_updated { Some(after_grand) } else { None },
+            new_rev,
+            prev_rev,
+            &engine_clone,
+        );
+        store.list_chat_messages(&est_id_chat, 100)
+    })
+    .await
+    .unwrap_or_default();
+
+    let chat_response = EstimateChatResponse {
+        estimate_id: body.estimate_id,
+        active_tier: applied.active_tier,
+        reply,
+        engine_used: plan.engine_used,
+        changes_applied: applied.changes_applied,
+        updated: applied.updated,
+        revision_number: new_rev,
+        previous_revision_number: prev_rev,
+        before_grand_total_usd: before_grand,
+        after_grand_total_usd: after_grand,
+        build_spec_applied: Some(applied.build_spec_applied),
+        building_summary: applied.building_summary,
+        location: applied.location,
+        materials: active_res.materials.clone(),
+        labor: active_res.labor.clone(),
+        totals: active_res.totals.clone(),
+        lean_validation: active_res.lean_validation.clone(),
+        tiers: tiers_payload,
+        report_certificate: report_cert,
+        benchmark_comparison: benchmark_comp,
+        scope_analysis: applied.scope_analysis,
+        chat_history,
+    };
+
+    Json(chat_response).into_response()
+}
+
 #[derive(Default)]
 struct EstimateFormFields {
     diagram_filename: String,
@@ -1336,6 +2063,11 @@ struct EstimateFormFields {
     use_diagram_address: bool,
     reconcile_full_takeoff: bool,
     display_currency: String,
+    project_scope: String,
+    existing_structures: String,
+    scope_of_work: String,
+    scope_file_name: String,
+    scope_file_bytes: Option<Vec<u8>>,
     structure_type: String,
     rebar_spec: String,
     ceiling_type: String,
@@ -1381,6 +2113,11 @@ impl EstimateFormFields {
             use_diagram_address: true,
             reconcile_full_takeoff: true,
             display_currency: "AUTO".to_string(),
+            project_scope: "auto".to_string(),
+            existing_structures: String::new(),
+            scope_of_work: String::new(),
+            scope_file_name: String::new(),
+            scope_file_bytes: None,
             structure_type: "auto".to_string(),
             rebar_spec: "auto".to_string(),
             ceiling_type: "auto".to_string(),
@@ -1457,6 +2194,38 @@ async fn estimate_handler(
                     }
                     continue;
                 }
+                if name == "scope_file" {
+                    if let Some(fname) = field.file_name() {
+                        if !fname.trim().is_empty() {
+                            form.scope_file_name = fname.to_string();
+                        }
+                    }
+                    match field.bytes().await {
+                        Ok(b) => {
+                            if b.len() > MAX_SCOPE_DOC_BYTES {
+                                return error_json(
+                                    StatusCode::PAYLOAD_TOO_LARGE,
+                                    "SCOPE_FILE_TOO_LARGE",
+                                    format!(
+                                        "Scope of Work file exceeds maximum size of {} MB.",
+                                        MAX_SCOPE_DOC_BYTES / (1024 * 1024)
+                                    ),
+                                );
+                            }
+                            if !b.is_empty() {
+                                form.scope_file_bytes = Some(b.to_vec());
+                            }
+                        }
+                        Err(e) => {
+                            return error_json(
+                                StatusCode::BAD_REQUEST,
+                                "INVALID_SCOPE_FILE",
+                                format!("Failed reading uploaded Scope of Work file: {e}"),
+                            );
+                        }
+                    }
+                    continue;
+                }
 
                 let text = match field.text().await {
                     Ok(t) => t,
@@ -1511,6 +2280,9 @@ async fn estimate_handler(
                             parse_bool_form(&text, form.reconcile_full_takeoff)
                     }
                     "display_currency" => form.display_currency = text,
+                    "project_scope" => form.project_scope = text,
+                    "existing_structures" => form.existing_structures = text,
+                    "scope_of_work" => form.scope_of_work = text,
                     "structure_type" => form.structure_type = text,
                     "rebar_spec" => form.rebar_spec = text,
                     "ceiling_type" => form.ceiling_type = text,
@@ -1614,12 +2386,27 @@ async fn estimate_handler(
     let t_total_start = Instant::now();
     let t_diag_start = Instant::now();
     let diagram_filename_clone = form.diagram_filename.clone();
-    let loaded_diagram = match run_in_io_pool(move || {
-        load_diagram_bytes(&diagram_filename_clone, &raw_bytes)
+    let scope_text_in = form.scope_of_work.clone();
+    let scope_fname_in = form.scope_file_name.clone();
+    let scope_fbytes_in = form.scope_file_bytes.clone();
+    let (mut loaded_diagram, combined_scope_of_work) = match run_in_io_pool(move || {
+        let mut loaded = load_diagram_bytes(&diagram_filename_clone, &raw_bytes)?;
+        let mut combined_scope = scope_text_in.trim().to_string();
+        if let Some(ref sf_bytes) = scope_fbytes_in {
+            let doc_txt = extract_scope_document_text(&scope_fname_in, sf_bytes)?;
+            if !doc_txt.is_empty() {
+                if !combined_scope.is_empty() {
+                    combined_scope.push_str("\n\n");
+                }
+                combined_scope.push_str(&doc_txt);
+            }
+        }
+        reanalyze_loaded_diagram_with_scope(&mut loaded, &combined_scope, "");
+        Ok::<_, buildercost_core::diagram_loader::DiagramLoaderError>((loaded, combined_scope))
     })
     .await
     {
-        Ok(Ok(d)) => d,
+        Ok(Ok(pair)) => pair,
         Ok(Err(exc)) => {
             let status = StatusCode::from_u16(exc.status_code).unwrap_or(StatusCode::BAD_REQUEST);
             return error_json(status, &exc.error_code, exc.message);
@@ -1703,8 +2490,40 @@ async fn estimate_handler(
             t.to_ascii_lowercase()
         }
     };
+    let parsed_scope = {
+        let s = form.project_scope.trim().to_ascii_lowercase();
+        if s == "renovation" {
+            "renovation".to_string()
+        } else if s == "new_build" {
+            "new_build".to_string()
+        } else {
+            "auto".to_string()
+        }
+    };
+    let parsed_existing_raw: Vec<String> = {
+        let raw = form.existing_structures.trim();
+        if raw.is_empty() {
+            Vec::new()
+        } else if raw.starts_with('[') {
+            serde_json::from_str::<Vec<String>>(raw).unwrap_or_default()
+        } else {
+            raw.split(',')
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect()
+        }
+    };
+    let parsed_existing = if parsed_scope == "renovation" {
+        normalize_existing_structures("renovation", &parsed_existing_raw)
+    } else {
+        Vec::new()
+    };
+
     let candidate_spec = BuildSpecOptions {
         display_currency: norm_currency,
+        project_scope: parsed_scope,
+        existing_structures: parsed_existing,
+        scope_of_work: combined_scope_of_work.clone(),
         structure_type: norm_spec(&form.structure_type),
         rebar_spec: norm_spec(&form.rebar_spec),
         ceiling_type: norm_spec(&form.ceiling_type),
@@ -1846,13 +2665,27 @@ async fn estimate_handler(
         }
     }
 
+    // Re-analyze Plan + Vision Notes + Scope of Work jointly now that Stage 1 Vision has inspected the drawing!
+    let mut final_scope_analysis = reanalyze_loaded_diagram_with_scope(
+        &mut loaded_diagram,
+        &combined_scope_of_work,
+        &extraction.data.building_summary.vision_notes,
+    );
+    if build_spec.project_scope == "auto"
+        && final_scope_analysis.detected_project_scope == "renovation"
+    {
+        final_scope_analysis.scope_auto_applied = true;
+    }
+    loaded_diagram.scope_analysis = Some(final_scope_analysis.clone());
+
     let regional_bench = lookup_location_benchmark(&loc_result, None);
-    let (synthesized_data, applied_spec) = apply_build_spec_to_extraction(
+    let (synthesized_data, applied_spec) = apply_build_spec_to_extraction_with_scope(
         &extraction.data,
         Some(&build_spec),
         &loc_result,
         form.reconcile_full_takeoff,
         loaded_diagram.permit_specs.as_ref(),
+        Some(&final_scope_analysis),
         regional_bench.mandatory_fire_sprinkler,
     );
 
@@ -1894,12 +2727,22 @@ async fn estimate_handler(
         building_summary.detected_address = detected_addr.clone();
     }
 
+    let effective_overhead_bps = if applied_spec
+        .as_ref()
+        .is_some_and(|s| s.project_scope == "renovation")
+        && form.overhead_bps == 1500
+    {
+        RENOVATION_OFFSET_CONTINGENCY_BPS
+    } else {
+        form.overhead_bps
+    };
+
     let tiered_calcs = build_tiered_estimates(
         &building_summary,
         &loc_result,
         &priced_materials,
         &priced_labor,
-        form.overhead_bps,
+        effective_overhead_bps,
     );
 
     let t_lean_start = Instant::now();
@@ -2006,7 +2849,15 @@ async fn estimate_handler(
             .push("Jurisdiction-Mandated NFPA 13D Residential Fire Sprinkler System".to_string());
     }
 
-    let benchmark_comp = evaluate_benchmark_alignment(
+    let est_scope = applied_spec
+        .as_ref()
+        .map(|s| s.project_scope.as_str())
+        .unwrap_or("new_build");
+    let est_existing = applied_spec
+        .as_ref()
+        .map(|s| s.existing_structures.as_slice())
+        .unwrap_or(&[]);
+    let benchmark_comp = evaluate_benchmark_alignment_with_scope(
         &loc_result,
         building_summary.conditioned_sqft,
         &tiers_payload.low.totals,
@@ -2020,6 +2871,8 @@ async fn estimate_handler(
         &tiers_payload.high.labor,
         Some(&permit_drivers),
         None,
+        est_scope,
+        est_existing,
     );
 
     let rl_step = if let (Some(eng), Some(policy)) = (rl_engine, rl_policy) {
@@ -2118,6 +2971,7 @@ async fn estimate_handler(
             detected_address: detected_addr,
             address_auto_applied,
             permit_specs: loaded_diagram.permit_specs,
+            scope_analysis: loaded_diagram.scope_analysis.clone(),
             room_schedule,
         },
         ai_provider_used: extraction.provider_used,
@@ -2130,6 +2984,7 @@ async fn estimate_handler(
         lean_validation: lean_med,
         tiers: Some(tiers_payload),
         build_spec_applied: applied_spec,
+        scope_analysis: loaded_diagram.scope_analysis,
         report_certificate: Some(report_cert),
         timing: Some(PipelineTimingInfo {
             diagram_ms,
@@ -2143,6 +2998,7 @@ async fn estimate_handler(
         }),
         rl_step,
         benchmark_comparison: Some(benchmark_comp),
+        chat_history: Vec::new(),
     };
 
     let cfg_save = cfg.clone();
@@ -2210,6 +3066,12 @@ fn build_api_routes(state: Arc<AppState>) -> Router {
         .route("/api/report/verify", post(verify_report_handler))
         .route("/api/report/excel", post(export_excel_report_handler))
         .route("/api/estimate/recalculate", post(recalculate_estimate_handler))
+        .route("/api/estimate/scope", post(estimate_scope_handler))
+        .route("/api/estimate/chat", post(estimate_chat_handler))
+        .route(
+            "/api/estimates/{estimate_id}/chat",
+            get(get_estimate_chat_handler).delete(clear_estimate_chat_handler),
+        )
         .route("/api/estimate", post(estimate_handler))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD_BODY_BYTES))
         .layer(middleware::from_fn(timeout_middleware))
@@ -2788,6 +3650,7 @@ mod tests {
             building_summary: bs.clone(),
             location: loc.clone(),
             tiers: tiers.clone(),
+            build_spec_applied: None,
             diagram: None,
             benchmark_comparison: None,
             rl_learning: None,
@@ -2827,6 +3690,7 @@ mod tests {
             building_summary: bs.clone(),
             location: loc.clone(),
             tiers: bad_tiers,
+            build_spec_applied: None,
             diagram: None,
             benchmark_comparison: None,
             rl_learning: None,
@@ -2856,6 +3720,7 @@ mod tests {
             building_summary: bs,
             location: loc,
             tiers,
+            build_spec_applied: None,
             overhead_bps: Some(1200),
             material_edits: vec![buildercost_core::schemas::MaterialEditOverride {
                 id: first_mat_id.clone(),
@@ -3578,6 +4443,196 @@ mod tests {
             .unwrap();
         assert_eq!(r_empty_list.status(), StatusCode::OK);
         assert_eq!(read_body_json(r_empty_list).await["count"], 0);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn renovation_scope_plan_inspect_and_full_chat_endpoints_verify_in_lean4() {
+        let base_tmp = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("target")
+            .join("test-tmp");
+        std::fs::create_dir_all(&base_tmp).unwrap();
+        let tmp = base_tmp.join(format!("bc_srv_reno_chat_{}", generate_uuid_v4()));
+        std::fs::create_dir(&tmp).unwrap();
+        let state = test_state(&tmp);
+        let app = build_backend_router(state.clone());
+
+        // 1. POST /api/diagram/inspect with both Plan image AND Scope of Work text -> detects renovation & deliverables
+        let png_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+            .join("sample_house_2story.png");
+        let png_bytes = std::fs::read(&png_path).unwrap();
+        let boundary = "----BuilderCostScopeTestBoundary";
+        let mut inspect_body = Vec::new();
+        inspect_body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        inspect_body.extend_from_slice(
+            b"Content-Disposition: form-data; name=\"diagram\"; filename=\"sample_house_2story.png\"\r\nContent-Type: image/png\r\n\r\n",
+        );
+        inspect_body.extend_from_slice(&png_bytes);
+        inspect_body.extend_from_slice(b"\r\n");
+        inspect_body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+        inspect_body.extend_from_slice(
+            b"Content-Disposition: form-data; name=\"scope_of_work\"\r\n\r\nInterior renovation of existing house. Existing foundation, framing, and exterior siding to remain. Replace roof and windows. Add 260 sqft composite deck.\r\n",
+        );
+        inspect_body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+
+        let r_insp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/diagram/inspect")
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(axum::body::Body::from(inspect_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_insp.status(), StatusCode::OK);
+        let insp_j = read_body_json(r_insp).await;
+        assert_eq!(insp_j["scope_analysis"]["detected_project_scope"], "renovation");
+        let det_exist = insp_j["scope_analysis"]["detected_existing_structures"]
+            .as_array()
+            .unwrap();
+        assert!(det_exist.iter().any(|v| v == "foundation"));
+        assert!(det_exist.iter().any(|v| v == "structural_frame"));
+        let det_repl = insp_j["scope_analysis"]["explicit_replace_structures"]
+            .as_array()
+            .unwrap();
+        assert!(det_repl.iter().any(|v| v == "roof_structure"));
+        assert!(det_repl.iter().any(|v| v == "windows_doors"));
+
+        // 2. Seed a saved estimate and test POST /api/estimate/scope -> Renovation Mode (Lean 4 verified)
+        let (bs, loc, tiers) = golden_building_and_tiers(&state.settings);
+        let est_id = "est-reno-chat-1";
+        let initial_doc = json!({
+            "estimate_id": est_id,
+            "building_summary": bs,
+            "location": loc,
+            "diagram": {"filename": "remodel_house.pdf", "scope_analysis": insp_j["scope_analysis"]},
+            "tiers": tiers,
+            "materials": tiers.medium.materials,
+            "labor": tiers.medium.labor,
+            "totals": tiers.medium.totals,
+            "lean_validation": tiers.medium.lean_validation,
+            "report_certificate": {"verified": true, "certificate_id": "L4-RC-1", "report_sha256": "sharc1"},
+        });
+        {
+            let store = get_store(&state.settings).unwrap();
+            assert!(store.save_estimate(&initial_doc, "medium", 0));
+        }
+
+        let scope_req = json!({
+            "estimate_id": est_id,
+            "project_scope": "renovation",
+            "existing_structures": ["foundation", "structural_frame", "roof_structure", "exterior_shell", "site_utilities"],
+            "active_tier": "medium",
+            "building_summary": bs,
+            "location": loc,
+            "tiers": tiers
+        });
+        let r_scope = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/estimate/scope")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(scope_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_scope.status(), StatusCode::OK);
+        let scope_j = read_body_json(r_scope).await;
+        assert_eq!(scope_j["project_scope"], "renovation");
+        assert_eq!(scope_j["report_certificate"]["verified"], true);
+        assert_eq!(scope_j["report_certificate"]["all_tiers_verified"], true);
+        assert_eq!(scope_j["report_certificate"]["tier_ordering_verified"], true);
+        assert_eq!(scope_j["revision_number"], 2);
+        assert_eq!(scope_j["previous_revision_number"], 1);
+
+        // 3. POST /api/estimate/chat -> add new item + direct total update + overhead edit (Lean 4 verified + SQLite persisted)
+        let chat_req = json!({
+            "estimate_id": est_id,
+            "message": "Add a new bathroom, add 15 recessed lights at $120, and set overhead to 12%",
+            "active_tier": "medium",
+            "building_summary": scope_j["building_summary"],
+            "location": scope_j["location"],
+            "tiers": scope_j["tiers"],
+            "build_spec_applied": scope_j["build_spec_applied"],
+            "scope_of_work": "Interior kitchen and bath renovation",
+            "plan_notes": "Existing foundation and structural frame to remain",
+            "scope_analysis": insp_j["scope_analysis"],
+            "ai_provider": "ollama"
+        });
+        let r_chat = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/estimate/chat")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(chat_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_chat.status(), StatusCode::OK);
+        let chat_j = read_body_json(r_chat).await;
+        assert_eq!(chat_j["updated"], true);
+        assert_eq!(chat_j["report_certificate"]["verified"], true);
+        assert_eq!(chat_j["totals"]["overhead_bps"], 1200);
+        assert_eq!(chat_j["revision_number"], 3);
+        assert_eq!(chat_j["previous_revision_number"], 2);
+        assert!(chat_j["materials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"].as_str().unwrap_or("").contains("Recessed Lights")));
+        assert!(chat_j["materials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"].as_str().unwrap_or("").contains("Bathroom")));
+
+        // 4. GET & DELETE /api/estimates/{id}/chat
+        let r_get_chat = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/estimates/{est_id}/chat"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_get_chat.status(), StatusCode::OK);
+        let get_chat_j = read_body_json(r_get_chat).await;
+        assert_eq!(get_chat_j["count"], 2);
+
+        let r_del_chat = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(format!("/api/estimates/{est_id}/chat"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_del_chat.status(), StatusCode::OK);
+        assert_eq!(read_body_json(r_del_chat).await["cleared_count"], 2);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

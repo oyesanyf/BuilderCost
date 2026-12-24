@@ -20,7 +20,9 @@ use serde_json::{Value, json};
 
 use crate::diagram_loader::encode_png;
 use crate::estimator::round_dp;
-use crate::schemas::{ExcelReportRequest, ReportCertificate};
+use crate::schemas::{
+    ExcelReportRequest, ReportCertificate, existing_structure_label, normalize_existing_structures,
+};
 
 const FORMULA_PREFIXES: &[char] = &['=', '+', '-', '@', '\t', '\r'];
 
@@ -1978,6 +1980,45 @@ pub fn build_certified_excel_workbook(
         &safe_text(&format!("Material {mat_m:.2}x  |  Labor {lab_m:.2}x")),
         &p_str_fmt,
     )?;
+    r += 1;
+
+    let (scope_label, existing_summary) = match req.build_spec_applied.as_ref() {
+        Some(spec) if spec.project_scope == "renovation" => {
+            let norm = normalize_existing_structures("renovation", &spec.existing_structures);
+            let labels: Vec<&str> = norm.iter().map(|k| existing_structure_label(k)).collect();
+            (
+                "Renovation / Remodel (Major Structures In Place)".to_string(),
+                labels.join(", "),
+            )
+        }
+        _ => (
+            "New Construction (Full Ground-Up Build)".to_string(),
+            "None (all structural systems included)".to_string(),
+        ),
+    };
+    ws_exec.write_string_with_format(r0(r), c0(1), "Project Scope", &k_lbl_fmt)?;
+    ws_exec.merge_range(r0(r), c0(2), r0(r), c0(4), &safe_text(&scope_label), &p_str_fmt)?;
+    ws_exec.write_string_with_format(r0(r), c0(5), "Existing In Place", &k_lbl_fmt)?;
+    ws_exec.merge_range(
+        r0(r),
+        c0(6),
+        r0(r),
+        c0(7),
+        &safe_text(&existing_summary),
+        &p_str_fmt,
+    )?;
+    if let Some(sow) = req
+        .build_spec_applied
+        .as_ref()
+        .map(|s| s.scope_of_work.trim())
+        .filter(|s| !s.is_empty())
+    {
+        r += 1;
+        ws_exec.set_row_height(r0(r), 26)?;
+        ws_exec.write_string_with_format(r0(r), c0(1), "Scope of Work", &k_lbl_fmt)?;
+        let sow_clip: String = sow.chars().take(240).collect();
+        ws_exec.merge_range(r0(r), c0(2), r0(r), c0(7), &safe_text(&sow_clip), &p_str_fmt)?;
+    }
     r += 2;
 
     r = style_section_header(
@@ -3221,6 +3262,7 @@ mod tests {
             building_summary: bs,
             location: loc,
             tiers,
+            build_spec_applied: None,
             diagram: Some(json!({
                 "filename": "sample_house_2story.png",
                 "format": "png",

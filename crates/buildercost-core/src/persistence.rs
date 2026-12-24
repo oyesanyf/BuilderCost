@@ -10,7 +10,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::config::Settings;
-use crate::schemas::{EstimateRevisionSummary, PersistenceStatusResponse, SavedEstimateSummary};
+use crate::schemas::{
+    EstimateChatMessage, EstimateRevisionSummary, PersistenceStatusResponse, SavedEstimateSummary,
+};
 
 pub const BLS_FRESH_TTL_SECONDS: f64 = 24.0 * 3600.0;
 pub const BLS_STALE_MAX_SECONDS: f64 = 7.0 * 24.0 * 3600.0;
@@ -85,6 +87,21 @@ CREATE TABLE IF NOT EXISTS estimate_revisions (
     FOREIGN KEY (estimate_id) REFERENCES saved_estimates(estimate_id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS estimate_chat_messages (
+    message_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    estimate_id        TEXT NOT NULL,
+    created_at_utc     TEXT NOT NULL,
+    role               TEXT NOT NULL,
+    message_text       TEXT NOT NULL,
+    changes_json       TEXT NOT NULL DEFAULT '[]',
+    before_total_usd   REAL,
+    after_total_usd    REAL,
+    revision_number    INTEGER,
+    previous_rev_num   INTEGER,
+    engine_used        TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (estimate_id) REFERENCES saved_estimates(estimate_id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_saved_estimates_updated
     ON saved_estimates (updated_at_utc DESC);
 
@@ -96,6 +113,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_estimate_revisions_est_num
 
 CREATE INDEX IF NOT EXISTS idx_estimate_revisions_est_desc
     ON estimate_revisions (estimate_id, revision_number DESC);
+
+CREATE INDEX IF NOT EXISTS idx_estimate_chat_est_id
+    ON estimate_chat_messages (estimate_id, message_id ASC);
 "#;
 
 fn utc_now_iso() -> String {
@@ -661,13 +681,15 @@ impl BuilderCostStore {
         )
         .ok()?;
 
-        let next_rev: i64 = tx
+        let prev_rev: Option<i64> = tx
             .query_row(
-                "SELECT COALESCE(MAX(revision_number), 0) + 1 FROM estimate_revisions WHERE estimate_id = ?1",
+                "SELECT MAX(revision_number) FROM estimate_revisions WHERE estimate_id = ?1",
                 params![estimate_id],
-                |r| r.get(0),
+                |r| r.get::<_, Option<i64>>(0),
             )
-            .unwrap_or(1);
+            .ok()
+            .flatten();
+        let next_rev: i64 = prev_rev.unwrap_or(0) + 1;
 
         tx.execute(
             "INSERT INTO estimate_revisions (\
@@ -783,6 +805,208 @@ impl BuilderCostStore {
         };
         self.save_estimate_with_revision(&merged, active_tier, overrides_applied, event_type, &note)
             .is_some()
+    }
+
+    /// Persist a scope toggle (`renovation_mode`) or conversational edit (`chat_edit`) into
+    /// `saved_estimates` + `estimate_revisions`, returning `(new_revision_number, previous_revision_number)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_estimate_from_change(
+        &self,
+        estimate_id: &str,
+        change_payload: &Value,
+        building_summary: &Value,
+        location: &Value,
+        active_tier: &str,
+        event_type: &str,
+        summary_note: &str,
+    ) -> Option<(i64, Option<i64>)> {
+        if !is_valid_estimate_id(estimate_id) {
+            return None;
+        }
+        let prev_rev = self
+            .list_estimate_revisions(estimate_id, 1)
+            .first()
+            .map(|r| r.revision_number);
+
+        let mut merged = if let Some(Value::Object(mut existing_map)) = self.get_estimate(estimate_id)
+        {
+            existing_map.insert("building_summary".to_string(), building_summary.clone());
+            existing_map.insert("location".to_string(), location.clone());
+            for key in [
+                "tiers",
+                "materials",
+                "labor",
+                "totals",
+                "lean_validation",
+                "report_certificate",
+                "benchmark_comparison",
+                "build_spec_applied",
+            ] {
+                if let Some(v) = change_payload.get(key) {
+                    if !v.is_null() {
+                        existing_map.insert(key.to_string(), v.clone());
+                    }
+                }
+            }
+            Value::Object(existing_map)
+        } else {
+            serde_json::json!({
+                "estimate_id": estimate_id,
+                "building_summary": building_summary,
+                "location": location,
+                "diagram": {"filename": "updated-estimate"},
+                "build_spec_applied": change_payload.get("build_spec_applied").cloned().unwrap_or(Value::Null),
+                "tiers": change_payload.get("tiers").cloned().unwrap_or_else(|| serde_json::json!({})),
+                "materials": change_payload.get("materials").cloned().unwrap_or_else(|| serde_json::json!([])),
+                "labor": change_payload.get("labor").cloned().unwrap_or_else(|| serde_json::json!([])),
+                "totals": change_payload.get("totals").cloned().unwrap_or_else(|| serde_json::json!({})),
+                "lean_validation": change_payload.get("lean_validation").cloned().unwrap_or_else(|| serde_json::json!({})),
+                "report_certificate": change_payload.get("report_certificate").cloned().unwrap_or_else(|| serde_json::json!({})),
+                "benchmark_comparison": change_payload.get("benchmark_comparison").cloned().unwrap_or(Value::Null),
+            })
+        };
+
+        if let Some(obj) = merged.as_object_mut() {
+            obj.entry("estimate_id")
+                .or_insert_with(|| Value::String(estimate_id.to_string()));
+        }
+
+        let new_rev = self.save_estimate_with_revision(
+            &merged,
+            active_tier,
+            1,
+            event_type,
+            summary_note,
+        )?;
+        let effective_prev = prev_rev.or_else(|| if new_rev > 1 { Some(new_rev - 1) } else { None });
+        Some((new_rev, effective_prev))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_chat_message(
+        &self,
+        estimate_id: &str,
+        role: &str,
+        text: &str,
+        changes_applied: &[String],
+        before_grand_total_usd: Option<f64>,
+        after_grand_total_usd: Option<f64>,
+        revision_number: Option<i64>,
+        previous_revision_number: Option<i64>,
+        engine_used: &str,
+    ) -> Option<EstimateChatMessage> {
+        if !is_valid_estimate_id(estimate_id) {
+            return None;
+        }
+        let safe_role = if role == "user" { "user" } else { "assistant" };
+        let safe_text = truncate_chars(text.trim(), 4000);
+        let safe_engine = truncate_chars(engine_used.trim(), 48);
+        let changes_json = serde_json::to_string(changes_applied).unwrap_or_else(|_| "[]".to_string());
+        let now_iso = utc_now_iso();
+
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let conn = self.connect().ok()?;
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM saved_estimates WHERE estimate_id = ?1",
+                params![estimate_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if exists == 0 {
+            return None;
+        }
+        conn.execute(
+            "INSERT INTO estimate_chat_messages (\
+                estimate_id, created_at_utc, role, message_text, changes_json, \
+                before_total_usd, after_total_usd, revision_number, previous_rev_num, engine_used\
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                estimate_id,
+                now_iso,
+                safe_role,
+                safe_text,
+                changes_json,
+                before_grand_total_usd,
+                after_grand_total_usd,
+                revision_number,
+                previous_revision_number,
+                safe_engine
+            ],
+        )
+        .ok()?;
+        let msg_id = conn.last_insert_rowid();
+        Some(EstimateChatMessage {
+            message_id: msg_id,
+            estimate_id: estimate_id.to_string(),
+            created_at_utc: now_iso,
+            role: safe_role.to_string(),
+            text: safe_text,
+            changes_applied: changes_applied.to_vec(),
+            before_grand_total_usd,
+            after_grand_total_usd,
+            revision_number,
+            previous_revision_number,
+            engine_used: safe_engine,
+        })
+    }
+
+    pub fn list_chat_messages(&self, estimate_id: &str, limit: usize) -> Vec<EstimateChatMessage> {
+        if !is_valid_estimate_id(estimate_id) {
+            return Vec::new();
+        }
+        let safe_limit = limit.clamp(1, 200) as i64;
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(conn) = self.connect() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT message_id, estimate_id, created_at_utc, role, message_text, changes_json, \
+                before_total_usd, after_total_usd, revision_number, previous_rev_num, engine_used \
+             FROM estimate_chat_messages \
+             WHERE estimate_id = ?1 \
+             ORDER BY message_id DESC LIMIT ?2",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(params![estimate_id, safe_limit], |r| {
+            let changes_raw: String = r.get(5)?;
+            let changes_applied: Vec<String> =
+                serde_json::from_str(&changes_raw).unwrap_or_default();
+            Ok(EstimateChatMessage {
+                message_id: r.get(0)?,
+                estimate_id: r.get(1)?,
+                created_at_utc: r.get(2)?,
+                role: r.get(3)?,
+                text: r.get(4)?,
+                changes_applied,
+                before_grand_total_usd: r.get(6)?,
+                after_grand_total_usd: r.get(7)?,
+                revision_number: r.get(8)?,
+                previous_revision_number: r.get(9)?,
+                engine_used: r.get(10)?,
+            })
+        }) else {
+            return Vec::new();
+        };
+        let mut msgs: Vec<EstimateChatMessage> = rows.flatten().collect();
+        msgs.reverse();
+        msgs
+    }
+
+    pub fn clear_chat_messages(&self, estimate_id: &str) -> usize {
+        if !is_valid_estimate_id(estimate_id) {
+            return 0;
+        }
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(conn) = self.connect() else {
+            return 0;
+        };
+        conn.execute(
+            "DELETE FROM estimate_chat_messages WHERE estimate_id = ?1",
+            params![estimate_id],
+        )
+        .unwrap_or(0)
     }
 
     pub fn list_estimates(&self, limit: usize) -> Vec<SavedEstimateSummary> {
@@ -1042,6 +1266,10 @@ impl BuilderCostStore {
             "DELETE FROM estimate_revisions WHERE estimate_id = ?1",
             params![estimate_id],
         );
+        let _ = tx.execute(
+            "DELETE FROM estimate_chat_messages WHERE estimate_id = ?1",
+            params![estimate_id],
+        );
         tx.commit().ok()?;
         Some(rev_count.max(0) as usize)
     }
@@ -1062,6 +1290,7 @@ impl BuilderCostStore {
             .unwrap_or(0);
         let deleted_estimates = tx.execute("DELETE FROM saved_estimates", []).unwrap_or(0);
         let deleted_orphans = tx.execute("DELETE FROM estimate_revisions", []).unwrap_or(0);
+        let _ = tx.execute("DELETE FROM estimate_chat_messages", []);
         if tx.commit().is_err() {
             return (0, 0);
         }
@@ -1586,6 +1815,97 @@ mod tests {
             &["mat-1".to_string()],
             &[],
         ));
+
+        drop(store);
+        let _ = fs::remove_file(&db_path);
+        let _ = fs::remove_file(format!("{}-wal", db_path.display()));
+        let _ = fs::remove_file(format!("{}-shm", db_path.display()));
+    }
+
+    #[test]
+    fn chat_messages_and_scope_change_revisions_persist_and_cascade_delete() {
+        let db_path = temp_db_path("chat_scope_rev");
+        let store = BuilderCostStore::new(&db_path).expect("create store");
+        let payload = serde_json::json!({
+            "estimate_id": "est-chat-1",
+            "location": {"display_name": "Austin, TX", "country_code": "US", "currency_code": "USD"},
+            "diagram": {"filename": "remodel_plan.pdf"},
+            "building_summary": {"conditioned_sqft": 2100.0},
+            "tiers": {
+                "low": {"totals": {"grand_total_usd": 240000.0}},
+                "medium": {"totals": {"grand_total_usd": 290000.0}, "materials": [], "labor": []},
+                "high": {"totals": {"grand_total_usd": 350000.0}}
+            },
+            "totals": {"grand_total_usd": 290000.0},
+            "report_certificate": {"verified": true, "certificate_id": "L4-CHAT-1", "report_sha256": "sha_c1"}
+        });
+        assert!(store.save_estimate(&payload, "medium", 0));
+
+        let updated_change = serde_json::json!({
+            "tiers": {
+                "low": {"totals": {"grand_total_usd": 140000.0}},
+                "medium": {"totals": {"grand_total_usd": 175000.0}, "materials": [], "labor": []},
+                "high": {"totals": {"grand_total_usd": 215000.0}}
+            },
+            "totals": {"grand_total_usd": 175000.0},
+            "materials": [],
+            "labor": [],
+            "lean_validation": {"valid": true},
+            "report_certificate": {"verified": true, "certificate_id": "L4-CHAT-2", "report_sha256": "sha_c2"},
+            "build_spec_applied": {"project_scope": "renovation", "existing_structures": ["foundation", "structural_frame"]}
+        });
+        let (new_rev, prev_rev) = store
+            .update_estimate_from_change(
+                "est-chat-1",
+                &updated_change,
+                &payload["building_summary"],
+                &payload["location"],
+                "medium",
+                "renovation_mode",
+                "Renovation Mode (2 in place)",
+            )
+            .expect("rev created");
+        assert_eq!(new_rev, 2);
+        assert_eq!(prev_rev, Some(1));
+
+        let m1 = store
+            .append_chat_message(
+                "est-chat-1",
+                "user",
+                "Switch to renovation mode",
+                &[],
+                None,
+                None,
+                None,
+                None,
+                "user",
+            )
+            .expect("append user msg");
+        assert_eq!(m1.role, "user");
+        let m2 = store
+            .append_chat_message(
+                "est-chat-1",
+                "assistant",
+                "Applied Renovation Mode",
+                &["Renovation Mode active".to_string()],
+                Some(290000.0),
+                Some(175000.0),
+                Some(2),
+                Some(1),
+                "deterministic_engine",
+            )
+            .expect("append assistant msg");
+        assert_eq!(m2.revision_number, Some(2));
+        assert_eq!(m2.previous_revision_number, Some(1));
+
+        let listed = store.list_chat_messages("est-chat-1", 50);
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].role, "user");
+        assert_eq!(listed[1].role, "assistant");
+
+        // Deleting the estimate cascades and wipes chat messages too
+        assert_eq!(store.delete_estimate_with_counts("est-chat-1"), Some(2));
+        assert!(store.list_chat_messages("est-chat-1", 50).is_empty());
 
         drop(store);
         let _ = fs::remove_file(&db_path);

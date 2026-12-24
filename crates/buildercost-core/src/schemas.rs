@@ -20,6 +20,66 @@ pub const CANONICAL_CATEGORIES: [&str; 15] = [
     "debris_waste",
 ];
 
+/// Canonical keys for existing structures/systems that may already be in place during a renovation.
+pub const EXISTING_STRUCTURE_KEYS: [&str; 8] = [
+    "foundation",
+    "structural_frame",
+    "roof_structure",
+    "exterior_shell",
+    "site_utilities",
+    "vertical_hardscape",
+    "windows_doors",
+    "mep_roughin",
+];
+
+/// Default major structures assumed to already be in place when the user activates Renovation mode.
+pub const DEFAULT_RENOVATION_EXISTING_STRUCTURES: [&str; 6] = [
+    "foundation",
+    "structural_frame",
+    "roof_structure",
+    "exterior_shell",
+    "site_utilities",
+    "vertical_hardscape",
+];
+
+/// Recommended Renovation contingency in basis points (18.00% — middle of 15–20% unforeseen-condition band).
+pub const RENOVATION_OFFSET_CONTINGENCY_BPS: i64 = 1800;
+
+pub fn existing_structure_label(key: &str) -> &'static str {
+    match key {
+        "foundation" => "Foundation, Footings, Slab & Waterproofing",
+        "structural_frame" => "Structural Shell, Load-Bearing Walls & Joists",
+        "roof_structure" => "Roof Structure, Deck, Shingles & Gutters",
+        "exterior_shell" => "Exterior Cladding (Brick/Siding/Stucco) & WRB",
+        "site_utilities" => "Site Earthwork, Utility Taps & Impact Fees",
+        "vertical_hardscape" => "Existing Stairs, Chimneys, Driveway & Hardscape",
+        "windows_doors" => "Existing Windows & Exterior Doors",
+        "mep_roughin" => "Core MEP Trunks, Main Panel & Primary Stacks",
+        _ => "Existing Structure",
+    }
+}
+
+pub fn normalize_existing_structures(scope: &str, raw: &[String]) -> Vec<String> {
+    if scope != "renovation" {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for item in raw {
+        let norm = item.trim().to_ascii_lowercase();
+        if EXISTING_STRUCTURE_KEYS.contains(&norm.as_str()) && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    if out.is_empty() {
+        DEFAULT_RENOVATION_EXISTING_STRUCTURES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect()
+    } else {
+        out
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Lean 4 Validator Contract Schemas (SPEC Section 4.2)
 // ---------------------------------------------------------------------------
@@ -448,10 +508,54 @@ fn default_sq_ft() -> String {
     "sq_ft".to_string()
 }
 
+fn default_project_scope() -> String {
+    "new_build".to_string()
+}
+
+fn default_scope_confidence() -> String {
+    "low".to_string()
+}
+
+/// Structured analysis derived by inspecting BOTH the uploaded architectural plan
+/// (PDF sheets / vision notes) AND any user-provided Scope of Work text or document.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ScopeOfWorkAnalysis {
+    #[serde(default = "default_project_scope")]
+    pub detected_project_scope: String,
+    #[serde(default = "default_scope_confidence")]
+    pub scope_confidence: String,
+    #[serde(default)]
+    pub detected_existing_structures: Vec<String>,
+    #[serde(default)]
+    pub explicit_replace_structures: Vec<String>,
+    #[serde(default)]
+    pub detected_scope_cues: Vec<String>,
+    #[serde(default)]
+    pub detected_work_items: Vec<String>,
+    #[serde(default)]
+    pub user_scope_of_work_text: String,
+    #[serde(default)]
+    pub plan_notes_excerpt: String,
+    #[serde(default)]
+    pub plan_read_first: bool,
+    #[serde(default)]
+    pub plan_layer_summary: String,
+    #[serde(default)]
+    pub plan_sheets_analyzed: Vec<String>,
+    #[serde(default)]
+    pub scope_auto_applied: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BuildSpecOptions {
     #[serde(default = "default_auto_upper")]
     pub display_currency: String,
+    #[serde(default = "default_project_scope")]
+    pub project_scope: String,
+    #[serde(default)]
+    pub existing_structures: Vec<String>,
+    #[serde(default)]
+    pub scope_of_work: String,
     #[serde(default = "default_auto_lower")]
     pub structure_type: String,
     #[serde(default = "default_auto_lower")]
@@ -484,6 +588,9 @@ impl Default for BuildSpecOptions {
     fn default() -> Self {
         Self {
             display_currency: "AUTO".to_string(),
+            project_scope: default_project_scope(),
+            existing_structures: Vec::new(),
+            scope_of_work: String::new(),
             structure_type: "auto".to_string(),
             rebar_spec: "auto".to_string(),
             ceiling_type: "auto".to_string(),
@@ -503,6 +610,7 @@ impl Default for BuildSpecOptions {
 
 impl BuildSpecOptions {
     pub fn validate(&self) -> Result<(), String> {
+        const PROJECT_SCOPE: &[&str] = &["auto", "new_build", "renovation"];
         const STRUCTURE: &[&str] = &["auto", "cement_block_rc", "wood_frame", "clay_brick_rc", "steel_frame"];
         const REBAR: &[&str] = &["auto", "standard_rc_beams", "heavy_suspended_slab", "foundation_only"];
         const CEILING: &[&str] = &["auto", "pop_ceiling", "suspended_grid", "pop_and_suspended", "drywall_ceiling", "pvc_ceiling"];
@@ -515,6 +623,14 @@ impl BuildSpecOptions {
         const DEBRIS: &[&str] = &["auto", "full_debris_haul", "standard_dumpster", "none"];
         const AREA_UNIT: &[&str] = &["sq_ft", "sq_m"];
 
+        if !PROJECT_SCOPE.contains(&self.project_scope.as_str()) {
+            return Err(format!("Invalid project_scope: {}", self.project_scope));
+        }
+        for key in &self.existing_structures {
+            if !EXISTING_STRUCTURE_KEYS.contains(&key.as_str()) {
+                return Err(format!("Invalid existing_structures entry: {key}"));
+            }
+        }
         if !STRUCTURE.contains(&self.structure_type.as_str()) {
             return Err(format!("Invalid structure_type: {}", self.structure_type));
         }
@@ -797,6 +913,8 @@ pub struct DiagramInspectResponse {
     pub detected_address: Option<String>,
     #[serde(default)]
     pub permit_specs: Option<PermitSpecsDetected>,
+    #[serde(default)]
+    pub scope_analysis: Option<ScopeOfWorkAnalysis>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -817,6 +935,8 @@ pub struct DiagramInfo {
     pub address_auto_applied: bool,
     #[serde(default)]
     pub permit_specs: Option<PermitSpecsDetected>,
+    #[serde(default)]
+    pub scope_analysis: Option<ScopeOfWorkAnalysis>,
     #[serde(default)]
     pub room_schedule: Vec<RoomCodeItem>,
 }
@@ -1115,6 +1235,8 @@ pub struct ExcelReportRequest {
     pub location: LocationResponse,
     pub tiers: EstimateTiers,
     #[serde(default)]
+    pub build_spec_applied: Option<BuildSpecOptions>,
+    #[serde(default)]
     pub diagram: Option<serde_json::Value>,
     #[serde(default)]
     pub benchmark_comparison: Option<serde_json::Value>,
@@ -1190,6 +1312,8 @@ pub struct EstimateRecalculateRequest {
     pub building_summary: BuildingSummary,
     pub location: LocationResponse,
     pub tiers: EstimateTiers,
+    #[serde(default)]
+    pub build_spec_applied: Option<BuildSpecOptions>,
     #[serde(default)]
     pub overhead_bps: Option<i64>,
     #[serde(default)]
@@ -1439,6 +1563,186 @@ pub struct EstimateResponse {
     pub rl_step: Option<RLLearningStep>,
     #[serde(default)]
     pub benchmark_comparison: Option<BenchmarkComparison>,
+    #[serde(default)]
+    pub scope_analysis: Option<ScopeOfWorkAnalysis>,
+    #[serde(default)]
+    pub chat_history: Vec<EstimateChatMessage>,
+}
+
+// ---------------------------------------------------------------------------
+// Renovation Scope Toggle & Interactive Estimate Change Chatbox Schemas
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EstimateChatMessage {
+    pub message_id: i64,
+    pub estimate_id: String,
+    pub created_at_utc: String,
+    pub role: String,
+    pub text: String,
+    #[serde(default)]
+    pub changes_applied: Vec<String>,
+    #[serde(default)]
+    pub before_grand_total_usd: Option<f64>,
+    #[serde(default)]
+    pub after_grand_total_usd: Option<f64>,
+    #[serde(default)]
+    pub revision_number: Option<i64>,
+    #[serde(default)]
+    pub previous_revision_number: Option<i64>,
+    #[serde(default)]
+    pub engine_used: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EstimateChatHistoryResponse {
+    pub estimate_id: String,
+    pub count: usize,
+    #[serde(default)]
+    pub messages: Vec<EstimateChatMessage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EstimateScopeRequest {
+    pub estimate_id: String,
+    #[serde(default = "default_project_scope")]
+    pub project_scope: String,
+    #[serde(default)]
+    pub existing_structures: Vec<String>,
+    #[serde(default)]
+    pub scope_of_work: String,
+    #[serde(default = "default_tier_medium")]
+    pub active_tier: TierKey,
+    pub building_summary: BuildingSummary,
+    pub location: LocationResponse,
+    pub tiers: EstimateTiers,
+    #[serde(default)]
+    pub build_spec_applied: Option<BuildSpecOptions>,
+    #[serde(default)]
+    pub permit_specs: Option<PermitSpecsDetected>,
+    #[serde(default)]
+    pub scope_analysis: Option<ScopeOfWorkAnalysis>,
+}
+
+impl EstimateScopeRequest {
+    pub fn validate(&self) -> Result<(), String> {
+        self.building_summary.validate()?;
+        if !matches!(self.project_scope.as_str(), "new_build" | "renovation") {
+            return Err(format!("Invalid project_scope: {}", self.project_scope));
+        }
+        for key in &self.existing_structures {
+            if !EXISTING_STRUCTURE_KEYS.contains(&key.as_str()) {
+                return Err(format!("Invalid existing_structures entry: {key}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EstimateScopeResponse {
+    pub estimate_id: String,
+    pub active_tier: TierKey,
+    pub project_scope: String,
+    pub existing_structures: Vec<String>,
+    pub changes_applied: Vec<String>,
+    pub before_grand_total_usd: f64,
+    pub after_grand_total_usd: f64,
+    #[serde(default)]
+    pub revision_number: Option<i64>,
+    #[serde(default)]
+    pub previous_revision_number: Option<i64>,
+    pub build_spec_applied: BuildSpecOptions,
+    pub building_summary: BuildingSummary,
+    pub location: LocationResponse,
+    pub tiers: EstimateTiers,
+    pub materials: Vec<MaterialLineItem>,
+    pub labor: Vec<LaborLineItem>,
+    pub totals: EstimateTotals,
+    pub lean_validation: ValidationResult,
+    pub report_certificate: ReportCertificate,
+    #[serde(default)]
+    pub benchmark_comparison: Option<BenchmarkComparison>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EstimateChatRequest {
+    pub estimate_id: String,
+    pub message: String,
+    #[serde(default = "default_tier_medium")]
+    pub active_tier: TierKey,
+    pub building_summary: BuildingSummary,
+    pub location: LocationResponse,
+    pub tiers: EstimateTiers,
+    #[serde(default)]
+    pub build_spec_applied: Option<BuildSpecOptions>,
+    #[serde(default)]
+    pub permit_specs: Option<PermitSpecsDetected>,
+    #[serde(default)]
+    pub scope_of_work: String,
+    #[serde(default)]
+    pub plan_notes: String,
+    #[serde(default)]
+    pub room_schedule: Vec<RoomCodeItem>,
+    #[serde(default)]
+    pub scope_analysis: Option<ScopeOfWorkAnalysis>,
+    #[serde(default = "default_ollama_provider")]
+    pub ai_provider: String,
+    #[serde(default)]
+    pub ai_api_key: String,
+    #[serde(default)]
+    pub ai_model: String,
+    #[serde(default)]
+    pub ai_base_url: String,
+    #[serde(default = "default_true")]
+    pub teach_rl: bool,
+}
+
+impl EstimateChatRequest {
+    pub fn validate(&self) -> Result<(), String> {
+        self.building_summary.validate()?;
+        let trimmed = self.message.trim();
+        if trimmed.is_empty() {
+            return Err("Chat message cannot be empty.".to_string());
+        }
+        if trimmed.chars().count() > 4000 {
+            return Err("Chat message exceeds maximum length of 4,000 characters.".to_string());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct EstimateChatResponse {
+    pub estimate_id: String,
+    pub active_tier: TierKey,
+    pub reply: String,
+    pub engine_used: String,
+    #[serde(default)]
+    pub changes_applied: Vec<String>,
+    pub updated: bool,
+    #[serde(default)]
+    pub revision_number: Option<i64>,
+    #[serde(default)]
+    pub previous_revision_number: Option<i64>,
+    pub before_grand_total_usd: f64,
+    pub after_grand_total_usd: f64,
+    #[serde(default)]
+    pub build_spec_applied: Option<BuildSpecOptions>,
+    pub building_summary: BuildingSummary,
+    pub location: LocationResponse,
+    pub tiers: EstimateTiers,
+    pub materials: Vec<MaterialLineItem>,
+    pub labor: Vec<LaborLineItem>,
+    pub totals: EstimateTotals,
+    pub lean_validation: ValidationResult,
+    pub report_certificate: ReportCertificate,
+    #[serde(default)]
+    pub benchmark_comparison: Option<BenchmarkComparison>,
+    #[serde(default)]
+    pub scope_analysis: Option<ScopeOfWorkAnalysis>,
+    #[serde(default)]
+    pub chat_history: Vec<EstimateChatMessage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

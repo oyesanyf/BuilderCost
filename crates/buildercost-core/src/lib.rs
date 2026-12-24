@@ -1,6 +1,7 @@
 pub mod ai_providers;
 pub mod benchmarks;
 pub mod build_spec;
+pub mod chat_engine;
 pub mod config;
 pub mod diagram_loader;
 pub mod estimator;

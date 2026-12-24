@@ -20,9 +20,14 @@ use regex::Regex;
 
 use crate::estimator::round_dp;
 use crate::parallel::map_multiprocess;
-use crate::schemas::{DiagramInspectResponse, ImageQualityReport, PermitSpecsDetected};
+use crate::schemas::{
+    DEFAULT_RENOVATION_EXISTING_STRUCTURES, DiagramInspectResponse, ImageQualityReport,
+    PermitSpecsDetected, ScopeOfWorkAnalysis, existing_structure_label,
+};
 
 pub const MAX_DIAGRAM_BYTES: usize = 50 * 1024 * 1024; // 50 MB (supports full multi-page permit sets)
+pub const MAX_SCOPE_DOC_BYTES: usize = 10 * 1024 * 1024; // 10 MB for Scope of Work PDF/TXT/MD/RTF
+pub const MAX_SCOPE_TEXT_CHARS: usize = 16_000;
 pub const MAX_IMAGE_PIXELS: u64 = 40_000_000; // Decompression bomb protection (SPEC Section 4.4)
 pub const MAX_PDF_SCAN_PAGES: usize = 25;
 pub const VISION_MAX_EDGE: u32 = 1400;
@@ -64,6 +69,7 @@ pub struct LoadedDiagram {
     pub image_quality: Option<ImageQualityReport>,
     pub detected_address: Option<String>,
     pub permit_specs: Option<PermitSpecsDetected>,
+    pub scope_analysis: Option<ScopeOfWorkAnalysis>,
     pub preview_image: Option<RgbImage>,
 }
 
@@ -77,6 +83,7 @@ pub fn to_inspect_response(loaded: &LoadedDiagram) -> DiagramInspectResponse {
         image_quality: loaded.image_quality.clone().unwrap_or_default(),
         detected_address: loaded.detected_address.clone(),
         permit_specs: loaded.permit_specs.clone(),
+        scope_analysis: loaded.scope_analysis.clone(),
     }
 }
 
@@ -308,6 +315,700 @@ pub fn extract_residential_address_from_text(raw_text: &str) -> Option<String> {
     }
 
     None
+}
+
+// ---------------------------------------------------------------------------
+// Scope of Work + Architectural Plan Joint Analysis
+// ---------------------------------------------------------------------------
+
+fn strip_basic_rtf(raw: &str) -> String {
+    static RTF_CTRL_RE: OnceLock<Regex> = OnceLock::new();
+    let re = RTF_CTRL_RE.get_or_init(|| Regex::new(r"\\[a-zA-Z]+-?\d* ?|[\{\}]").unwrap());
+    let cleaned = re.replace_all(raw, " ");
+    collapse_whitespace(&cleaned)
+}
+
+/// Extract plain UTF-8 Scope of Work text from an uploaded `.pdf`, `.txt`, `.md`, `.csv`, `.json`, or `.rtf` document.
+pub fn extract_scope_document_text(
+    filename: &str,
+    data: &[u8],
+) -> Result<String, DiagramLoaderError> {
+    if data.is_empty() {
+        return Err(DiagramLoaderError::invalid(
+            "Uploaded Scope of Work file is empty.",
+        ));
+    }
+    if data.len() > MAX_SCOPE_DOC_BYTES {
+        return Err(DiagramLoaderError::invalid(format!(
+            "Scope of Work file exceeds maximum size of {} MB.",
+            MAX_SCOPE_DOC_BYTES / (1024 * 1024)
+        )));
+    }
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| format!(".{}", s.to_ascii_lowercase()))
+        .unwrap_or_default();
+
+    let raw_text = if ext == ".pdf" || (data.len() >= 5 && &data[..5] == b"%PDF-") {
+        let pdf = Pdf::new(data.to_vec()).map_err(|e| {
+            DiagramLoaderError::invalid(format!("Failed to parse Scope of Work PDF: {e}"))
+        })?;
+        let page_count = pdf.pages().len().max(1);
+        let texts = extract_pdf_texts_with_fallback(data, page_count);
+        texts
+            .into_iter()
+            .filter(|(_, t)| !t.trim().is_empty())
+            .map(|(idx, t)| format!("[Scope Page {}]\n{}", idx + 1, t.trim()))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    } else if matches!(ext.as_str(), ".txt" | ".md" | ".csv" | ".json" | ".rtf" | "") {
+        let decoded = String::from_utf8_lossy(data).into_owned();
+        if ext == ".rtf" || decoded.trim_start().starts_with("{\\rtf") {
+            strip_basic_rtf(&decoded)
+        } else {
+            decoded
+        }
+    } else {
+        return Err(DiagramLoaderError::invalid(format!(
+            "Unsupported Scope of Work file extension '{ext}'. Allowed: .pdf, .txt, .md, .rtf, .csv."
+        )));
+    };
+
+    let clean: String = raw_text
+        .chars()
+        .filter(|&c| c == '\n' || c == '\r' || c == '\t' || !c.is_control())
+        .take(MAX_SCOPE_TEXT_CHARS)
+        .collect();
+    Ok(clean.trim().to_string())
+}
+
+fn build_plan_notes_excerpt(plan_text: &str, vision_notes: &str) -> String {
+    let mut selected_lines: Vec<String> = Vec::new();
+    let priority_keywords = [
+        "scope",
+        "renovat",
+        "remodel",
+        "alteration",
+        "existing",
+        "remain",
+        "demo",
+        "general note",
+        "structural",
+        "foundation",
+        "roof",
+        "replace",
+        "addition",
+        "sprinkler",
+        "permit",
+        "finish",
+        "kitchen",
+        "bath",
+        "hvac",
+        "electrical",
+        "plumbing",
+    ];
+    for line in plan_text.lines() {
+        let compact = collapse_whitespace(line);
+        if compact.len() < 8 {
+            continue;
+        }
+        let low = compact.to_ascii_lowercase();
+        if priority_keywords.iter().any(|k| low.contains(k)) {
+            selected_lines.push(compact);
+        }
+    }
+    let mut joined = if !selected_lines.is_empty() {
+        selected_lines.join("\n")
+    } else {
+        collapse_whitespace(plan_text)
+    };
+    if !vision_notes.trim().is_empty() {
+        let vn = collapse_whitespace(vision_notes);
+        if !vn.is_empty() {
+            if !joined.is_empty() {
+                joined.push_str("\n[Vision Plan Inspection] ");
+            }
+            joined.push_str(&vn);
+        }
+    }
+    joined.chars().take(2800).collect()
+}
+
+/// Analyze BOTH the architectural plan text (PDF sheets + Vision notes) AND any user-provided
+/// Scope of Work text/document to detect:
+/// - Renovation / Remodel / Alteration vs. New Construction
+/// - Specific existing structures already in place (`EXISTING_STRUCTURE_KEYS`)
+/// - Specific structures explicitly marked for replacement / new installation
+/// - Concrete Scope of Work deliverables/additions to reflect in takeoff & chat context
+pub fn analyze_plan_and_scope_of_work(
+    plan_text: &str,
+    user_scope_text: &str,
+    vision_notes: &str,
+) -> ScopeOfWorkAnalysis {
+    let clean_user_scope: String = user_scope_text
+        .chars()
+        .filter(|&c| c == '\n' || c == '\r' || c == '\t' || !c.is_control())
+        .take(MAX_SCOPE_TEXT_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    let plan_excerpt = build_plan_notes_excerpt(plan_text, vision_notes);
+
+    let combined_raw = format!("{plan_text}\n{vision_notes}\n{clean_user_scope}");
+    let combined = collapse_whitespace(&combined_raw).to_ascii_lowercase();
+
+    let plan_has_content = !plan_text.trim().is_empty() || !vision_notes.trim().is_empty();
+    let plan_sheets_analyzed: Vec<String> = {
+        let mut sheets = Vec::new();
+        for line in plan_text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("[Page ") || trimmed.starts_with("[Sheet ") {
+                let tag: String = trimmed.chars().take(90).collect();
+                if !sheets.contains(&tag) && sheets.len() < 12 {
+                    sheets.push(tag);
+                }
+            }
+        }
+        if !vision_notes.trim().is_empty() {
+            sheets.push("Vision Diagram Inspection (Existing vs. Proposed Layers)".to_string());
+        }
+        sheets
+    };
+
+    if combined.len() < 8 {
+        return ScopeOfWorkAnalysis {
+            detected_project_scope: "new_build".to_string(),
+            scope_confidence: "low".to_string(),
+            user_scope_of_work_text: clean_user_scope,
+            plan_notes_excerpt: plan_excerpt,
+            plan_read_first: plan_has_content,
+            plan_layer_summary: if plan_has_content {
+                "Read plan diagram first; no renovation or existing-to-remain cues detected."
+                    .to_string()
+            } else {
+                "Awaiting architectural plan reading (Vision/PDF).".to_string()
+            },
+            plan_sheets_analyzed,
+            ..Default::default()
+        };
+    }
+
+    let mut cues: Vec<String> = Vec::new();
+    let mut push_cue = |msg: String| {
+        if !cues.contains(&msg) && cues.len() < 16 {
+            cues.push(msg);
+        }
+    };
+
+    // 1. Score Renovation / Remodel / Existing-Structure cues vs. Ground-Up New Build cues
+    let strong_reno_terms: &[(&str, &str)] = &[
+        ("gut renovation", "Gut renovation"),
+        ("gut rehab", "Gut rehab"),
+        ("interior renovation", "Interior renovation"),
+        ("home renovation", "Home renovation"),
+        ("building renovation", "Building renovation"),
+        ("renovation", "Renovation"),
+        ("remodeling", "Remodeling"),
+        ("remodel", "Remodel"),
+        ("interior alteration", "Interior alteration"),
+        ("tenant improvement", "Tenant improvement"),
+        ("build-out", "Interior build-out"),
+        ("retrofit", "Retrofit"),
+        ("rehabilitation", "Rehabilitation"),
+        ("refurbish", "Refurbishment"),
+        ("modernization", "Modernization"),
+        ("existing to remain", "Existing to remain"),
+        ("to remain in place", "Structures to remain in place"),
+        ("already in place", "Structures already in place"),
+        ("selective demolition", "Selective demolition"),
+        ("selective demo", "Selective demolition"),
+        ("demolition plan", "Demolition plan sheet"),
+        ("demo plan", "Demolition plan sheet"),
+        ("existing residence", "Existing residence"),
+        ("existing building", "Existing building"),
+        ("existing structure", "Existing structure"),
+        ("existing house", "Existing house"),
+        ("existing home", "Existing home"),
+        ("retain existing", "Retain existing structure"),
+        ("keep existing", "Keep existing structure"),
+    ];
+    let medium_reno_terms: &[&str] = &[
+        "alteration",
+        "existing wall",
+        "existing floor",
+        "existing slab",
+        "existing roof",
+        "existing foundation",
+        "existing framing",
+        "existing shell",
+        "existing exterior",
+        "existing plumbing",
+        "existing electrical",
+        "existing hvac",
+        "existing window",
+        "reuse existing",
+        "addition to existing",
+        "rehab",
+    ];
+    let strong_new_build_terms: &[(&str, &str)] = &[
+        ("new single family", "New single-family construction"),
+        ("new single-family", "New single-family construction"),
+        ("new construction", "New construction"),
+        ("ground-up", "Ground-up construction"),
+        ("ground up", "Ground-up construction"),
+        ("new residence", "Proposed new residence"),
+        ("proposed new dwelling", "Proposed new dwelling"),
+        ("new custom home", "New custom home"),
+        ("new build", "New build"),
+    ];
+
+    let mut reno_score: i32 = 0;
+    let mut new_score: i32 = 0;
+
+    for &(term, label) in strong_reno_terms {
+        if combined.contains(term) {
+            reno_score += 3;
+            push_cue(format!("Detected '{label}' in plan / scope of work"));
+        }
+    }
+    for &term in medium_reno_terms {
+        if combined.contains(term) {
+            reno_score += 1;
+        }
+    }
+    for &(term, label) in strong_new_build_terms {
+        if combined.contains(term) {
+            new_score += 2;
+            if reno_score == 0 {
+                push_cue(format!("Detected '{label}' in plan / scope of work"));
+            }
+        }
+    }
+
+    // 2. Per-structure Existing-in-Place vs. Explicit Replacement detection
+    let structure_rules: &[(&str, &[&str], &[&str])] = &[
+        (
+            "foundation",
+            &[
+                "existing foundation",
+                "foundation to remain",
+                "foundation in place",
+                "keep foundation",
+                "retain foundation",
+                "existing slab",
+                "slab to remain",
+                "existing basement",
+                "existing footings",
+            ],
+            &[
+                "new foundation",
+                "pour new foundation",
+                "replace foundation",
+                "new concrete slab",
+                "new footings",
+                "excavate new basement",
+                "underpinning",
+                "underpin foundation",
+                "footprint expansion",
+                "structural addition",
+                "bump-out",
+                "bump out",
+            ],
+        ),
+        (
+            "structural_frame",
+            &[
+                "existing frame",
+                "existing framing",
+                "framing to remain",
+                "existing structural",
+                "structure to remain",
+                "existing shell",
+                "shell in place",
+                "existing walls to remain",
+                "existing load-bearing",
+                "keep framing",
+                "retain structure",
+                "existing masonry",
+                "existing blockwork",
+            ],
+            &[
+                "new structural frame",
+                "full re-frame",
+                "complete structural framing",
+                "tear down and rebuild",
+                "footprint expansion",
+                "structural addition",
+            ],
+        ),
+        (
+            "roof_structure",
+            &[
+                "existing roof",
+                "roof to remain",
+                "roof in place",
+                "keep roof",
+                "retain roof",
+                "existing trusses",
+                "roof is good",
+                "no roof work",
+            ],
+            &[
+                "new roof",
+                "replace roof",
+                "roof replacement",
+                "re-roof",
+                "reroof",
+                "tear off roof",
+                "new shingles",
+                "new standing seam",
+                "new metal roof",
+                "replace shingles",
+            ],
+        ),
+        (
+            "exterior_shell",
+            &[
+                "existing exterior",
+                "existing siding",
+                "siding to remain",
+                "existing brick",
+                "brick to remain",
+                "existing cladding",
+                "existing stucco",
+                "exterior to remain",
+                "keep siding",
+                "keep exterior",
+                "interior only",
+                "interior remodel only",
+                "interior renovation only",
+            ],
+            &[
+                "new siding",
+                "replace siding",
+                "re-side",
+                "reside",
+                "new brick veneer",
+                "new exterior cladding",
+                "replace exterior siding",
+                "new stucco",
+            ],
+        ),
+        (
+            "site_utilities",
+            &[
+                "existing utilities",
+                "existing water and sewer",
+                "existing water & sewer",
+                "existing sewer",
+                "existing driveway",
+                "existing site",
+                "utilities in place",
+                "existing utility",
+                "existing septic",
+                "existing well",
+                "no sitework",
+            ],
+            &[
+                "new water and sewer tap",
+                "new utility tap",
+                "new driveway",
+                "site clearing and grading",
+                "new septic",
+                "new well",
+                "well drilling",
+                "borehole drilling",
+            ],
+        ),
+        (
+            "vertical_hardscape",
+            &[
+                "existing stairs",
+                "stairs to remain",
+                "keep stairs",
+                "existing chimney",
+                "existing driveway",
+                "existing sidewalk",
+                "existing porch",
+                "existing fence",
+                "existing landscaping",
+            ],
+            &[
+                "relocate stairs",
+                "new staircase",
+                "new stairs",
+                "replace driveway",
+                "new retaining wall",
+            ],
+        ),
+        (
+            "windows_doors",
+            &[
+                "existing windows",
+                "windows to remain",
+                "keep windows",
+                "retain windows",
+                "existing doors to remain",
+                "windows in place",
+            ],
+            &[
+                "new windows",
+                "replace windows",
+                "replace all windows",
+                "window replacement",
+                "new exterior doors",
+                "replace doors",
+                "new patio door",
+            ],
+        ),
+        (
+            "mep_roughin",
+            &[
+                "existing plumbing to remain",
+                "existing electrical to remain",
+                "existing hvac to remain",
+                "existing mep",
+                "keep existing plumbing",
+                "keep existing electrical",
+                "keep existing hvac",
+                "cosmetic renovation",
+                "cosmetic remodel",
+                "light interior remodel",
+                "light remodel",
+                "no rough-in",
+                "retain core mep",
+            ],
+            &[
+                "full gut",
+                "gut to the studs",
+                "gut to studs",
+                "gut renovation",
+                "new electrical panel",
+                "200a panel",
+                "rewire",
+                "re-wire",
+                "new wiring",
+                "repipe",
+                "re-pipe",
+                "new plumbing",
+                "new hvac",
+                "replace hvac",
+                "new heat pump",
+                "new furnace",
+                "new ductwork",
+            ],
+        ),
+    ];
+
+    let mut detected_existing: Vec<String> = Vec::new();
+    let mut explicit_replace: Vec<String> = Vec::new();
+
+    for &(key, exist_kws, replace_kws) in structure_rules {
+        let has_exist = exist_kws.iter().any(|k| combined.contains(k));
+        let has_replace = replace_kws.iter().any(|k| combined.contains(k));
+        if has_replace {
+            explicit_replace.push(key.to_string());
+            push_cue(format!(
+                "Scope/Plan explicitly calls for new/replacement {}",
+                existing_structure_label(key)
+            ));
+        } else if has_exist {
+            detected_existing.push(key.to_string());
+            reno_score += 2;
+            push_cue(format!(
+                "Existing {} detected as in place / to remain",
+                existing_structure_label(key)
+            ));
+        }
+    }
+
+    // List-aware retention scan for architectural notes like:
+    // "EXISTING FOUNDATION, FRAMING, ROOF AND EXTERIOR TO REMAIN"
+    let list_nouns: &[(&str, &[&str])] = &[
+        ("foundation", &["foundation", "footing", "slab", "basement"]),
+        ("structural_frame", &["framing", "frame", "structure", "load-bearing", "shell"]),
+        ("roof_structure", &["roof", "truss", "shingle"]),
+        ("exterior_shell", &["exterior", "siding", "brick", "cladding", "stucco"]),
+        ("site_utilities", &["sitework", "site work", "utilities", "sewer", "water tap", "driveway"]),
+        ("vertical_hardscape", &["stairs", "staircase", "chimney", "hardscape", "porch", "retaining wall"]),
+        ("windows_doors", &["window", "door"]),
+        ("mep_roughin", &["mep", "rough-in", "rough in"]),
+    ];
+    for seg in combined.split(['\n', '.', ';']) {
+        let s = seg.trim();
+        let is_replace_clause = s.contains("replace ")
+            || s.contains("replacing ")
+            || s.contains("install new ")
+            || s.contains("tear off ");
+        if is_replace_clause {
+            for &(key, nouns) in list_nouns {
+                if !explicit_replace.iter().any(|r| r == key)
+                    && nouns.iter().any(|n| s.contains(n))
+                {
+                    explicit_replace.push(key.to_string());
+                    detected_existing.retain(|e| e != key);
+                    push_cue(format!(
+                        "Scope/Plan calls for replacing {}",
+                        existing_structure_label(key)
+                    ));
+                }
+            }
+            continue;
+        }
+        let is_retain_clause = (s.contains("existing")
+            && (s.contains("to remain")
+                || s.contains("in place")
+                || s.contains("keep")
+                || s.contains("retain")
+                || s.contains("untouched")))
+            || s.contains("keep existing")
+            || s.contains("retain existing");
+        if !is_retain_clause {
+            continue;
+        }
+        for &(key, nouns) in list_nouns {
+            if !explicit_replace.iter().any(|r| r == key)
+                && !detected_existing.iter().any(|e| e == key)
+                && nouns.iter().any(|n| s.contains(n))
+            {
+                detected_existing.push(key.to_string());
+                reno_score += 1;
+                push_cue(format!(
+                    "Existing {} listed as remaining in place",
+                    existing_structure_label(key)
+                ));
+            }
+        }
+    }
+
+    // 3. Decide detected project scope & confidence
+    let is_renovation = (reno_score >= 3 && reno_score >= new_score)
+        || (!detected_existing.is_empty() && reno_score > new_score);
+
+    let (detected_scope, confidence) = if is_renovation {
+        if detected_existing.is_empty() {
+            // General renovation / remodel -> assume the 6 major baseline structures are in place,
+            // minus any structures explicitly called out for replacement in the Scope of Work / Plan.
+            for &def_key in &DEFAULT_RENOVATION_EXISTING_STRUCTURES {
+                if !explicit_replace.iter().any(|r| r == def_key) {
+                    detected_existing.push(def_key.to_string());
+                }
+            }
+        }
+        let conf = if reno_score >= 6 || !clean_user_scope.is_empty() && reno_score >= 3 {
+            "high"
+        } else {
+            "medium"
+        };
+        ("renovation".to_string(), conf.to_string())
+    } else if new_score >= 2 {
+        ("new_build".to_string(), "high".to_string())
+    } else {
+        ("new_build".to_string(), "low".to_string())
+    };
+
+    // 4. Extract specific Scope of Work / Plan deliverables for takeoff & chat context
+    let work_item_rules: &[(&str, &[&str])] = &[
+        ("Kitchen Remodel, Cabinetry & Countertops", &["kitchen remodel", "kitchen renovation", "new cabinets", "kitchen cabinets", "quartz countertop", "granite countertop", "kitchen island"]),
+        ("Bathroom Remodel, Tile & Vanity Upgrades", &["bath remodel", "bathroom remodel", "bathroom renovation", "master bath", "primary bath", "walk-in shower", "new vanity"]),
+        ("Selective Interior Demolition & Site Protection", &["selective demo", "selective demolition", "demolition", "demo existing", "tear out", "strip interior"]),
+        ("Exterior Wood / Composite Deck or Porch", &["wood deck", "composite deck", "new deck", "build deck", "trex deck", "covered porch", "screened porch", "front porch"]),
+        ("Concrete Patio / Outdoor Living Hardscape", &["concrete patio", "paver patio", "new patio", "outdoor kitchen", "pergola"]),
+        ("Garage / Carport / ADU Addition", &["detached garage", "new garage", "garage addition", "carport", "adu", "accessory dwelling"]),
+        ("Finished Basement / Lower-Level Build-Out", &["finish basement", "finished basement", "basement remodel", "basement build-out", "lower level finish"]),
+        ("Structural LVL / Steel Beam & Load-Bearing Wall Opening", &["load-bearing wall", "load bearing wall", "remove wall", "lvl beam", "steel beam", "structural beam", "open concept"]),
+        ("Hardwood / LVP / Porcelain Tile Flooring", &["hardwood floor", "lvp floor", "vinyl plank", "engineered wood", "porcelain tile", "new flooring", "refinish hardwood"]),
+        ("200A Electrical Panel Upgrade & Recessed LED Lighting", &["200a panel", "panel upgrade", "recessed light", "can lights", "rewire", "new electrical"]),
+        ("Solar PV Array / Battery Backup Pre-Wire", &["solar panel", "solar pv", "solar array", "powerwall", "battery backup", "inverter"]),
+        ("Level-2 EV Charger Circuit & Installation", &["ev charger", "electric vehicle charger", "tesla wall connector", "level 2 charger"]),
+        ("Standby Backup Generator Package", &["standby generator", "backup generator", "generac", "whole-house generator"]),
+        ("HVAC Heat Pump / Mini-Split & Ductwork Upgrade", &["new hvac", "replace hvac", "heat pump", "mini-split", "mini split", "new furnace", "new ductwork"]),
+        ("Perimeter Fencing, Gate & Landscaping", &["privacy fence", "wood fence", "new fence", "fencing", "landscaping", "sod", "irrigation"]),
+        ("Swimming Pool / Spa Installation", &["swimming pool", "inground pool", "in-ground pool", "pool and spa"]),
+        ("Basement Waterproofing, Drain Tile & Sump Pump", &["waterproofing", "french drain", "drain tile", "sump pump"]),
+        ("Interior Drywall, Trim & Full Repainting", &["drywall", "sheetrock", "skim coat", "crown molding", "baseboard", "interior paint", "repaint"]),
+    ];
+
+    let mut work_items: Vec<String> = Vec::new();
+    for &(label, kws) in work_item_rules {
+        if kws.iter().any(|k| combined.contains(k)) {
+            work_items.push(label.to_string());
+        }
+    }
+
+    let plan_layer_summary = if detected_scope == "renovation" {
+        let ex_labels: Vec<&str> = detected_existing
+            .iter()
+            .map(|k| existing_structure_label(k))
+            .collect();
+        let repl_part = if explicit_replace.is_empty() {
+            String::new()
+        } else {
+            let r_labels: Vec<&str> = explicit_replace
+                .iter()
+                .map(|k| existing_structure_label(k))
+                .collect();
+            format!(" · Proposed/Replace: {}", r_labels.join(", "))
+        };
+        format!(
+            "Plan read first ({} source{}): Existing/Retained = [{}]{}",
+            plan_sheets_analyzed.len().max(1),
+            if plan_sheets_analyzed.len() <= 1 { "" } else { "s" },
+            if ex_labels.is_empty() {
+                "Default Major Structures".to_string()
+            } else {
+                ex_labels.join(", ")
+            },
+            repl_part
+        )
+    } else if plan_has_content {
+        format!(
+            "Plan read first ({} source{}): Proposed ground-up new construction (no retained existing shell detected).",
+            plan_sheets_analyzed.len().max(1),
+            if plan_sheets_analyzed.len() <= 1 { "" } else { "s" }
+        )
+    } else {
+        "Scope text analyzed; architectural plan will be read visually during estimation."
+            .to_string()
+    };
+
+    ScopeOfWorkAnalysis {
+        detected_project_scope: detected_scope,
+        scope_confidence: confidence,
+        detected_existing_structures: detected_existing,
+        explicit_replace_structures: explicit_replace,
+        detected_scope_cues: cues,
+        detected_work_items: work_items,
+        user_scope_of_work_text: clean_user_scope,
+        plan_notes_excerpt: plan_excerpt,
+        plan_read_first: plan_has_content,
+        plan_layer_summary,
+        plan_sheets_analyzed,
+        scope_auto_applied: false,
+    }
+}
+
+/// Re-run joint Plan + Scope of Work analysis on a `LoadedDiagram` after incorporating
+/// user-provided Scope of Work text/document and/or Stage 1 AI Vision notes.
+pub fn reanalyze_loaded_diagram_with_scope(
+    loaded: &mut LoadedDiagram,
+    user_scope_text: &str,
+    vision_notes: &str,
+) -> ScopeOfWorkAnalysis {
+    let existing_plan = loaded
+        .scope_analysis
+        .as_ref()
+        .map(|s| s.plan_notes_excerpt.as_str())
+        .unwrap_or("");
+    let plan_blob = if !loaded.pdf_text.is_empty() {
+        loaded.pdf_text.as_str()
+    } else {
+        existing_plan
+    };
+    let analysis = analyze_plan_and_scope_of_work(plan_blob, user_scope_text, vision_notes);
+    loaded.scope_analysis = Some(analysis.clone());
+    analysis
 }
 
 // ---------------------------------------------------------------------------
@@ -857,6 +1558,7 @@ pub fn load_diagram_bytes(filename: &str, data: &[u8]) -> Result<LoadedDiagram, 
     let mut pdf_text = String::new();
     let mut detected_address: Option<String> = None;
     let mut permit_specs: Option<PermitSpecsDetected> = None;
+    let mut scope_analysis: Option<ScopeOfWorkAnalysis> = None;
     let page_count: usize;
     let mut selected_page: usize = 1;
     let base_rgb: RgbImage;
@@ -912,6 +1614,9 @@ pub fn load_diagram_bytes(filename: &str, data: &[u8]) -> Result<LoadedDiagram, 
             .collect::<Vec<_>>()
             .join("\n");
         permit_specs = Some(extract_permit_specs_from_text(&all_sheets_joined));
+        if !all_sheets_joined.trim().is_empty() {
+            scope_analysis = Some(analyze_plan_and_scope_of_work(&all_sheets_joined, "", ""));
+        }
 
         let target_page = pages.get(best_idx).ok_or_else(|| {
             DiagramLoaderError::invalid("Selected PDF page index out of bounds.")
@@ -964,25 +1669,53 @@ pub fn load_diagram_bytes(filename: &str, data: &[u8]) -> Result<LoadedDiagram, 
         }
         base_rgb = rgb;
 
-        let per_page_budget = (2200 / page_texts.len().max(1)).max(180);
+        let per_page_budget = (4800 / page_texts.len().max(1)).max(260);
         let mut extracted_chunks = vec![format!(
             "[Selected Primary Drawing Sheet: Page {selected_page} of {page_count}]"
         )];
-        let mut ordered_pages: Vec<(usize, &str)> = vec![(best_idx, &best_text)];
+        // Prioritize BOTH the primary floor plan sheet AND any Cover/Scope/Demo/Existing-Conditions sheets first!
+        let is_scope_or_demo_sheet = |txt: &str| -> bool {
+            let up = txt.to_ascii_uppercase();
+            [
+                "SCOPE OF WORK",
+                "DEMOLITION",
+                "DEMO PLAN",
+                "EXISTING",
+                "RENOVATION",
+                "REMODEL",
+                "ALTERATION",
+                "GENERAL NOTES",
+                "COVER SHEET",
+            ]
+            .iter()
+            .any(|k| up.contains(k))
+        };
+        let mut ordered_pages: Vec<(usize, &str, bool)> = vec![(best_idx, &best_text, true)];
         for (idx, txt) in &page_texts {
-            if *idx != best_idx {
-                ordered_pages.push((*idx, txt.as_str()));
+            if *idx != best_idx && is_scope_or_demo_sheet(txt) {
+                ordered_pages.push((*idx, txt.as_str(), true));
             }
         }
-        for (pos, (idx, txt)) in ordered_pages.into_iter().enumerate() {
+        for (idx, txt) in &page_texts {
+            if *idx != best_idx && !is_scope_or_demo_sheet(txt) {
+                ordered_pages.push((*idx, txt.as_str(), false));
+            }
+        }
+        for (pos, (idx, txt, is_priority)) in ordered_pages.into_iter().enumerate() {
             if !txt.is_empty() {
                 let compact = collapse_whitespace(txt);
-                let budget = if pos == 0 { 700 } else { per_page_budget };
+                let budget = if pos == 0 {
+                    1100
+                } else if is_priority {
+                    900
+                } else {
+                    per_page_budget
+                };
                 let snippet: String = compact.chars().take(budget).collect();
                 extracted_chunks.push(format!("[Page {}] {snippet}", idx + 1));
             }
         }
-        pdf_text = extracted_chunks.join("\n\n").chars().take(2800).collect();
+        pdf_text = extracted_chunks.join("\n\n").chars().take(6000).collect();
     } else {
         page_count = 1;
         let img_fmt = match expected_fmt {
@@ -1056,6 +1789,7 @@ pub fn load_diagram_bytes(filename: &str, data: &[u8]) -> Result<LoadedDiagram, 
         image_quality: Some(quality_report),
         detected_address,
         permit_specs,
+        scope_analysis,
         preview_image: Some(preview_img),
     })
 }
@@ -1127,5 +1861,54 @@ mod tests {
         assert_eq!(specs.detected_sqft, Some(2291.0));
         assert!(specs.has_fire_sprinkler_nfpa13d);
         assert!(specs.has_geotech_certification);
+    }
+
+    #[test]
+    fn scope_of_work_and_plan_analysis_detects_renovation_existing_structures_and_replacements() {
+        let plan_notes = "A01 DEMOLITION & INTERIOR ALTERATION PLAN\nEXISTING FOUNDATION AND STRUCTURAL FRAMING TO REMAIN.\nEXISTING BRICK EXTERIOR TO REMAIN.\nSELECTIVE DEMO OF INTERIOR PARTITIONS.";
+        let scope_txt = "Scope of Work: Interior kitchen remodel with quartz countertops and 2 bathroom remodel. Replace roof with standing seam metal roof and replace all windows. Add 280 sq ft composite deck and Level 2 EV charger.";
+
+        let analysis = analyze_plan_and_scope_of_work(plan_notes, scope_txt, "");
+        assert!(analysis.plan_read_first);
+        assert!(analysis.plan_layer_summary.contains("Plan read first"));
+        assert_eq!(analysis.detected_project_scope, "renovation");
+        assert_eq!(analysis.scope_confidence, "high");
+        assert!(analysis.detected_existing_structures.contains(&"foundation".to_string()));
+        assert!(analysis.detected_existing_structures.contains(&"structural_frame".to_string()));
+        assert!(analysis.detected_existing_structures.contains(&"exterior_shell".to_string()));
+        // Explicit replacements override keeping roof & windows
+        assert!(analysis.explicit_replace_structures.contains(&"roof_structure".to_string()));
+        assert!(analysis.explicit_replace_structures.contains(&"windows_doors".to_string()));
+        assert!(!analysis.detected_existing_structures.contains(&"roof_structure".to_string()));
+        assert!(!analysis.detected_existing_structures.contains(&"windows_doors".to_string()));
+        // Scope deliverables extracted
+        assert!(analysis.detected_work_items.iter().any(|w| w.contains("Kitchen Remodel")));
+        assert!(analysis.detected_work_items.iter().any(|w| w.contains("Composite Deck")));
+        assert!(analysis.detected_work_items.iter().any(|w| w.contains("EV Charger")));
+
+        // Explicit new construction plan stays new_build
+        let new_plan = "COVER SHEET: PROPOSED NEW SINGLE FAMILY RESIDENCE — NEW CONSTRUCTION, POUR NEW FOUNDATION & NEW STRUCTURAL FRAME";
+        let new_analysis = analyze_plan_and_scope_of_work(new_plan, "", "");
+        assert_eq!(new_analysis.detected_project_scope, "new_build");
+        assert_eq!(new_analysis.scope_confidence, "high");
+    }
+
+    #[test]
+    fn extract_scope_document_text_handles_txt_md_and_rtf() {
+        let txt = extract_scope_document_text(
+            "scope.txt",
+            b"Interior renovation scope: keep existing foundation and framing.",
+        )
+        .unwrap();
+        assert!(txt.contains("existing foundation"));
+
+        let rtf = extract_scope_document_text(
+            "scope.rtf",
+            br"{\rtf1\ansi {\b Interior Remodel} Keep existing roof and siding.}",
+        )
+        .unwrap();
+        assert!(rtf.contains("Interior Remodel") && rtf.contains("Keep existing roof"));
+
+        assert!(extract_scope_document_text("bad.exe", b"MZ").is_err());
     }
 }

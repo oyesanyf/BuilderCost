@@ -14,11 +14,11 @@ use url::Url;
 
 use crate::build_spec::format_build_spec_prompt_notes;
 use crate::config::{Settings, get_settings};
-use crate::diagram_loader::LoadedDiagram;
+use crate::diagram_loader::{LoadedDiagram, analyze_plan_and_scope_of_work};
 use crate::estimator::round_dp;
 use crate::ollama_provisioner::{
-    extract_ollama_error_detail, format_ollama_runner_remediation, is_deterministic_runner_failure,
-    provision_ollama, record_ollama_runner_health,
+    detect_host_hardware_async, extract_ollama_error_detail, format_ollama_runner_remediation,
+    inspect_ollama, is_deterministic_runner_failure, provision_ollama, record_ollama_runner_health,
 };
 use crate::schemas::{
     AIProviderUsedInfo, BuildSpecOptions, CANONICAL_CATEGORIES, ExtractedBuildingSummary,
@@ -181,10 +181,11 @@ const CATEGORY_SYNONYMS: &[(&str, &str)] = &[
     ("disposal", "debris_waste"),
 ];
 
-const VISION_PROMPT: &str = "Inspect this architectural building diagram and write a brief factual paragraph describing \
-the building type, number of stories, approximate footprint dimensions and square footage, \
-labeled rooms or spaces, roof style, foundation type, windows and doors, visible MEP features, \
-and any printed residential street address or city/state shown in the title block.";
+const VISION_PROMPT: &str = "Inspect this architectural building diagram carefully and write a concise factual paragraph describing: \
+(1) whether the drawing indicates NEW CONSTRUCTION or a RENOVATION / REMODEL / ALTERATION / ADDITION — explicitly compare Existing-Conditions vs. Proposed-Work layers and cite any 'EXISTING TO REMAIN', demolition plan, footprint expansion, underpinning, or scope-of-work notes printed on the sheet, \
+(2) building type, number of stories, approximate footprint dimensions and square footage, \
+(3) labeled rooms or spaces, roof style, foundation type, windows and doors, vertical circulation (stairs), visible MEP features, \
+and (4) any printed residential street address or city/state shown in the title block.";
 
 pub const OLLAMA_STAGE2_NUM_CTX: usize = 4096;
 pub const OLLAMA_STAGE2_NUM_PREDICT: usize = 1536;
@@ -1156,8 +1157,23 @@ async fn run_ollama_extraction(
         }
     }
 
+    // Reconcile the live Stage 1 Vision Plan Reading FIRST with PDF text + Scope of Work
+    // BEFORE Stage 2 generates the component takeoff!
+    let user_scope_for_stage2 = build_spec
+        .map(|s| s.scope_of_work.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            diagram
+                .scope_analysis
+                .as_ref()
+                .map(|sa| sa.user_scope_of_work_text.as_str())
+        })
+        .unwrap_or("");
+    let live_plan_scope_analysis =
+        analyze_plan_and_scope_of_work(&diagram.pdf_text, user_scope_for_stage2, &vision_notes);
+
     let mut user_stage2 = format!(
-        "Building Diagram Format: {} ({}x{}px, {} page(s))\nStage 1 Vision Analysis:\n{}\n\n",
+        "STEP 1 — ARCHITECTURAL PLAN READ FIRST ({} {}x{}px, {} page(s)):\n{}\n\n",
         diagram.format.to_uppercase(),
         diagram.width,
         diagram.height,
@@ -1169,8 +1185,47 @@ async fn run_ollama_extraction(
         }
     );
     if !diagram.pdf_text.is_empty() {
-        let snippet: String = diagram.pdf_text.chars().take(750).collect();
-        user_stage2.push_str(&format!("Extracted PDF Drawing Text:\n{snippet}\n\n"));
+        let snippet: String = diagram.pdf_text.chars().take(1800).collect();
+        user_stage2.push_str(&format!("Extracted Plan Sheets, Demolition & General Notes:\n{snippet}\n\n"));
+    }
+    if live_plan_scope_analysis.detected_project_scope == "renovation"
+        || !live_plan_scope_analysis.detected_scope_cues.is_empty()
+        || !live_plan_scope_analysis.detected_work_items.is_empty()
+        || !live_plan_scope_analysis.user_scope_of_work_text.is_empty()
+    {
+        user_stage2.push_str(&format!(
+            "STEP 2 — JOINT PLAN & SCOPE OF WORK RECONCILIATION (Detected: {}, Confidence: {}):\n- {}\n",
+            live_plan_scope_analysis.detected_project_scope.to_uppercase(),
+            live_plan_scope_analysis.scope_confidence,
+            live_plan_scope_analysis.plan_layer_summary
+        ));
+        if !live_plan_scope_analysis.detected_existing_structures.is_empty() {
+            user_stage2.push_str(&format!(
+                "- Existing/Retained Baseline Assets (DO NOT price as new ground-up): {}\n",
+                live_plan_scope_analysis.detected_existing_structures.join(", ")
+            ));
+        }
+        if !live_plan_scope_analysis.explicit_replace_structures.is_empty() {
+            user_stage2.push_str(&format!(
+                "- Structures Explicitly Marked for New/Replacement: {}\n",
+                live_plan_scope_analysis.explicit_replace_structures.join(", ")
+            ));
+        }
+        if !live_plan_scope_analysis.detected_work_items.is_empty() {
+            user_stage2.push_str(&format!(
+                "- Scope Deliverables Identified: {}\n",
+                live_plan_scope_analysis.detected_work_items.join("; ")
+            ));
+        }
+        if !live_plan_scope_analysis.user_scope_of_work_text.is_empty() {
+            let sw: String = live_plan_scope_analysis
+                .user_scope_of_work_text
+                .chars()
+                .take(900)
+                .collect();
+            user_stage2.push_str(&format!("- Written Scope of Work:\n{sw}\n"));
+        }
+        user_stage2.push('\n');
     }
     let spec_notes = format_build_spec_prompt_notes(build_spec);
     if !spec_notes.is_empty() {
@@ -1584,14 +1639,45 @@ async fn run_paid_extraction(
     };
 
     let mut base_prompt = format!(
-        "{VISION_PROMPT}\n\n{JSON_SCHEMA_PROMPT}\n\nDiagram format: {}, {}x{}px, {} page(s).",
+        "STEP 1 — READ THE ARCHITECTURAL PLAN IN THE DIAGRAM FIRST:\n{VISION_PROMPT}\n\nSTEP 2 — RECONCILE THE PLAN WITH ANY SCOPE OF WORK BELOW AND PRODUCE THE ITEMIZED TAKEOFF:\n{JSON_SCHEMA_PROMPT}\n\nDiagram format: {}, {}x{}px, {} page(s).",
         diagram.format.to_uppercase(),
         diagram.width,
         diagram.height,
         diagram.page_count
     );
     if !diagram.pdf_text.is_empty() {
-        base_prompt.push_str(&format!("\n\nExtracted PDF Text:\n{}", diagram.pdf_text));
+        base_prompt.push_str(&format!("\n\nExtracted PDF Plan & Scope Notes:\n{}", diagram.pdf_text));
+    }
+    if let Some(ref sa) = diagram.scope_analysis {
+        if !sa.detected_scope_cues.is_empty() || !sa.detected_work_items.is_empty() || !sa.user_scope_of_work_text.is_empty() {
+            base_prompt.push_str(&format!(
+                "\n\nJoint Plan & Scope of Work Analysis (Detected Scope: {}, Confidence: {}):",
+                sa.detected_project_scope.to_uppercase(),
+                sa.scope_confidence
+            ));
+            if !sa.detected_existing_structures.is_empty() {
+                base_prompt.push_str(&format!(
+                    "\n- Existing Structures In Place: {}",
+                    sa.detected_existing_structures.join(", ")
+                ));
+            }
+            if !sa.explicit_replace_structures.is_empty() {
+                base_prompt.push_str(&format!(
+                    "\n- Structures Explicitly Marked for Replacement/New: {}",
+                    sa.explicit_replace_structures.join(", ")
+                ));
+            }
+            if !sa.detected_work_items.is_empty() {
+                base_prompt.push_str(&format!(
+                    "\n- Scope of Work Deliverables: {}",
+                    sa.detected_work_items.join("; ")
+                ));
+            }
+            if !sa.user_scope_of_work_text.is_empty() {
+                let sw: String = sa.user_scope_of_work_text.chars().take(1500).collect();
+                base_prompt.push_str(&format!("\n- Written Scope of Work:\n{sw}"));
+            }
+        }
     }
     let spec_notes = format_build_spec_prompt_notes(build_spec);
     if !spec_notes.is_empty() {
@@ -1670,6 +1756,68 @@ async fn run_paid_extraction(
         "PROVIDER_UPSTREAM_ERROR",
         502,
     ))
+}
+
+/// Fast, best-effort Stage 1 Vision diagram reader used by `/api/diagram/inspect` when a
+/// raster plan image (PNG/JPG/WEBP) or scanned image-only PDF is uploaded and local Ollama
+/// is already running & healthy. Fails soft to `None` if Ollama is offline or busy.
+pub async fn inspect_diagram_plan_vision_quick(
+    diagram: &LoadedDiagram,
+    settings: &Settings,
+) -> Option<String> {
+    let base_url = settings.ollama_base_url.trim_end_matches('/');
+    let (hw, _, _) = detect_host_hardware_async(None, None, None).await;
+    let (info, _) = inspect_ollama(Some(settings), Some(&hw), None, false, false).await;
+    if !info.reachable || !info.runner_healthy {
+        return None;
+    }
+    let vis_model = info.selected_vision_model?;
+    let img_b64 = if diagram.fast_vision_base64.is_empty() {
+        &diagram.vision_base64
+    } else {
+        &diagram.fast_vision_base64
+    };
+    let cpu_threads = (std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        / 2)
+    .max(2);
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(18))
+        .build()
+        .ok()?;
+    let resp = client
+        .post(format!("{base_url}/api/chat"))
+        .json(&json!({
+            "model": vis_model,
+            "stream": false,
+            "keep_alive": "2m",
+            "options": {
+                "num_predict": 110,
+                "num_thread": cpu_threads,
+                "temperature": 0.1
+            },
+            "messages": [{
+                "role": "user",
+                "content": VISION_PROMPT,
+                "images": [img_b64]
+            }]
+        }))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: Value = resp.json().await.ok()?;
+    let txt = body
+        .pointer("/message/content")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.len() >= 12)?
+        .to_string();
+    Some(txt)
 }
 
 #[allow(clippy::too_many_arguments)]
