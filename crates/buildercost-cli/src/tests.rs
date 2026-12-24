@@ -1088,6 +1088,10 @@ fn ui_zero_clipping_expandable_views_and_intuitive_recalc_invariants() {
         "flex-direction: column;",
         "overscroll-behavior-x: contain;",
         "@page {",
+        ".btn-danger {",
+        ".btn-danger-ghost {",
+        ".history-action-group {",
+        "dialog.confirm-dialog {",
     ] {
         assert!(
             styles.contains(required_css),
@@ -1113,6 +1117,11 @@ fn ui_zero_clipping_expandable_views_and_intuitive_recalc_invariants() {
         "data-expand-card=\"lean-details-panel\"",
         "data-expand-card=\"history-card\"",
         "id=\"history-drawer-btn\"",
+        "id=\"history-delete-current-btn\"",
+        "id=\"history-delete-all-btn\"",
+        "id=\"delete-confirm-dialog\"",
+        "id=\"delete-confirm-ok-btn\"",
+        "id=\"delete-confirm-cancel-btn\"",
         "SQLite Estimate &amp; Revision History",
         "id=\"report-modal-expand-btn\"",
         "id=\"card-expand-backdrop\"",
@@ -1142,6 +1151,10 @@ fn ui_zero_clipping_expandable_views_and_intuitive_recalc_invariants() {
         "<div class=\"rpt-table-wrap\">",
         "refreshRevisionHistory",
         "restoreRevisionFromSqlite",
+        "requestDeleteSqliteEstimate",
+        "requestDeleteAllSqliteEstimates",
+        "openDeleteConfirmDialog",
+        "resetDeletedActiveEstimateUi",
         "/api/history?limit=50",
         "clearTimeout(priceAutosaveTimer);",
     ] {

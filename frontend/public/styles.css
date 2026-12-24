@@ -1059,6 +1059,41 @@ html[data-theme="dark"] .security-note {
   color: var(--ink);
 }
 
+.btn-danger {
+  background: var(--danger);
+  color: #ffffff;
+  border-color: var(--danger);
+  box-shadow: 0 3px 10px rgba(220, 38, 38, 0.28);
+}
+
+.btn-danger:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow: 0 5px 14px rgba(220, 38, 38, 0.36);
+}
+
+.btn-danger-ghost {
+  background: transparent;
+  color: var(--danger);
+  border-color: rgba(220, 38, 38, 0.38);
+}
+
+.btn-danger-ghost:hover:not(:disabled) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+html[data-theme="dark"] .btn-danger-ghost,
+html[data-theme="obsidian"] .btn-danger-ghost {
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+html[data-theme="dark"] .btn-danger-ghost:hover:not(:disabled),
+html[data-theme="obsidian"] .btn-danger-ghost:hover:not(:disabled) {
+  color: #fecaca;
+}
+
 /* ============================================================================
    Alerts & Loading
    ============================================================================ */
@@ -3231,6 +3266,101 @@ html[data-theme="obsidian"] .history-ev-verify { color: #6ee7b7; }
 html[data-theme="dark"] .history-delta-up { color: #fcd34d; }
 html[data-theme="dark"] .history-delta-down { color: #6ee7b7; }
 
+.history-action-group {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.history-action-group .btn-sm {
+  padding: 4px 9px;
+  font-size: 11.5px;
+}
+
+/* Native Accessible Confirmation Dialog (<dialog>) */
+dialog.confirm-dialog {
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-lg);
+  width: min(460px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  overflow: visible;
+}
+
+dialog.confirm-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.62);
+  backdrop-filter: blur(2px);
+}
+
+.confirm-dialog-card {
+  padding: 20px 22px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.confirm-dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.confirm-dialog-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-weight: 900;
+  font-size: 15px;
+  flex-shrink: 0;
+}
+
+html[data-theme="dark"] .confirm-dialog-icon,
+html[data-theme="obsidian"] .confirm-dialog-icon {
+  color: #fca5a5;
+}
+
+.confirm-dialog-title {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.confirm-dialog-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.confirm-dialog-meta {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.confirm-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 /* Optional Live Pricing & Market Data APIs Collapsible Card */
 .pricing-apis-details > summary {
   list-style: none;
@@ -3384,7 +3514,8 @@ html[data-theme="obsidian"] .free-source-chip {
   .app-shell,
   .card-expand-backdrop,
   .report-modal-backdrop,
-  .report-modal-toolbar {
+  .report-modal-toolbar,
+  dialog.confirm-dialog {
     display: none !important;
   }
   .report-modal {

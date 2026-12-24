@@ -330,7 +330,7 @@
         <select id="recent-sessions-select" class="session-select" data-testid="recent-sessions-select" aria-label="Switch saved estimate from SQLite history" hidden>
           <option value="">Saved Estimates (SQLite)...</option>
         </select>
-        <button id="delete-saved-estimate-btn" type="button" class="btn btn-ghost btn-sm" data-testid="delete-saved-estimate-btn" title="Delete currently loaded estimate from SQLite" hidden>Delete Saved</button>
+        <button id="delete-saved-estimate-btn" type="button" class="btn btn-danger-ghost btn-sm" data-testid="delete-saved-estimate-btn" title="Permanently delete currently loaded estimate from SQLite" hidden>Delete Saved</button>
         <button id="clear-session-bar-btn" type="button" class="btn btn-ghost btn-sm" title="Clear session and start a new estimate">Reset Form</button>
       </div>
     </nav>
@@ -1312,21 +1312,23 @@
                 <button type="button" class="filter-pill active" data-history-scope="current" data-testid="history-scope-current">This Estimate</button>
                 <button type="button" class="filter-pill" data-history-scope="all" data-testid="history-scope-all">All Saved (SQLite)</button>
               </div>
+              <button id="history-delete-current-btn" type="button" class="btn btn-danger-ghost btn-sm" data-testid="history-delete-current-btn" title="Permanently delete this saved estimate and all of its revisions from SQLite" hidden>Delete Estimate</button>
+              <button id="history-delete-all-btn" type="button" class="btn btn-danger-ghost btn-sm" data-testid="history-delete-all-btn" title="Permanently delete all saved estimates and revisions from SQLite" hidden>Delete All</button>
               <button id="history-refresh-btn" type="button" class="btn btn-ghost btn-sm" data-testid="history-refresh-btn">Refresh</button>
               <button type="button" class="btn btn-ghost btn-sm card-expand-btn" data-expand-card="history-card" data-testid="expand-history-btn" aria-expanded="false" title="Expand SQLite History table to full screen">⤢ Expand</button>
             </div>
           </div>
           <p id="history-db-note" class="price-review-hint" style="margin-bottom:10px;">
-            Persisted permanently in SQLite WAL storage (<code>buildercost.db</code>) — survives browser cache clears and upgrades. Restoring a past revision saves a new snapshot so history is never lost.
+            Persisted permanently in SQLite WAL storage (<code>buildercost.db</code>) — survives browser cache clears and upgrades. Restoring a past revision saves a new snapshot so history is never lost, and you can delete saved estimates permanently at any time.
           </p>
           <div id="history-status-banner" class="recalc-status-banner" data-testid="history-status-banner" hidden></div>
           <div class="table-scroll" role="region" tabindex="0" aria-label="SQLite estimate and revision history table">
             <table class="data-table compact-table history-table" data-testid="history-table">
               <thead>
                 <tr>
-                  <th>Rev</th>
-                  <th>Saved (Local)</th>
-                  <th>Event &amp; Summary</th>
+                  <th id="history-th-col1">Rev</th>
+                  <th id="history-th-col2">Saved (Local)</th>
+                  <th id="history-th-col3">Event &amp; Summary</th>
                   <th>Tier</th>
                   <th class="num">Grand Total</th>
                   <th>Lean 4</th>
@@ -1342,6 +1344,22 @@
   </div>
 
   <div id="card-expand-backdrop" class="card-expand-backdrop" hidden></div>
+
+  <!-- Native Accessible Confirmation Dialog for Permanent SQLite Deletion -->
+  <dialog id="delete-confirm-dialog" class="confirm-dialog" data-testid="delete-confirm-dialog" aria-labelledby="delete-confirm-title" aria-describedby="delete-confirm-desc" closedby="any">
+    <div class="confirm-dialog-card">
+      <div class="confirm-dialog-head">
+        <span class="confirm-dialog-icon" aria-hidden="true">!</span>
+        <h3 id="delete-confirm-title" class="confirm-dialog-title">Delete Saved SQLite Estimate?</h3>
+      </div>
+      <p id="delete-confirm-desc" class="confirm-dialog-desc"></p>
+      <div id="delete-confirm-meta" class="confirm-dialog-meta mono" hidden></div>
+      <div class="confirm-dialog-actions">
+        <button id="delete-confirm-cancel-btn" type="button" class="btn btn-secondary btn-sm" data-testid="delete-confirm-cancel-btn">Cancel</button>
+        <button id="delete-confirm-ok-btn" type="button" class="btn btn-danger btn-sm" data-testid="delete-confirm-ok-btn">Delete Permanently</button>
+      </div>
+    </div>
+  </dialog>
 
   <!-- Lean 4 Certified Printable Report Modal & Sheet -->
   <div id="certified-report-modal" class="report-modal" data-testid="certified-report-modal" role="dialog" aria-modal="true" aria-labelledby="report-modal-title" hidden>
