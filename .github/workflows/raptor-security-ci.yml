@@ -96,7 +96,7 @@ jobs:
 
       - name: Upload RAPTOR Semgrep SARIF Artifact
         if: steps.semgrep.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: raptor-semgrep-sarif
           path: raptor-semgrep.sarif
@@ -104,7 +104,7 @@ jobs:
 
       - name: Upload Optional RAPTOR Container Reports
         if: always() && inputs.run_raptor_container == true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: raptor-security-reports
           path: raptor-out/
@@ -384,7 +384,7 @@ jobs:
           Write-Host "Verified clean Windows Service upgrade, stop, removal, and zero-leftover file cleanup!"
 
       - name: Upload Windows MSI Installer Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: BuilderCostStudio-Windows-MSI
           path: |
