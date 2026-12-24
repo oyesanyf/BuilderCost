@@ -54,9 +54,20 @@
   const historyCard = document.getElementById('history-card');
   const historyCountTag = document.getElementById('history-count-tag');
   const historyScopeButtons = document.querySelectorAll('.filter-pill[data-history-scope]');
+  const historyDeleteCurrentBtn = document.getElementById('history-delete-current-btn');
+  const historyDeleteAllBtn = document.getElementById('history-delete-all-btn');
   const historyRefreshBtn = document.getElementById('history-refresh-btn');
   const historyStatusBanner = document.getElementById('history-status-banner');
+  const historyThCol1 = document.getElementById('history-th-col1');
+  const historyThCol2 = document.getElementById('history-th-col2');
+  const historyThCol3 = document.getElementById('history-th-col3');
   const historyTbody = document.getElementById('history-tbody');
+  const deleteConfirmDialog = document.getElementById('delete-confirm-dialog');
+  const deleteConfirmTitle = document.getElementById('delete-confirm-title');
+  const deleteConfirmDesc = document.getElementById('delete-confirm-desc');
+  const deleteConfirmMeta = document.getElementById('delete-confirm-meta');
+  const deleteConfirmCancelBtn = document.getElementById('delete-confirm-cancel-btn');
+  const deleteConfirmOkBtn = document.getElementById('delete-confirm-ok-btn');
   const crumbButtons = document.querySelectorAll('.crumb-btn[data-crumb]');
   const quickJumpButtons = document.querySelectorAll('.jump-pill[data-jump]');
   const backToTopBtn = document.getElementById('back-to-top-btn');
@@ -506,9 +517,6 @@
       recentSessionsSelect.appendChild(opt);
     }
     recentSessionsSelect.hidden = combined.length === 0;
-    if (historyStatusBanner) historyStatusBanner.hidden = true;
-    currentEstimateRevisions = [];
-    renderRevisionHistoryTable();
     updateDeleteSavedButton();
   }
 
@@ -517,10 +525,22 @@
     if (saveEstimateBtn) {
       saveEstimateBtn.hidden = !hasEst;
     }
-    if (!deleteSavedEstimateBtn) return;
     const curId = lastEstimateData?.estimate_id;
     const inDb = Boolean(curId && sqliteSavedEstimates.some((s) => s.estimate_id === curId));
-    deleteSavedEstimateBtn.hidden = !inDb;
+    if (deleteSavedEstimateBtn) {
+      deleteSavedEstimateBtn.hidden = !inDb;
+    }
+    if (historyDeleteCurrentBtn) {
+      const effectiveScope = (activeHistoryScope === 'current' && hasEst) ? 'current' : 'all';
+      historyDeleteCurrentBtn.hidden = !(effectiveScope === 'current' && inDb);
+    }
+    if (historyDeleteAllBtn) {
+      const effectiveScope = (activeHistoryScope === 'current' && hasEst) ? 'current' : 'all';
+      historyDeleteAllBtn.hidden = !(effectiveScope === 'all' && sqliteSavedEstimates.length > 0);
+      if (sqliteSavedEstimates.length > 0) {
+        historyDeleteAllBtn.textContent = `Delete All (${sqliteSavedEstimates.length})`;
+      }
+    }
   }
 
   function updatePricingApiBadge() {
@@ -548,7 +568,7 @@
     try {
       const [statusRes, listRes] = await Promise.all([
         fetch('/api/persistence/status').catch(() => null),
-        fetch('/api/estimates?limit=30').catch(() => null),
+        fetch('/api/estimates?limit=100').catch(() => null),
       ]);
       if (statusRes && statusRes.ok) {
         const st = await statusRes.json();
@@ -2669,6 +2689,226 @@
     }
   }
 
+  function openDeleteConfirmDialog({ title, description, meta = '', confirmLabel = 'Delete Permanently' }) {
+    if (!deleteConfirmDialog || typeof deleteConfirmDialog.showModal !== 'function') {
+      const fallbackMsg = [title, description, meta].filter(Boolean).join('\n\n');
+      return Promise.resolve(window.confirm(fallbackMsg));
+    }
+    if (deleteConfirmTitle) deleteConfirmTitle.textContent = title || 'Delete Saved Estimate?';
+    if (deleteConfirmDesc) deleteConfirmDesc.textContent = description || 'This action permanently removes the selected SQLite data.';
+    if (deleteConfirmMeta) {
+      deleteConfirmMeta.textContent = meta || '';
+      deleteConfirmMeta.hidden = !meta;
+    }
+    if (deleteConfirmOkBtn) deleteConfirmOkBtn.textContent = confirmLabel;
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (accepted) => {
+        if (settled) return;
+        settled = true;
+        deleteConfirmOkBtn?.removeEventListener('click', onConfirm);
+        deleteConfirmCancelBtn?.removeEventListener('click', onCancel);
+        deleteConfirmDialog.removeEventListener('cancel', onCancel);
+        deleteConfirmDialog.removeEventListener('click', onBackdropClick);
+        if (deleteConfirmDialog.open) {
+          deleteConfirmDialog.close(accepted ? 'confirm' : 'cancel');
+        }
+        resolve(accepted);
+      };
+      const onConfirm = () => finish(true);
+      const onCancel = (evt) => {
+        if (evt && evt.type === 'cancel') evt.preventDefault();
+        finish(false);
+      };
+      const onBackdropClick = (evt) => {
+        if (evt.target === deleteConfirmDialog) finish(false);
+      };
+
+      deleteConfirmOkBtn?.addEventListener('click', onConfirm);
+      deleteConfirmCancelBtn?.addEventListener('click', onCancel);
+      deleteConfirmDialog.addEventListener('cancel', onCancel);
+      deleteConfirmDialog.addEventListener('click', onBackdropClick);
+
+      if (deleteConfirmDialog.open) deleteConfirmDialog.close();
+      deleteConfirmDialog.showModal();
+      deleteConfirmCancelBtn?.focus();
+    });
+  }
+
+  function resetDeletedActiveEstimateUi({ keepHistoryOpen = true } = {}) {
+    clearFormError();
+    if (agreementAutosaveTimer) {
+      clearTimeout(agreementAutosaveTimer);
+      agreementAutosaveTimer = null;
+    }
+    if (priceAutosaveTimer) {
+      clearTimeout(priceAutosaveTimer);
+      priceAutosaveTimer = null;
+    }
+    if (expandedCardEl && expandedCardEl !== historyCard) {
+      collapseExpandedCard();
+    }
+    lastEstimateData = null;
+    currentEstimateRevisions = [];
+    activeTierKey = 'medium';
+    activeMaterialFilter = 'all';
+    agreedMaterials.clear();
+    agreedLabor.clear();
+    pendingMaterialEdits.clear();
+    pendingLaborEdits.clear();
+    if (agreementsAutosaveBadge) agreementsAutosaveBadge.hidden = true;
+    if (recalcStatusBanner) recalcStatusBanner.hidden = true;
+    if (rlFeedbackMsg) rlFeedbackMsg.hidden = true;
+    try {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    if (resultsDashboard) resultsDashboard.hidden = true;
+    if (emptyState) emptyState.hidden = false;
+    if (roomScheduleCard) roomScheduleCard.hidden = true;
+    if (benchmarkCard) benchmarkCard.hidden = true;
+    closeCertifiedReport();
+    if (keepHistoryOpen) {
+      activeHistoryScope = 'all';
+      if (historyCard) historyCard.hidden = false;
+    }
+    updateBreadcrumbs();
+    updateDeleteSavedButton();
+  }
+
+  async function requestDeleteSqliteEstimate(estId, metaOverride = null, triggerBtn = null) {
+    if (!estId) return;
+    const savedRow = sqliteSavedEstimates.find((s) => s.estimate_id === estId);
+    const isActive = lastEstimateData?.estimate_id === estId;
+    const planName = metaOverride?.plan_filename
+      || savedRow?.plan_filename
+      || (isActive ? lastEstimateData?.diagram?.filename : '')
+      || estId;
+    const locName = metaOverride?.property_location
+      || savedRow?.property_location
+      || (isActive ? (lastEstimateData?.location?.display_name || lastEstimateData?.location?.query) : '')
+      || 'Saved Location';
+    const grandUsd = metaOverride?.grand_total_usd
+      ?? savedRow?.grand_total_usd
+      ?? (isActive ? (getActiveTierPayload(lastEstimateData)?.totals?.grand_total_usd ?? lastEstimateData?.totals?.grand_total_usd) : 0);
+    const revCount = Number(metaOverride?.revision_count ?? savedRow?.revision_count ?? (isActive ? currentEstimateRevisions.length : 1));
+    const totalTxt = isActive && lastEstimateData?.location
+      ? formatDisplayMoney(grandUsd, lastEstimateData.location)
+      : formatUsd(grandUsd);
+    const revTxt = `${revCount} ${revCount === 1 ? 'revision' : 'revisions'}`;
+
+    const confirmed = await openDeleteConfirmDialog({
+      title: 'Delete Saved SQLite Estimate?',
+      description: 'This permanently deletes this estimate and all of its revision snapshots from SQLite (buildercost.db). This action cannot be undone.',
+      meta: `${planName} · ${locName} · ${totalTxt} · ${revTxt}`,
+      confirmLabel: 'Delete Permanently',
+    });
+    if (!confirmed) return;
+
+    const origLabel = triggerBtn ? triggerBtn.textContent : '';
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = 'Deleting...';
+    }
+    try {
+      const res = await fetch(`/api/estimates/${encodeURIComponent(estId)}`, { method: 'DELETE' });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok && res.status !== 404) {
+        throw new Error(payload.message || `Delete failed (HTTP ${res.status})`);
+      }
+
+      sqliteSavedEstimates = sqliteSavedEstimates.filter((s) => s.estimate_id !== estId);
+      globalSqliteRevisions = globalSqliteRevisions.filter((r) => r.estimate_id !== estId);
+      sessionHistory = sessionHistory.filter((h) => h.estimate_id !== estId);
+      try { localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(sessionHistory)); } catch { /* ignore */ }
+
+      if (isActive) {
+        resetDeletedActiveEstimateUi({ keepHistoryOpen: true });
+      }
+      await refreshPersistenceStatus();
+
+      const deletedRevs = Number(payload.deleted_revisions_count ?? revCount);
+      const revSummary = deletedRevs > 0
+        ? ` (${deletedRevs} ${deletedRevs === 1 ? 'revision' : 'revisions'})`
+        : '';
+      if (historyCard) historyCard.hidden = false;
+      if (historyStatusBanner) {
+        historyStatusBanner.textContent = `✓ Permanently deleted "${planName}"${revSummary} from SQLite (buildercost.db).`;
+        historyStatusBanner.hidden = false;
+      }
+      if (sessionStatusBadge) {
+        sessionStatusBadge.textContent = 'Deleted from SQLite';
+        sessionStatusBadge.hidden = false;
+      }
+    } catch (err) {
+      showFormError(`Failed to delete SQLite estimate: ${err.message}`);
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = origLabel;
+      }
+    }
+  }
+
+  async function requestDeleteAllSqliteEstimates(triggerBtn = null) {
+    const estCount = sqliteSavedEstimates.length;
+    if (estCount === 0) return;
+    const totalRevs = sqliteSavedEstimates.reduce((acc, s) => acc + Math.max(1, Number(s.revision_count || 0)), 0);
+
+    const confirmed = await openDeleteConfirmDialog({
+      title: 'Delete All Saved SQLite Estimates?',
+      description: 'This permanently deletes every saved estimate and all revision snapshots from SQLite (buildercost.db). Cached pricing/geocodes and RL learning are preserved. This action cannot be undone.',
+      meta: `${estCount} saved ${estCount === 1 ? 'estimate' : 'estimates'} · ${totalRevs} total ${totalRevs === 1 ? 'revision' : 'revisions'}`,
+      confirmLabel: `Delete All (${estCount})`,
+    });
+    if (!confirmed) return;
+
+    const origLabel = triggerBtn ? triggerBtn.textContent : '';
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = 'Deleting...';
+    }
+    try {
+      const res = await fetch('/api/estimates', { method: 'DELETE' });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.message || `Delete all failed (HTTP ${res.status})`);
+      }
+      const deletedEst = Number(payload.deleted_estimates_count ?? estCount);
+      const deletedRevs = Number(payload.deleted_revisions_count ?? totalRevs);
+
+      sqliteSavedEstimates = [];
+      globalSqliteRevisions = [];
+      currentEstimateRevisions = [];
+      sessionHistory = [];
+      try { localStorage.removeItem(HISTORY_STORAGE_KEY); } catch { /* ignore */ }
+
+      if (lastEstimateData) {
+        resetDeletedActiveEstimateUi({ keepHistoryOpen: true });
+      }
+      await refreshPersistenceStatus();
+
+      if (historyCard) historyCard.hidden = false;
+      if (historyStatusBanner) {
+        historyStatusBanner.textContent = `✓ Permanently deleted ${deletedEst} saved ${deletedEst === 1 ? 'estimate' : 'estimates'} (${deletedRevs} ${deletedRevs === 1 ? 'revision' : 'revisions'}) from SQLite (buildercost.db).`;
+        historyStatusBanner.hidden = false;
+      }
+      if (sessionStatusBadge) {
+        sessionStatusBadge.textContent = 'Cleared SQLite Estimates';
+        sessionStatusBadge.hidden = false;
+      }
+    } catch (err) {
+      showFormError(`Failed to delete saved SQLite estimates: ${err.message}`);
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = origLabel;
+      }
+    }
+  }
+
   function renderRevisionHistoryTable() {
     if (!historyCard || !historyTbody) return;
     const hasCurrent = Boolean(lastEstimateData?.estimate_id);
@@ -2678,41 +2918,172 @@
       btn.classList.toggle('active', btn.dataset.historyScope === effectiveScope);
     });
 
-    const rows = effectiveScope === 'current' ? currentEstimateRevisions : globalSqliteRevisions;
+    if (historyThCol1) historyThCol1.textContent = effectiveScope === 'current' ? 'Rev' : 'Revs';
+    if (historyThCol2) historyThCol2.textContent = effectiveScope === 'current' ? 'Saved (Local)' : 'Updated (Local)';
+    if (historyThCol3) historyThCol3.textContent = effectiveScope === 'current' ? 'Event & Summary' : 'Saved Estimate & Plan';
+
     const hasAnyHistory = currentEstimateRevisions.length > 0 || globalSqliteRevisions.length > 0 || sqliteSavedEstimates.length > 0;
     if (hasCurrent || hasAnyHistory) {
       historyCard.hidden = false;
     }
 
-    if (historyCountTag) {
-      if (effectiveScope === 'current') {
-        historyCountTag.textContent = `${rows.length} ${rows.length === 1 ? 'revision' : 'revisions'}`;
-      } else {
-        historyCountTag.textContent = `${rows.length} SQLite ${rows.length === 1 ? 'snapshot' : 'snapshots'}`;
-      }
-    }
+    updateDeleteSavedButton();
+
+    const activeEstId = lastEstimateData?.estimate_id || '';
+    const activeEstInDb = Boolean(activeEstId && sqliteSavedEstimates.some((s) => s.estimate_id === activeEstId));
 
     historyTbody.textContent = '';
+
+    if (effectiveScope === 'all') {
+      const savedRows = sqliteSavedEstimates;
+      if (historyCountTag) {
+        historyCountTag.textContent = `${savedRows.length} saved ${savedRows.length === 1 ? 'estimate' : 'estimates'}`;
+      }
+      if (!savedRows.length) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 7;
+        td.className = 'muted';
+        td.textContent = 'No saved estimates in SQLite yet. Run an estimate to persist it automatically in buildercost.db.';
+        tr.appendChild(td);
+        historyTbody.appendChild(tr);
+        return;
+      }
+
+      for (const est of savedRows) {
+        const tr = document.createElement('tr');
+        const isCurrentEst = est.estimate_id === activeEstId;
+        if (isCurrentEst) {
+          tr.classList.add('row-agreed');
+        }
+
+        // Col 1: Revision count pill
+        const revTd = document.createElement('td');
+        const revCnt = Math.max(1, Number(est.revision_count || 0));
+        const revPill = document.createElement('span');
+        revPill.className = 'history-rev-pill mono';
+        revPill.textContent = `${revCnt} ${revCnt === 1 ? 'rev' : 'revs'}`;
+        revTd.appendChild(revPill);
+
+        // Col 2: Updated timestamp
+        const timeTd = document.createElement('td');
+        timeTd.className = 'mono';
+        timeTd.textContent = formatLocalTimestamp(est.updated_at_utc || est.created_at_utc);
+        timeTd.title = est.updated_at_utc || est.created_at_utc || '';
+
+        // Col 3: Estimate location, plan filename, sqft, certificate
+        const sumTd = document.createElement('td');
+        sumTd.className = 'history-summary-cell';
+        if (isCurrentEst) {
+          const activeBadge = document.createElement('span');
+          activeBadge.className = 'history-event-badge history-ev-initial';
+          activeBadge.textContent = 'Active';
+          sumTd.appendChild(activeBadge);
+        }
+        const locShort = String(est.property_location || 'Saved Location').split(',').slice(0, 2).join(',');
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'item-title';
+        titleSpan.textContent = `${locShort} — ${est.plan_filename || 'plan'}`;
+        sumTd.appendChild(titleSpan);
+
+        const metaParts = [];
+        if (Number(est.conditioned_sqft || 0) > 0) {
+          metaParts.push(`${formatNumber(est.conditioned_sqft, 0)} sf`);
+        }
+        if (Number(est.overrides_applied || 0) > 0) {
+          metaParts.push(`${est.overrides_applied} ${Number(est.overrides_applied) === 1 ? 'edit' : 'edits'}`);
+        }
+        if (est.certificate_id) {
+          metaParts.push(`Cert: ${est.certificate_id}`);
+        }
+        if (metaParts.length) {
+          const subDiv = document.createElement('div');
+          subDiv.className = 'history-sub-meta mono';
+          subDiv.textContent = metaParts.join(' · ');
+          sumTd.appendChild(subDiv);
+        }
+
+        // Col 4: Tier
+        const tierTd = document.createElement('td');
+        tierTd.className = 'mono';
+        tierTd.textContent = String(est.active_tier || 'medium').toUpperCase();
+
+        // Col 5: Grand Total
+        const totalTd = document.createElement('td');
+        totalTd.className = 'num mono total-cell';
+        const useLoc = (isCurrentEst && lastEstimateData?.location) ? lastEstimateData.location : null;
+        totalTd.textContent = useLoc
+          ? formatDisplayMoney(est.grand_total_usd, useLoc)
+          : formatUsd(est.grand_total_usd);
+
+        // Col 6: Lean 4
+        const leanTd = document.createElement('td');
+        const leanTag = document.createElement('span');
+        leanTag.className = `tag mono ${est.lean_verified ? 'status-ok' : 'status-err'}`;
+        leanTag.textContent = est.lean_verified ? 'PASS' : 'FAIL';
+        leanTd.appendChild(leanTag);
+
+        // Col 7: Action (Open/Current + Delete)
+        const actTd = document.createElement('td');
+        actTd.className = 'num';
+        const actGroup = document.createElement('div');
+        actGroup.className = 'history-action-group';
+
+        if (isCurrentEst) {
+          const curTag = document.createElement('span');
+          curTag.className = 'tag tag-emerald mono';
+          curTag.textContent = 'Current';
+          actGroup.appendChild(curTag);
+        } else {
+          const openBtn = document.createElement('button');
+          openBtn.type = 'button';
+          openBtn.className = 'btn btn-secondary btn-sm';
+          openBtn.textContent = 'Open';
+          openBtn.dataset.testid = `open-sqlite-estimate-${est.estimate_id}`;
+          openBtn.title = `Load saved estimate ${est.plan_filename || est.estimate_id} from SQLite`;
+          openBtn.addEventListener('click', () => openEstimateFromSqlite(est.estimate_id, openBtn));
+          actGroup.appendChild(openBtn);
+        }
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.className = 'btn btn-danger-ghost btn-sm';
+        delBtn.textContent = 'Delete';
+        delBtn.dataset.testid = `delete-sqlite-estimate-${est.estimate_id}`;
+        delBtn.title = `Permanently delete ${est.plan_filename || est.estimate_id} and all its revisions from SQLite`;
+        delBtn.addEventListener('click', () => requestDeleteSqliteEstimate(est.estimate_id, est, delBtn));
+        actGroup.appendChild(delBtn);
+
+        actTd.appendChild(actGroup);
+        tr.append(revTd, timeTd, sumTd, tierTd, totalTd, leanTd, actTd);
+        historyTbody.appendChild(tr);
+      }
+      return;
+    }
+
+    // Scope: 'current' (Revisions of the currently loaded estimate)
+    const rows = currentEstimateRevisions;
+    if (historyCountTag) {
+      historyCountTag.textContent = `${rows.length} ${rows.length === 1 ? 'revision' : 'revisions'}`;
+    }
+
     if (!rows.length) {
       const tr = document.createElement('tr');
       const td = document.createElement('td');
       td.colSpan = 7;
       td.className = 'muted';
-      td.textContent = effectiveScope === 'current'
-        ? 'No revisions recorded yet for this estimate — edit any price/quantity or click Re-Verify Totals to save a snapshot in SQLite.'
-        : 'No estimate revision history in SQLite yet. Run an estimate to record Revision #1 automatically.';
+      td.textContent = 'No revisions recorded yet for this estimate — edit any price/quantity or click Re-Verify Totals to save a snapshot in SQLite.';
       tr.appendChild(td);
       historyTbody.appendChild(tr);
       return;
     }
 
-    const activeEstId = lastEstimateData?.estimate_id || '';
-    const latestCurrentRev = currentEstimateRevisions.length ? Number(currentEstimateRevisions[0].revision_number || 0) : 0;
+    const latestCurrentRev = rows.length ? Number(rows[0].revision_number || 0) : 0;
 
     for (let i = 0; i < rows.length; i += 1) {
       const rev = rows[i];
       const tr = document.createElement('tr');
-      const isCurrentActive = effectiveScope === 'current' && i === 0;
+      const isCurrentActive = i === 0;
       if (isCurrentActive) {
         tr.classList.add('row-agreed');
       }
@@ -2742,13 +3113,7 @@
       noteSpan.textContent = rev.summary_note || 'Saved snapshot';
       sumTd.append(evBadge, noteSpan);
 
-      if (effectiveScope === 'all') {
-        const subDiv = document.createElement('div');
-        subDiv.className = 'history-sub-meta';
-        const locShort = String(rev.property_location || '').split(',').slice(0, 2).join(',');
-        subDiv.textContent = `${locShort || 'Saved Location'} · ${rev.plan_filename || 'plan'}`;
-        sumTd.appendChild(subDiv);
-      } else if (rev.certificate_id) {
+      if (rev.certificate_id) {
         const subDiv = document.createElement('div');
         subDiv.className = 'history-sub-meta mono';
         subDiv.textContent = `Cert: ${rev.certificate_id}`;
@@ -2760,14 +3125,14 @@
       tierTd.className = 'mono';
       tierTd.textContent = String(rev.active_tier || 'medium').toUpperCase();
 
-      // Col 5: Grand Total + Delta vs previous rev (in current-estimate mode)
+      // Col 5: Grand Total + Delta vs previous rev
       const totalTd = document.createElement('td');
       totalTd.className = 'num mono total-cell';
       const useLoc = (rev.estimate_id === activeEstId && lastEstimateData?.location) ? lastEstimateData.location : null;
       totalTd.textContent = useLoc
         ? formatDisplayMoney(rev.grand_total_usd, useLoc)
         : formatUsd(rev.grand_total_usd);
-      if (effectiveScope === 'current' && i + 1 < rows.length) {
+      if (i + 1 < rows.length) {
         const prevGrand = Number(rows[i + 1].grand_total_usd || 0);
         const curGrand = Number(rev.grand_total_usd || 0);
         const delta = curGrand - prevGrand;
@@ -2791,13 +3156,25 @@
       // Col 7: Action
       const actTd = document.createElement('td');
       actTd.className = 'num';
+      const actGroup = document.createElement('div');
+      actGroup.className = 'history-action-group';
       const isLatestActive = rev.estimate_id === activeEstId && Number(rev.revision_number) === latestCurrentRev;
       if (isLatestActive) {
         const curTag = document.createElement('span');
         curTag.className = 'tag tag-emerald mono';
         curTag.textContent = 'Current';
-        actTd.appendChild(curTag);
-      } else if (rev.estimate_id === activeEstId) {
+        actGroup.appendChild(curTag);
+        if (activeEstInDb) {
+          const delRowBtn = document.createElement('button');
+          delRowBtn.type = 'button';
+          delRowBtn.className = 'btn btn-danger-ghost btn-sm';
+          delRowBtn.textContent = 'Delete';
+          delRowBtn.dataset.testid = 'delete-current-estimate-row-btn';
+          delRowBtn.title = 'Permanently delete this estimate and all of its revisions from SQLite';
+          delRowBtn.addEventListener('click', () => requestDeleteSqliteEstimate(activeEstId, null, delRowBtn));
+          actGroup.appendChild(delRowBtn);
+        }
+      } else {
         const restoreBtn = document.createElement('button');
         restoreBtn.type = 'button';
         restoreBtn.className = 'btn btn-secondary btn-sm';
@@ -2805,17 +3182,10 @@
         restoreBtn.dataset.testid = `restore-rev-${rev.revision_number}`;
         restoreBtn.title = `Restore Rev #${rev.revision_number} as active estimate (non-destructive; records a new revision in SQLite)`;
         restoreBtn.addEventListener('click', () => restoreRevisionFromSqlite(rev.estimate_id, rev.revision_number, restoreBtn));
-        actTd.appendChild(restoreBtn);
-      } else {
-        const openBtn = document.createElement('button');
-        openBtn.type = 'button';
-        openBtn.className = 'btn btn-secondary btn-sm';
-        openBtn.textContent = 'Open';
-        openBtn.title = `Load saved estimate ${rev.plan_filename || rev.estimate_id} from SQLite`;
-        openBtn.addEventListener('click', () => openEstimateFromSqlite(rev.estimate_id, openBtn));
-        actTd.appendChild(openBtn);
+        actGroup.appendChild(restoreBtn);
       }
 
+      actTd.appendChild(actGroup);
       tr.append(revTd, timeTd, sumTd, tierTd, totalTd, leanTd, actTd);
       historyTbody.appendChild(tr);
     }
@@ -4056,6 +4426,9 @@
 
   document.addEventListener('keydown', (evt) => {
     if (evt.key === 'Escape') {
+      if (deleteConfirmDialog && deleteConfirmDialog.open) {
+        return;
+      }
       if (certifiedReportModal && !certifiedReportModal.hidden) {
         closeCertifiedReport();
       } else if (expandedCardEl) {
@@ -4293,7 +4666,7 @@
       }
       if (historyCard) {
         historyCard.hidden = false;
-        await refreshRevisionHistory();
+        await refreshPersistenceStatus();
         historyCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     });
@@ -4307,6 +4680,18 @@
   if (historyRefreshBtn) {
     historyRefreshBtn.addEventListener('click', () => {
       refreshPersistenceStatus();
+    });
+  }
+  if (historyDeleteCurrentBtn) {
+    historyDeleteCurrentBtn.addEventListener('click', () => {
+      const estId = lastEstimateData?.estimate_id;
+      if (!estId) return;
+      requestDeleteSqliteEstimate(estId, null, historyDeleteCurrentBtn);
+    });
+  }
+  if (historyDeleteAllBtn) {
+    historyDeleteAllBtn.addEventListener('click', () => {
+      requestDeleteAllSqliteEstimates(historyDeleteAllBtn);
     });
   }
   if (regenerateEstimateBtn) {
@@ -4457,12 +4842,10 @@
             return;
           }
           const savedData = await res.json();
+          activeHistoryScope = 'current';
           renderEstimateSuccess(savedData, { fromSessionRestore: true });
           persistSessionState();
-          if (historyStatusBanner) historyStatusBanner.hidden = true;
-    currentEstimateRevisions = [];
-    renderRevisionHistoryTable();
-    updateDeleteSavedButton();
+          updateDeleteSavedButton();
           if (sessionStatusBadge) {
             sessionStatusBadge.textContent = 'Loaded from SQLite DB';
             sessionStatusBadge.hidden = false;
@@ -4475,12 +4858,10 @@
       const id = rawVal.startsWith('local:') ? rawVal.slice('local:'.length) : rawVal;
       const match = sessionHistory.find((h) => h.estimate_id === id);
       if (match) {
+        activeHistoryScope = 'current';
         renderEstimateSuccess(match, { fromSessionRestore: true });
         persistSessionState();
-        if (historyStatusBanner) historyStatusBanner.hidden = true;
-    currentEstimateRevisions = [];
-    renderRevisionHistoryTable();
-    updateDeleteSavedButton();
+        updateDeleteSavedButton();
         if (sessionStatusBadge) {
           sessionStatusBadge.textContent = 'Loaded from History';
           sessionStatusBadge.hidden = false;
@@ -4490,27 +4871,10 @@
   }
 
   if (deleteSavedEstimateBtn) {
-    deleteSavedEstimateBtn.addEventListener('click', async () => {
+    deleteSavedEstimateBtn.addEventListener('click', () => {
       const estId = lastEstimateData?.estimate_id;
       if (!estId) return;
-      deleteSavedEstimateBtn.disabled = true;
-      try {
-        const res = await fetch(`/api/estimates/${encodeURIComponent(estId)}`, { method: 'DELETE' });
-        if (res.ok) {
-          sqliteSavedEstimates = sqliteSavedEstimates.filter((s) => s.estimate_id !== estId);
-          sessionHistory = sessionHistory.filter((h) => h.estimate_id !== estId);
-          try { localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(sessionHistory)); } catch { /* ignore */ }
-          await refreshPersistenceStatus();
-          if (sessionStatusBadge) {
-            sessionStatusBadge.textContent = 'Deleted from SQLite';
-            sessionStatusBadge.hidden = false;
-          }
-        }
-      } catch {
-        // Ignore network errors cleanly
-      } finally {
-        deleteSavedEstimateBtn.disabled = false;
-      }
+      requestDeleteSqliteEstimate(estId, null, deleteSavedEstimateBtn);
     });
   }
 

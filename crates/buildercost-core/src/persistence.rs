@@ -1008,20 +1008,65 @@ impl BuilderCostStore {
     }
 
     pub fn delete_estimate(&self, estimate_id: &str) -> bool {
+        self.delete_estimate_with_counts(estimate_id).is_some()
+    }
+
+    /// Delete a saved estimate and all of its cascaded revision snapshots from SQLite.
+    /// Returns `Some(deleted_revisions_count)` if the estimate existed and was deleted.
+    pub fn delete_estimate_with_counts(&self, estimate_id: &str) -> Option<usize> {
         if !is_valid_estimate_id(estimate_id) {
-            return false;
+            return None;
         }
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let Ok(conn) = self.connect() else {
-            return false;
-        };
-        match conn.execute(
-            "DELETE FROM saved_estimates WHERE estimate_id = ?1",
-            params![estimate_id],
-        ) {
-            Ok(cnt) => cnt > 0,
-            Err(_) => false,
+        let mut conn = self.connect().ok()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .ok()?;
+        let rev_count: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM estimate_revisions WHERE estimate_id = ?1",
+                params![estimate_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let deleted = tx
+            .execute(
+                "DELETE FROM saved_estimates WHERE estimate_id = ?1",
+                params![estimate_id],
+            )
+            .ok()?;
+        if deleted == 0 {
+            return None;
         }
+        let _ = tx.execute(
+            "DELETE FROM estimate_revisions WHERE estimate_id = ?1",
+            params![estimate_id],
+        );
+        tx.commit().ok()?;
+        Some(rev_count.max(0) as usize)
+    }
+
+    /// Permanently delete all saved estimates and their revision snapshots from SQLite.
+    /// Returns `(deleted_estimates_count, deleted_revisions_count)`.
+    pub fn delete_all_estimates(&self) -> (usize, usize) {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(mut conn) = self.connect() else {
+            return (0, 0);
+        };
+        let Ok(tx) = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        else {
+            return (0, 0);
+        };
+        let rev_count: i64 = tx
+            .query_row("SELECT COUNT(*) FROM estimate_revisions", [], |r| r.get(0))
+            .unwrap_or(0);
+        let deleted_estimates = tx.execute("DELETE FROM saved_estimates", []).unwrap_or(0);
+        let deleted_orphans = tx.execute("DELETE FROM estimate_revisions", []).unwrap_or(0);
+        if tx.commit().is_err() {
+            return (0, 0);
+        }
+        let total_revs = (rev_count.max(0) as usize).max(deleted_orphans);
+        (deleted_estimates, total_revs)
     }
 
     pub fn update_estimate_agreements(
@@ -1459,6 +1504,41 @@ mod tests {
         assert_eq!(backfilled[1].revision_number, 1);
         assert_eq!(backfilled[1].summary_note, "Baseline saved prior to edit");
         assert!((backfilled[1].grand_total_usd - 360000.0).abs() < 0.01);
+
+        // Save an additional estimate + geocode cache, then verify delete_estimate_with_counts & delete_all_estimates
+        let third = serde_json::json!({
+            "estimate_id": "est-rev-3",
+            "location": {"display_name": "Denver, CO", "country_code": "US", "currency_code": "USD"},
+            "diagram": {"filename": "cabin.png"},
+            "building_summary": {"conditioned_sqft": 1400.0},
+            "tiers": {
+                "low": {"totals": {"grand_total_usd": 250000.0}},
+                "medium": {"totals": {"grand_total_usd": 295000.0}, "materials": [], "labor": []},
+                "high": {"totals": {"grand_total_usd": 350000.0}}
+            },
+            "totals": {"grand_total_usd": 295000.0},
+            "report_certificate": {"verified": true, "certificate_id": "L4-CAB1", "report_sha256": "sha_cab1"}
+        });
+        assert!(store.save_estimate(&third, "medium", 0));
+        store.save_geocode(
+            "Denver, CO",
+            &serde_json::json!({"country_code": "US", "latitude": 39.7392}),
+        );
+
+        // Single delete returns exact revision count and rejects missing/invalid IDs
+        assert_eq!(store.delete_estimate_with_counts("est-rev-2"), Some(2));
+        assert_eq!(store.delete_estimate_with_counts("est-rev-2"), None);
+        assert_eq!(store.delete_estimate_with_counts("bad;drop"), None);
+        assert_eq!(store.get_status().saved_estimates_count, 1);
+        assert_eq!(store.get_status().saved_revisions_count, 1);
+
+        // Bulk delete clears all remaining saved estimates & revisions while preserving caches
+        assert_eq!(store.delete_all_estimates(), (1, 1));
+        assert_eq!(store.delete_all_estimates(), (0, 0));
+        let st_after = store.get_status();
+        assert_eq!(st_after.saved_estimates_count, 0);
+        assert_eq!(st_after.saved_revisions_count, 0);
+        assert_eq!(st_after.cached_geocodes_count, 1);
 
         drop(store);
         let _ = fs::remove_file(&db_path);

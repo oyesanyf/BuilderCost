@@ -55,6 +55,7 @@ Never confuse users with an aggressive `"Save & Regenerate (Lean 4)"` CTA or `"0
 - When `editCount === 0`: `#regenerate-estimate-btn` & `#regenerate-estimate-labor-btn` MUST appear as calm secondary buttons (`btn-secondary`) labeled `✓ Saved · Re-Verify Totals`, and `#save-estimate-btn` MUST show `✓ Saved`.
 - When `editCount > 0`: switch to high-contrast `btn-primary` labeled `Apply & Recalculate (N edit/edits)` (and `Save Changes (N)` in top bar) alongside `Discard Edits`. Clicking `Discard Edits` MUST cancel any pending `priceAutosaveTimer` and reset `#agreements-autosave-badge` so no stale `"Auto-saving price edit..."` text lingers.
 - Label `#recalc-teach-rl-checkbox` clearly as `Learn my price edits (RL)`.
+- **SQLite Estimate Deletion UX**: Users MUST be able to permanently delete saved SQLite estimates directly from `#history-card` (both `This Estimate` via `#history-delete-current-btn` + row `Delete` button and `All Saved (SQLite)` via per-row `Delete` + `#history-delete-all-btn`) as well as the topbar `#delete-saved-estimate-btn`, confirmed through the native accessible `<dialog id="delete-confirm-dialog">` (`showModal()`) and cleanly clearing stale `localStorage` session data when the active estimate is deleted.
 
 ### 5. Mandatory Verification Gate (Rust Tests + Multi-Viewport Browser Proof)
 

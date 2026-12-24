@@ -854,20 +854,49 @@ async fn delete_saved_estimate_handler(
     let id_clone = estimate_id.clone();
     match run_in_io_pool(move || {
         let store = get_store(&cfg)?;
-        Ok::<_, anyhow::Error>(store.delete_estimate(&id_clone))
+        let deleted_revs = store.delete_estimate_with_counts(&id_clone);
+        let status = store.get_status();
+        Ok::<_, anyhow::Error>((deleted_revs, status))
     })
     .await
     {
-        Ok(Ok(true)) => Json(json!({
+        Ok(Ok((Some(deleted_revisions_count), status))) => Json(json!({
             "deleted": true,
             "estimate_id": estimate_id,
+            "deleted_revisions_count": deleted_revisions_count,
+            "remaining_estimates_count": status.saved_estimates_count,
+            "remaining_revisions_count": status.saved_revisions_count,
         }))
         .into_response(),
-        Ok(Ok(false)) => error_json(
+        Ok(Ok((None, _))) => error_json(
             StatusCode::NOT_FOUND,
             "ESTIMATE_NOT_FOUND",
             "Saved estimate was not found in SQLite storage.",
         ),
+        Ok(Err(e)) | Err(e) => error_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "PERSISTENCE_ERROR",
+            e.to_string(),
+        ),
+    }
+}
+
+async fn delete_all_saved_estimates_handler(State(state): State<Arc<AppState>>) -> Response {
+    let cfg = state.settings.clone();
+    match run_in_io_pool(move || {
+        let store = get_store(&cfg)?;
+        Ok::<_, anyhow::Error>(store.delete_all_estimates())
+    })
+    .await
+    {
+        Ok(Ok((deleted_estimates_count, deleted_revisions_count))) => Json(json!({
+            "deleted": true,
+            "deleted_estimates_count": deleted_estimates_count,
+            "deleted_revisions_count": deleted_revisions_count,
+            "remaining_estimates_count": 0,
+            "remaining_revisions_count": 0,
+        }))
+        .into_response(),
         Ok(Err(e)) | Err(e) => error_json(
             StatusCode::INTERNAL_SERVER_ERROR,
             "PERSISTENCE_ERROR",
@@ -2150,7 +2179,10 @@ fn build_api_routes(state: Arc<AppState>) -> Router {
         .route("/api/rl/feedback", post(rl_feedback_handler))
         .route("/api/rl/export", get(rl_export_handler))
         .route("/api/persistence/status", get(persistence_status_handler))
-        .route("/api/estimates", get(list_estimates_handler))
+        .route(
+            "/api/estimates",
+            get(list_estimates_handler).delete(delete_all_saved_estimates_handler),
+        )
         .route(
             "/api/estimates/{estimate_id}",
             get(get_saved_estimate_handler).delete(delete_saved_estimate_handler),
@@ -3462,6 +3494,90 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r_missing.status(), StatusCode::NOT_FOUND);
+
+        // Save a second estimate, test single DELETE /api/estimates/{id} with revision counts, then DELETE /api/estimates bulk clear
+        let est_id_2 = "est-hist-e2e-2";
+        let second_doc = json!({
+            "estimate_id": est_id_2,
+            "building_summary": bs,
+            "location": loc,
+            "diagram": {"filename": "ranch_plan.png"},
+            "tiers": tiers,
+            "materials": tiers.medium.materials,
+            "labor": tiers.medium.labor,
+            "totals": tiers.medium.totals,
+            "lean_validation": tiers.medium.lean_validation,
+            "report_certificate": {"verified": true, "certificate_id": "L4-HIST-2", "report_sha256": "sha2"},
+        });
+        {
+            let store = get_store(&state.settings).unwrap();
+            assert!(store.save_estimate(&second_doc, "medium", 0));
+        }
+
+        let r_del_one = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(format!("/api/estimates/{est_id}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_del_one.status(), StatusCode::OK);
+        let del_one_j = read_body_json(r_del_one).await;
+        assert_eq!(del_one_j["deleted"], true);
+        assert_eq!(del_one_j["estimate_id"], est_id);
+        assert_eq!(del_one_j["deleted_revisions_count"], 3);
+        assert_eq!(del_one_j["remaining_estimates_count"], 1);
+        assert_eq!(del_one_j["remaining_revisions_count"], 1);
+
+        // Deleting an already-deleted estimate returns 404
+        let r_del_again = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(format!("/api/estimates/{est_id}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_del_again.status(), StatusCode::NOT_FOUND);
+
+        // Bulk DELETE /api/estimates clears remaining saved estimates & revisions
+        let r_del_all = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri("/api/estimates")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_del_all.status(), StatusCode::OK);
+        let del_all_j = read_body_json(r_del_all).await;
+        assert_eq!(del_all_j["deleted"], true);
+        assert_eq!(del_all_j["deleted_estimates_count"], 1);
+        assert_eq!(del_all_j["deleted_revisions_count"], 1);
+        assert_eq!(del_all_j["remaining_estimates_count"], 0);
+
+        let r_empty_list = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/estimates")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_empty_list.status(), StatusCode::OK);
+        assert_eq!(read_body_json(r_empty_list).await["count"], 0);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
