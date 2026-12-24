@@ -24,8 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::ai_providers::{
-    default_paid_base_url, default_paid_model, extract_json_object, normalize_category,
-    redact_secret, validate_base_url,
+    default_paid_model, extract_json_object, normalize_category, redact_secret,
 };
 use crate::build_spec::{
     apply_project_scope_to_priced_lines, apply_scope_of_work_special_items, resolve_build_spec,
@@ -1860,6 +1859,21 @@ pub async fn plan_chat_ops_hybrid(
     }
 }
 
+/// Strict compile-time allowlist for Gemini model identifiers interpolated into the
+/// Google Generative Language URL path segment, preventing path-traversal / SSRF injection.
+fn resolve_safe_gemini_chat_model(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "gemini-2.5-flash" => "gemini-2.5-flash",
+        "gemini-2.5-pro" => "gemini-2.5-pro",
+        "gemini-2.5-flash-lite" => "gemini-2.5-flash-lite",
+        "gemini-2.0-flash" => "gemini-2.0-flash",
+        "gemini-2.0-flash-lite" => "gemini-2.0-flash-lite",
+        "gemini-1.5-pro" => "gemini-1.5-pro",
+        "gemini-1.5-flash" => "gemini-1.5-flash",
+        _ => default_paid_model("gemini"),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn plan_chat_ops_with_ai_provider(
     message: &str,
@@ -1872,7 +1886,7 @@ async fn plan_chat_ops_with_ai_provider(
     ai_provider: &str,
     ai_api_key: &str,
     ai_model: &str,
-    ai_base_url: &str,
+    _ai_base_url: &str,
     settings: &Settings,
 ) -> Option<ChatPlanResult> {
     let provider = {
@@ -2012,11 +2026,8 @@ User change request: {}",
         .ok()?;
 
     let raw_text: String = if provider == "ollama" {
-        let base_url = if ai_base_url.trim().is_empty() {
-            settings.ollama_base_url.trim_end_matches('/').to_string()
-        } else {
-            validate_base_url(ai_base_url).ok()?
-        };
+        // Strictly bind local chat requests to server-configured Ollama URL (never untrusted request URL)
+        let base_url = settings.ollama_base_url.trim_end_matches('/');
         let model = if !ai_model.trim().is_empty() {
             ai_model.trim().to_string()
         } else {
@@ -2061,18 +2072,13 @@ User change request: {}",
         } else {
             return None;
         };
-        let base_url = if ai_base_url.trim().is_empty() {
-            default_paid_base_url("openai").to_string()
-        } else {
-            validate_base_url(ai_base_url).ok()?
-        };
         let model = if !ai_model.trim().is_empty() {
             ai_model.trim().to_string()
         } else {
             default_paid_model("openai").to_string()
         };
         let resp = client
-            .post(format!("{base_url}/v1/chat/completions"))
+            .post("https://api.openai.com/v1/chat/completions")
             .bearer_auth(key)
             .json(&json!({
                 "model": model,
@@ -2105,18 +2111,12 @@ User change request: {}",
         } else {
             return None;
         };
-        let base_url = if ai_base_url.trim().is_empty() {
-            default_paid_base_url("gemini").to_string()
-        } else {
-            validate_base_url(ai_base_url).ok()?
-        };
-        let model = if !ai_model.trim().is_empty() {
-            ai_model.trim().to_string()
-        } else {
-            default_paid_model("gemini").to_string()
-        };
+        let safe_model = resolve_safe_gemini_chat_model(ai_model);
+        let gemini_url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{safe_model}:generateContent"
+        );
         let resp = client
-            .post(format!("{base_url}/v1beta/models/{model}:generateContent"))
+            .post(gemini_url)
             .header("x-goog-api-key", key)
             .json(&json!({
                 "contents": [{
@@ -2151,18 +2151,13 @@ User change request: {}",
         } else {
             return None;
         };
-        let base_url = if ai_base_url.trim().is_empty() {
-            default_paid_base_url("anthropic").to_string()
-        } else {
-            validate_base_url(ai_base_url).ok()?
-        };
         let model = if !ai_model.trim().is_empty() {
             ai_model.trim().to_string()
         } else {
             default_paid_model("anthropic").to_string()
         };
         let resp = client
-            .post(format!("{base_url}/v1/messages"))
+            .post("https://api.anthropic.com/v1/messages")
             .header("x-api-key", key)
             .header("anthropic-version", "2023-06-01")
             .json(&json!({
@@ -3416,6 +3411,19 @@ pub async fn apply_chat_ops_to_estimate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safe_gemini_chat_model_blocks_ssrf_path_traversal() {
+        assert_eq!(resolve_safe_gemini_chat_model("gemini-2.5-pro"), "gemini-2.5-pro");
+        assert_eq!(
+            resolve_safe_gemini_chat_model("../../evil?x=1"),
+            default_paid_model("gemini")
+        );
+        assert_eq!(
+            resolve_safe_gemini_chat_model("gemini-2.5-flash@attacker.invalid/pwn"),
+            default_paid_model("gemini")
+        );
+    }
 
     #[test]
     fn deterministic_parser_handles_renovation_compound_and_item_edits() {
