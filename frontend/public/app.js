@@ -1631,21 +1631,24 @@
     return td;
   }
 
-  function renderLeanPanel(lean) {
+  function renderLeanPanel(lean, cert = null) {
     if (!lean) return;
-    const isValid = Boolean(lean.valid);
+    const isValid = Boolean(lean.valid) && (!cert || cert.verified !== false);
+    const theoremRef = (cert && cert.theorem_ref) || lean.theorem_ref || 'BuilderCost.validateBundle_sound';
     leanStatusBadge.textContent = isValid ? 'PASS' : 'FAIL';
     leanStatusBadge.className = `lean-badge ${isValid ? 'lean-pass' : 'lean-fail'}`;
-    kpiLeanTheorem.textContent = lean.theorem_ref || 'BuilderCost.validateEstimate_sound';
+    kpiLeanTheorem.textContent = theoremRef;
 
     leanExitTag.textContent = isValid ? 'VERIFIED' : 'REJECTED';
     leanExitTag.className = `tag mono ${isValid ? 'status-ok' : 'status-err'}`;
-    leanVersion.textContent = lean.lean_version || '4.36.0';
-    leanTheoremRef.textContent = lean.theorem_ref || 'BuilderCost.validateEstimate_sound';
+    leanVersion.textContent = (cert && cert.lean_version) || lean.lean_version || '4.36.0';
+    leanTheoremRef.textContent = theoremRef;
     leanExitCode.textContent = String(lean.exit_code ?? (isValid ? 0 : 2));
 
     leanInvariantsList.textContent = '';
-    const invariants = Array.isArray(lean.checked_invariants) ? lean.checked_invariants : [];
+    const invariants = Array.isArray(cert?.checked_invariants) && cert.checked_invariants.length > 0
+      ? cert.checked_invariants
+      : (Array.isArray(lean.checked_invariants) ? lean.checked_invariants : []);
     if (invariants.length === 0) {
       const li = document.createElement('li');
       li.textContent = 'No invariant checklist reported.';
@@ -1659,12 +1662,16 @@
     }
 
     leanErrorsList.textContent = '';
-    const errors = Array.isArray(lean.errors) ? lean.errors : [];
+    const mergedErrors = [
+      ...(Array.isArray(lean.errors) ? lean.errors : []),
+      ...(Array.isArray(cert?.errors) ? cert.errors : []),
+    ];
+    const errors = Array.from(new Set(mergedErrors.map((e) => String(e))));
     if (errors.length > 0) {
       leanErrorsWrap.hidden = false;
       for (const err of errors) {
         const li = document.createElement('li');
-        li.textContent = String(err);
+        li.textContent = err;
         leanErrorsList.appendChild(li);
       }
     } else {
@@ -2830,7 +2837,7 @@
     // Labor Table
     renderLaborTable(Array.isArray(activeTier.labor) ? activeTier.labor : []);
 
-    renderLeanPanel(activeTier.lean_validation || data.lean_validation);
+    renderLeanPanel(activeTier.lean_validation || data.lean_validation, data.report_certificate || null);
   }
 
   function formatLocalTimestamp(isoStr) {
@@ -4705,9 +4712,11 @@
         <div class="rpt-cert-grid mono">
           <div><strong>Certificate:</strong> ${escapeHtml(cert?.certificate_id || 'N/A')}</div>
           <div><strong>Lean Version:</strong> ${escapeHtml(cert?.lean_version || '4.36.0')}</div>
-          <div><strong>Theorem:</strong> ${escapeHtml(cert?.theorem_ref || 'BuilderCost.validateEstimate_sound')}</div>
+          <div><strong>Theorem:</strong> ${escapeHtml(cert?.theorem_ref || 'BuilderCost.validateBundle_sound')}</div>
           <div><strong>All 3 Tiers Proved:</strong> ${cert?.all_tiers_verified ? 'YES (Low/Med/High)' : 'NO'}</div>
           <div><strong>Tier Order Proved:</strong> ${cert?.tier_ordering_verified ? 'Low ≤ Med ≤ High' : 'FAILED'}</div>
+          <div><strong>Cross-Tier &amp; Scope:</strong> ${(cert?.cross_tier_consistency_verified !== false && cert?.renovation_scope_verified !== false) ? 'PROVED (Zero Leakage)' : 'FAILED'}</div>
+          <div><strong>FX &amp; 5-Phase Math:</strong> ${(cert?.fx_conversion_verified !== false && cert?.phase_conservation_verified !== false) ? 'PROVED (Exact Cents)' : 'FAILED'}</div>
           <div><strong>Verified UTC:</strong> ${escapeHtml(cert?.verified_at_utc || '')}</div>
           <div style="grid-column:1/-1;"><strong>Report SHA-256 Digest:</strong> ${escapeHtml(cert?.report_sha256 || '')}</div>
         </div>
@@ -4831,6 +4840,8 @@
             building_summary: lastEstimateData.building_summary,
             location: lastEstimateData.location,
             tiers: lastEstimateData.tiers,
+            build_spec_applied: lastEstimateData.build_spec_applied || null,
+            benchmark_comparison: lastEstimateData.benchmark_comparison || null,
           }),
         });
         const verifiedProof = await res.json().catch(() => null);

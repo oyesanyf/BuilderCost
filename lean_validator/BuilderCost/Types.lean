@@ -56,4 +56,41 @@ structure ValidationResult where
   computed : ComputedTotals
   deriving Repr, BEq, DecidableEq, FromJson, ToJson
 
+structure PhaseItem where
+  phase : String
+  low_cents : Nat
+  medium_cents : Nat
+  high_cents : Nat
+  deriving Repr, BEq, DecidableEq, FromJson, ToJson
+
+structure BundleInput where
+  low : EstimateInput
+  medium : EstimateInput
+  high : EstimateInput
+  project_scope : String
+  existing_structures : List String
+  fx_rate_micros : Nat
+  low_local_cents : Nat
+  medium_local_cents : Nat
+  high_local_cents : Nat
+  phases : List PhaseItem
+  deriving Repr, BEq, DecidableEq, FromJson, ToJson
+
+structure BundleValidationResult where
+  valid : Bool
+  exit_code : Nat
+  lean_version : String
+  theorem_ref : String
+  checked_invariants : List String
+  errors : List String
+  low_result : ValidationResult
+  medium_result : ValidationResult
+  high_result : ValidationResult
+  tier_ordering_verified : Bool
+  cross_tier_consistency_verified : Bool
+  renovation_scope_verified : Bool
+  fx_conversion_verified : Bool
+  phase_conservation_verified : Bool
+  deriving Repr, BEq, DecidableEq, FromJson, ToJson
+
 end BuilderCost

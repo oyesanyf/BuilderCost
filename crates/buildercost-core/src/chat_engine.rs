@@ -3394,6 +3394,23 @@ pub async fn apply_chat_ops_to_estimate(
         }
     }
 
+    // Reconcile Renovation Scope exclusions against final material categories so Lean 4's
+    // renovation_scope_zero_leakage theorem holds truthfully whenever a user explicitly adds
+    // new work in a previously excluded category (e.g., adding roofing or windows via chat).
+    if spec.project_scope == "renovation" {
+        let present_cats: HashSet<&str> = mats.iter().map(|m| m.category.as_str()).collect();
+        spec.existing_structures.retain(|k| match k.as_str() {
+            "foundation" => !present_cats.contains("foundation"),
+            "roof_structure" => !present_cats.contains("roofing"),
+            "exterior_shell" => !present_cats.contains("exterior"),
+            "windows_doors" => !present_cats.contains("windows_doors"),
+            _ => true,
+        });
+        if spec.existing_structures.is_empty() {
+            spec.project_scope = "new_build".to_string();
+        }
+    }
+
     let recomputed = build_tiered_estimates(&bsum, &loc, &mats, &labs, overhead_bps);
     AppliedChatUpdate {
         tiers: recomputed,

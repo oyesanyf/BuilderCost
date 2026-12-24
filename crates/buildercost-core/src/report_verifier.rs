@@ -6,11 +6,12 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::config::Settings;
-use crate::estimator::to_milli;
-use crate::lean_bridge::validate_with_lean;
+use crate::estimator::{fx_to_micros, round_micros, to_milli};
+use crate::lean_bridge::validate_bundle_with_lean;
 use crate::schemas::{
-    BuildingSummary, EstimateTiers, LeanComponentInput, LeanEstimateInput, LeanLaborInput,
-    LocationResponse, ReportCertificate, TierEstimate, ValidationResult,
+    BenchmarkComparison, BuildSpecOptions, BuildingSummary, EstimateTiers, LeanBundleInput,
+    LeanComponentInput, LeanEstimateInput, LeanLaborInput, LeanPhaseInput, LocationResponse,
+    ReportCertificate, TierEstimate, ValidationResult, normalize_existing_structures,
 };
 
 pub fn tier_to_lean_input(
@@ -172,79 +173,151 @@ pub fn compute_report_sha256(
     hex::encode(hasher.finalize())
 }
 
-/// Re-verify every tier of a printable report via parallel Lean 4 processes and issue a SHA-256 certificate.
-pub async fn verify_report_with_lean(
+/// Build a complete `LeanBundleInput` covering all 3 tiers, Renovation Scope exclusions,
+/// exact integer FX conversion, and 5-phase benchmark cent conservation.
+pub fn build_lean_bundle_input(
+    building_summary: &BuildingSummary,
+    location: &LocationResponse,
+    tiers: &EstimateTiers,
+    build_spec: Option<&BuildSpecOptions>,
+    benchmark_comparison: Option<&BenchmarkComparison>,
+) -> (BTreeMap<String, LeanEstimateInput>, LeanBundleInput) {
+    let low_in = tier_to_lean_input(building_summary, location, &tiers.low);
+    let med_in = tier_to_lean_input(building_summary, location, &tiers.medium);
+    let high_in = tier_to_lean_input(building_summary, location, &tiers.high);
+
+    let mut lean_inputs = BTreeMap::new();
+    lean_inputs.insert("low".to_string(), low_in.clone());
+    lean_inputs.insert("medium".to_string(), med_in.clone());
+    lean_inputs.insert("high".to_string(), high_in.clone());
+
+    let raw_scope = build_spec
+        .map(|s| s.project_scope.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "new_build".to_string());
+    let project_scope = if raw_scope == "renovation" {
+        "renovation".to_string()
+    } else {
+        "new_build".to_string()
+    };
+    let existing_structures = if project_scope == "renovation" {
+        normalize_existing_structures(
+            "renovation",
+            build_spec
+                .map(|s| s.existing_structures.as_slice())
+                .unwrap_or(&[]),
+        )
+    } else {
+        Vec::new()
+    };
+
+    let fx_rate_micros = fx_to_micros(location.fx_rate_from_usd);
+    let expected_low_local = round_micros(tiers.low.totals.grand_total_cents, fx_rate_micros);
+    let expected_med_local = round_micros(tiers.medium.totals.grand_total_cents, fx_rate_micros);
+    let expected_high_local = round_micros(tiers.high.totals.grand_total_cents, fx_rate_micros);
+
+    // Use reported grand_total_local_currency when positive & finite so Lean 4 actively checks
+    // that the emitted local-currency figure matches roundMicros(grand_total_cents, fx_rate_micros).
+    let local_from_tier = |t: &TierEstimate, fallback: i64| -> i64 {
+        let v = t.totals.grand_total_local_currency;
+        if v.is_finite() && v > 0.0 {
+            (v * 100.0).round_ties_even() as i64
+        } else {
+            fallback
+        }
+    };
+    let low_local_cents = local_from_tier(&tiers.low, expected_low_local);
+    let medium_local_cents = local_from_tier(&tiers.medium, expected_med_local);
+    let high_local_cents = local_from_tier(&tiers.high, expected_high_local);
+
+    let phases: Vec<LeanPhaseInput> = benchmark_comparison
+        .map(|bc| {
+            bc.five_phase_breakdown
+                .iter()
+                .map(|p| {
+                    let lo_c = if p.low_cents > 0 || p.low_usd == 0.0 {
+                        p.low_cents
+                    } else {
+                        (p.low_usd * 100.0).round_ties_even() as i64
+                    };
+                    let md_c = if p.medium_cents > 0 || p.medium_usd == 0.0 {
+                        p.medium_cents
+                    } else {
+                        (p.medium_usd * 100.0).round_ties_even() as i64
+                    };
+                    let hi_c = if p.high_cents > 0 || p.high_usd == 0.0 {
+                        p.high_cents
+                    } else {
+                        (p.high_usd * 100.0).round_ties_even() as i64
+                    };
+                    LeanPhaseInput {
+                        phase: p.phase.clone(),
+                        low_cents: lo_c.max(0),
+                        medium_cents: md_c.max(0),
+                        high_cents: hi_c.max(0),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let bundle = LeanBundleInput {
+        low: low_in,
+        medium: med_in,
+        high: high_in,
+        project_scope,
+        existing_structures,
+        fx_rate_micros,
+        low_local_cents,
+        medium_local_cents,
+        high_local_cents,
+        phases,
+    };
+
+    (lean_inputs, bundle)
+}
+
+/// Formally verify EVERY accuracy invariant of a complete 3-tier estimate via Lean 4
+/// (`BuilderCost.validateBundle_sound`) and issue a SHA-256 report certificate.
+pub async fn verify_full_estimate_with_lean(
     estimate_id: &str,
     building_summary: &BuildingSummary,
     location: &LocationResponse,
     tiers: &EstimateTiers,
-    precomputed_results: Option<&BTreeMap<String, ValidationResult>>,
+    build_spec: Option<&BuildSpecOptions>,
+    benchmark_comparison: Option<&BenchmarkComparison>,
     settings: &Settings,
 ) -> ReportCertificate {
-    let mut lean_inputs = BTreeMap::new();
-    lean_inputs.insert(
-        "low".to_string(),
-        tier_to_lean_input(building_summary, location, &tiers.low),
-    );
-    lean_inputs.insert(
-        "medium".to_string(),
-        tier_to_lean_input(building_summary, location, &tiers.medium),
-    );
-    lean_inputs.insert(
-        "high".to_string(),
-        tier_to_lean_input(building_summary, location, &tiers.high),
+    let (lean_inputs, bundle) = build_lean_bundle_input(
+        building_summary,
+        location,
+        tiers,
+        build_spec,
+        benchmark_comparison,
     );
 
-    let tier_results: BTreeMap<String, ValidationResult> = match precomputed_results {
-        Some(pre)
-            if pre.contains_key("low")
-                && pre.contains_key("medium")
-                && pre.contains_key("high")
-                && pre.len() == 3 =>
-        {
-            pre.clone()
-        }
-        _ => {
-            let (res_low, res_med, res_high) = tokio::join!(
-                validate_with_lean(&lean_inputs["low"], settings),
-                validate_with_lean(&lean_inputs["medium"], settings),
-                validate_with_lean(&lean_inputs["high"], settings),
-            );
-            let mut m = BTreeMap::new();
-            m.insert("low".to_string(), res_low);
-            m.insert("medium".to_string(), res_med);
-            m.insert("high".to_string(), res_high);
-            m
-        }
-    };
+    let bundle_res = validate_bundle_with_lean(&bundle, settings).await;
 
-    let mut errors = Vec::new();
-    for key in ["low", "medium", "high"] {
-        let r = &tier_results[key];
-        if !r.valid || r.exit_code != 0 {
-            let errs = if !r.errors.is_empty() {
-                r.errors.join("; ")
-            } else {
-                format!("exit_code={}", r.exit_code)
-            };
-            errors.push(format!("{} tier failed Lean 4 proof: {errs}", key.to_uppercase()));
-        }
-    }
+    let mut tier_results = BTreeMap::new();
+    tier_results.insert("low".to_string(), bundle_res.low_result.clone());
+    tier_results.insert("medium".to_string(), bundle_res.medium_result.clone());
+    tier_results.insert("high".to_string(), bundle_res.high_result.clone());
 
-    let low_gt = tiers.low.totals.grand_total_cents;
-    let med_gt = tiers.medium.totals.grand_total_cents;
-    let high_gt = tiers.high.totals.grand_total_cents;
-    let tier_ordering_ok = low_gt <= med_gt && med_gt <= high_gt;
-    if !tier_ordering_ok {
-        errors.push(format!(
-            "Tier ordering invariant violated: low ({low_gt}) <= medium ({med_gt}) <= high ({high_gt}) failed."
-        ));
-    }
+    let all_tiers_ok = bundle_res.low_result.valid
+        && bundle_res.low_result.exit_code == 0
+        && bundle_res.medium_result.valid
+        && bundle_res.medium_result.exit_code == 0
+        && bundle_res.high_result.valid
+        && bundle_res.high_result.exit_code == 0;
 
-    let all_tiers_ok = ["low", "medium", "high"]
-        .iter()
-        .all(|k| tier_results[*k].valid && tier_results[*k].exit_code == 0);
-    let verified = all_tiers_ok && tier_ordering_ok && errors.is_empty();
+    let verified = bundle_res.valid
+        && bundle_res.exit_code == 0
+        && all_tiers_ok
+        && bundle_res.tier_ordering_verified
+        && bundle_res.cross_tier_consistency_verified
+        && bundle_res.renovation_scope_verified
+        && bundle_res.fx_conversion_verified
+        && bundle_res.phase_conservation_verified
+        && bundle_res.errors.is_empty();
 
     let digest = compute_report_sha256(estimate_id, building_summary, location, &lean_inputs);
     let cert_id = format!(
@@ -252,16 +325,15 @@ pub async fn verify_report_with_lean(
         hex::encode(Uuid::new_v4().as_bytes())[..12].to_ascii_uppercase()
     );
 
-    let med_res = &tier_results["medium"];
-    let lean_version = if med_res.lean_version.is_empty() {
+    let lean_version = if bundle_res.lean_version.is_empty() {
         "4.36.0".to_string()
     } else {
-        med_res.lean_version.clone()
+        bundle_res.lean_version.clone()
     };
-    let theorem_ref = if med_res.theorem_ref.is_empty() {
-        "BuilderCost.validateEstimate_sound".to_string()
+    let theorem_ref = if bundle_res.theorem_ref.is_empty() {
+        "BuilderCost.validateBundle_sound".to_string()
     } else {
-        med_res.theorem_ref.clone()
+        bundle_res.theorem_ref.clone()
     };
 
     ReportCertificate {
@@ -272,10 +344,36 @@ pub async fn verify_report_with_lean(
         lean_version,
         theorem_ref,
         all_tiers_verified: all_tiers_ok,
-        tier_ordering_verified: tier_ordering_ok,
+        tier_ordering_verified: bundle_res.tier_ordering_verified,
+        cross_tier_consistency_verified: bundle_res.cross_tier_consistency_verified,
+        renovation_scope_verified: bundle_res.renovation_scope_verified,
+        fx_conversion_verified: bundle_res.fx_conversion_verified,
+        phase_conservation_verified: bundle_res.phase_conservation_verified,
+        checked_invariants: bundle_res.checked_invariants,
         tier_results,
-        errors,
+        errors: bundle_res.errors,
     }
+}
+
+/// Re-verify every tier of a printable report via the Lean 4 bundle theorem prover and issue a SHA-256 certificate.
+pub async fn verify_report_with_lean(
+    estimate_id: &str,
+    building_summary: &BuildingSummary,
+    location: &LocationResponse,
+    tiers: &EstimateTiers,
+    _precomputed_results: Option<&BTreeMap<String, ValidationResult>>,
+    settings: &Settings,
+) -> ReportCertificate {
+    verify_full_estimate_with_lean(
+        estimate_id,
+        building_summary,
+        location,
+        tiers,
+        None,
+        None,
+        settings,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -696,6 +794,8 @@ mod tests {
                     1_633_565,
                 ),
             },
+            build_spec_applied: None,
+            benchmark_comparison: None,
         };
 
         let mut lean_inputs = BTreeMap::new();
