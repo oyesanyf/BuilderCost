@@ -93,8 +93,50 @@ class LoadedDiagram:
     preview_image: Optional[Image.Image] = None
 
 
+_ARCHITECTURAL_ROOM_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"\b(?:primary|master)\s+bed(?:room)?\b", "Primary Bedroom"),
+    (r"\b(?:primary|master)\s+bath(?:room)?\b", "Primary Bath"),
+    (r"\bkitchen(?:\s*/\s*dining)?\b", "Kitchen"),
+    (r"\bdining\s*(?:room|area)\b", "Dining Room"),
+    (r"\bliving\s*(?:room|area)\b", "Living Room"),
+    (r"\bfamily\s*room\b", "Family Room"),
+    (r"\bgreat\s*room\b", "Great Room"),
+    (r"\brec(?:reation)?\s*room\b", "Rec Room"),
+    (r"\bbedroom\s*#?\s*2\b|\bbed\s*2\b", "Bedroom 2"),
+    (r"\bbedroom\s*#?\s*3\b|\bbed\s*3\b", "Bedroom 3"),
+    (r"\bbedroom\s*#?\s*4\b|\bbed\s*4\b", "Bedroom 4"),
+    (r"\bbedroom\s*#?\s*1\b|\bbed\s*1\b", "Bedroom 1"),
+    (r"\bpowder\s*room\b|\bhalf\s*bath\b", "Powder Room"),
+    (r"\b(?:hall|main|guest|full)\s*bath(?:room)?\b", "Full Bath"),
+    (r"\blaundry(?:\s*room)?\b", "Laundry Room"),
+    (r"\bmud\s*room\b", "Mudroom"),
+    (r"\bpantry\b", "Pantry"),
+    (r"\bfoyer\b|\bentry\s*hall\b", "Foyer"),
+    (r"\b(?:home\s+)?office\b|\bstudy\b|\bden\b", "Office / Study"),
+    (r"\bsun\s*room\b", "Sunroom"),
+    (r"\bfinished\s+basement\b|\blower\s+level\b", "Lower Level / Basement"),
+    (r"\bgarage\b", "Garage"),
+    (r"\butility(?:\s*room)?\b|\bmechanical\s*room\b", "Utility / Mechanical"),
+)
+
+_PLAN_FEATURE_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"\b(?:lvl|steel|flush)\s+(?:beam|header)\b|\bremove\s+(?:load[\s-]bearing|bearing)\s+wall\b", "Structural LVL / Steel Beam Wall Removal"),
+    (r"\b(?:gas|wood[\s-]burning|direct[\s-]vent)\s+fireplace\b", "Direct-Vent Gas Fireplace"),
+    (r"\bkitchen\s+island\b|\bwaterfall\s+island\b", "Custom Kitchen Island & Countertop"),
+    (r"\bskylight(?:s)?\b", "Architectural Skylight Assembly"),
+    (r"\b(?:rear|composite|wood)\s+deck\b|\bdeck\s+addition\b", "Exterior Composite / Timber Deck"),
+    (r"\bheated\s+(?:tile\s+)?floor(?:ing|s)?\b|\bradiant\s+floor\b", "Radiant Heated Bath Flooring"),
+    (r"\bsolar\s+(?:pv|panel|array)\b", "Rooftop Solar PV Array"),
+    (r"\bev\s+charger\b|\blevel\s*2\s+charger\b", "240V EV Charger Dedicated Circuit"),
+    (r"\bwalk[\s-]in\s+shower\b|\bframeless\s+glass\s+shower\b", "Custom Tiled Walk-In Glass Shower"),
+    (r"\bfreestanding\s+(?:soaking\s+)?tub\b", "Freestanding Soaking Tub"),
+    (r"\bstandby\s+generator\b|\bwhole[\s-]house\s+generator\b", "Whole-House Standby Generator"),
+    (r"\b(?:lead|asbestos)\s+(?:testing|abatement|remediation)\b", "Lead / Asbestos Testing & Safe Abatement"),
+)
+
+
 def extract_permit_specs_from_text(full_text: str) -> PermitSpecsDetected:
-    """Deterministically extract key cost-driving specs from architectural/civil permit set text."""
+    """Deterministically extract key cost-driving specs, rooms, and renovation/addition cues from plan text."""
     if not full_text or len(full_text.strip()) < 20:
         return PermitSpecsDetected()
 
@@ -121,11 +163,111 @@ def extract_permit_specs_from_text(full_text: str) -> PermitSpecsDetected:
     if has_basement:
         drivers.append("Poured Concrete Basement / Lower-Level Walls, Waterproofing & Drain Tile")
 
-    # Parse explicit floor areas printed on cover sheet / plan notes (e.g., 1,211 sf upper + 1,080 sf lower = 2,291 sf)
+    # Detect Renovation / Remodel / Demolition / Existing-to-Remain / Addition plan cues
+    renovation_sheets: list[str] = []
+    renovation_cues: list[str] = []
+
+    has_demo = bool(
+        re.search(
+            r"\b(?:demolition\s+plan|demo\s+plan|selective\s+demolition|demo\s+notes|"
+            r"remove\s+existing|to\s+be\s+demolished|wall\s+to\s+be\s+removed|tear[\s-]out|"
+            r"sheet\s+a?d[\-\.]?0?1|gut\s+renovation|gut\s+remodel)\b",
+            low,
+        )
+    )
+    if has_demo:
+        renovation_sheets.append("Demolition Plan")
+        renovation_cues.append("Selective demolition / removal callouts detected on plan")
+
+    # Architectural existing-to-remain cues (avoid false positives from civil 'existing grade' or 'existing water main')
+    has_existing_to_remain = bool(
+        re.search(
+            r"\b(?:existing\s+to\s+remain|e\.t\.r\.|existing\s+floor\s+plan|existing\s+plan|"
+            r"existing\s+wall(?:s)?\s+to\s+remain|existing\s+roof\s+to\s+remain|existing\s+foundation\s+to\s+remain|"
+            r"existing\s+kitchen|existing\s+bath(?:room)?|existing\s+residence|match\s+existing)\b",
+            low,
+        )
+    )
+    if has_existing_to_remain:
+        renovation_sheets.append("Existing Conditions / Existing-to-Remain")
+        renovation_cues.append("Existing structure / elements to remain identified")
+
+    has_proposed_remodel = bool(
+        re.search(
+            r"\b(?:proposed\s+(?:remodel|renovation|alteration)|interior\s+alteration|"
+            r"alteration\s+permit|kitchen\s+(?:remodel|renovation)|bath(?:room)?\s+(?:remodel|renovation)|"
+            r"home\s+renovation|house\s+remodel|residential\s+remodel|residential\s+renovation|"
+            r"basement\s+finish(?:ing)?|remodel\s+plan|renovation\s+plan|alteration\s+plan)\b",
+            low,
+        )
+    )
+    if has_proposed_remodel:
+        renovation_sheets.append("Proposed Remodel / Alteration Plan")
+        renovation_cues.append("Proposed remodel / interior alteration scope detected")
+
+    has_addition = bool(
+        re.search(
+            r"\b(?:new\s+addition|proposed\s+addition|rear\s+addition|side\s+addition|"
+            r"(?:second|2nd)[\s-]story\s+addition|room\s+addition|addition\s*(?:&|and|/)\s*(?:remodel|renovation|alteration)|"
+            r"bump[\s-]out\s+addition|addition\s+plan)\b",
+            low,
+        )
+    )
+    if has_addition:
+        renovation_sheets.append("Addition Scope")
+        renovation_cues.append("Structural building addition + tie-in scope detected")
+
+    has_structural_mod = bool(
+        re.search(
+            r"\b(?:lvl\s+beam|steel\s+beam|flush\s+beam|load[\s-]bearing\s+wall|remove\s+bearing\s+wall|"
+            r"structural\s+header|temporary\s+shoring|structural\s+alteration)\b",
+            low,
+        )
+    )
+    if has_structural_mod:
+        renovation_cues.append("Structural load-bearing wall / LVL or steel beam modification detected")
+
+    has_new_build_explicit = bool(
+        re.search(
+            r"\b(?:new\s+single[\s-]family|new\s+residence|new\s+dwelling|new\s+construction\s+permit|"
+            r"proposed\s+new\s+dwelling|new\s+house\s+construction)\b",
+            low,
+        )
+    )
+
+    detected_mode: str = "new_build"
+    detected_scope: Optional[str] = None
+    if has_addition:
+        detected_mode = "addition_remodel"
+        detected_scope = "structural_remodel"
+        drivers.append("Addition + Remodel Scope (New Addition Shell + Existing Building Tie-In)")
+    elif (has_proposed_remodel or (has_demo and has_existing_to_remain)) and not (
+        has_new_build_explicit and not has_demo and not has_proposed_remodel
+    ):
+        detected_mode = "renovation"
+        if has_structural_mod:
+            detected_scope = "structural_remodel"
+        elif re.search(r"\b(?:basement\s+finish|finish\s+basement|lower\s+level\s+remodel)\b", low) and not re.search(
+            r"\bkitchen\s+remodel\b", low
+        ):
+            detected_scope = "basement_finish"
+        elif re.search(r"\b(?:kitchen\s+(?:remodel|renovation)|bath(?:room)?\s+(?:remodel|renovation))\b", low) and not re.search(
+            r"\b(?:whole[\s-]home|whole[\s-]house|full\s+gut|interior\s+gut)\b", low
+        ):
+            detected_scope = "kitchen_bath"
+        elif re.search(r"\b(?:cosmetic|paint\s+and\s+flooring|refresh\s+only|finish\s+refresh)\b", low) and not has_demo:
+            detected_scope = "cosmetic_refresh"
+        else:
+            detected_scope = "interior_gut"
+        drivers.append(f"Renovation / Alteration Plan Detected ({detected_scope.replace('_', ' ').title()})")
+
+    # Parse explicit floor areas printed on cover sheet / plan notes
     upper_sf: Optional[float] = None
     lower_sf: Optional[float] = None
     total_sf: Optional[float] = None
     disturbed_sf: Optional[float] = None
+    affected_sf: Optional[float] = None
+    addition_sf: Optional[float] = None
 
     m_upper = re.search(r"(?:upper|main|first)\s+(?:level|floor)[^0-9]{0,25}([1-9],?\d{2,3})\s*(?:sq\.?\s*ft|sf\b)", low)
     if m_upper:
@@ -135,16 +277,47 @@ def extract_permit_specs_from_text(full_text: str) -> PermitSpecsDetected:
     if m_lower:
         lower_sf = float(m_lower.group(1).replace(",", ""))
 
+    m_affected = re.search(
+        r"(?:renovated|remodel(?:ed)?|alteration|affected|work|scope)\s+(?:area|sq\.?\s*ft|footprint)[^0-9]{0,22}([1-9]\d{1,2},?\d{0,3}|[1-9],?\d{3})\s*(?:sq\.?\s*ft|sf\b)",
+        low,
+    )
+    if m_affected:
+        val_aff = float(m_affected.group(1).replace(",", ""))
+        if 80.0 <= val_aff <= 25000.0:
+            affected_sf = val_aff
+
+    m_add_sf = re.search(
+        r"(?:new\s+|proposed\s+)?addition\s+(?:area|sq\.?\s*ft|footprint)?[^0-9]{0,20}([1-9]\d{1,2},?\d{0,3}|[1-9],?\d{3})\s*(?:sq\.?\s*ft|sf\b)",
+        low,
+    )
+    if m_add_sf:
+        val_add = float(m_add_sf.group(1).replace(",", ""))
+        if 80.0 <= val_add <= 15000.0:
+            addition_sf = val_add
+
     m_total = re.search(r"(?:total\s+(?:finished|living|conditioned|gross|building)\s*(?:area|sq\.?\s*ft)?|total\s+area)[^0-9]{0,20}([1-9],?\d{3})\s*(?:sq\.?\s*ft|sf\b)", low)
     if m_total:
         total_sf = float(m_total.group(1).replace(",", ""))
     elif upper_sf and lower_sf:
         total_sf = round(upper_sf + lower_sf, 1)
+    elif affected_sf and detected_mode == "renovation":
+        total_sf = affected_sf
 
     m_dist = re.search(r"(?:disturbed\s+area|area\s+of\s+disturbance)[^0-9]{0,20}([1-9],?\d{3,4})\s*(?:sq\.?\s*ft|sf\b)", low)
     if m_dist:
         disturbed_sf = float(m_dist.group(1).replace(",", ""))
         drivers.append(f"Site Clearing & Sediment Control ({int(disturbed_sf):,} sq ft disturbed area)")
+
+    # Extract actual room names & custom features printed on the plan
+    detected_rooms: list[str] = []
+    for pat, label in _ARCHITECTURAL_ROOM_PATTERNS:
+        if re.search(pat, low) and label not in detected_rooms:
+            detected_rooms.append(label)
+
+    plan_notes: list[str] = []
+    for pat, label in _PLAN_FEATURE_PATTERNS:
+        if re.search(pat, low) and label not in plan_notes:
+            plan_notes.append(label)
 
     return PermitSpecsDetected(
         detected_sqft=total_sf,
@@ -157,6 +330,17 @@ def extract_permit_specs_from_text(full_text: str) -> PermitSpecsDetected:
         has_brick_veneer=has_brick,
         has_finished_basement=has_basement,
         detected_drivers=drivers,
+        detected_project_mode=detected_mode,  # type: ignore[arg-type]
+        detected_renovation_scope=detected_scope,
+        has_demolition_plan=has_demo,
+        has_existing_to_remain=has_existing_to_remain,
+        has_addition_scope=has_addition,
+        renovation_sheets_detected=renovation_sheets,
+        renovation_cues=renovation_cues,
+        affected_sqft=affected_sf,
+        addition_detected_sqft=addition_sf,
+        detected_rooms=detected_rooms[:16],
+        plan_extracted_notes=plan_notes[:12],
     )
 
 
@@ -325,11 +509,15 @@ def _extract_pdf_page_chunk(args: tuple[bytes, int, int]) -> list[tuple[int, str
 
 
 def _score_pdf_page_for_floorplan(page_idx: int, raw_text: str) -> int:
-    """Score a PDF sheet to pick the primary floor-plan sheet from multi-page permit sets."""
+    """Score a PDF sheet to pick the primary floor-plan or proposed remodel sheet from multi-page permit sets."""
     t = " ".join((raw_text or "").upper().split())
     score = 0
-    if any(k in t for k in ("FLOOR PLAN", "LOWER LEVEL PLAN", "UPPER LEVEL PLAN", "FIRST FLOOR", "GROUND FLOOR", "MAIN LEVEL PLAN", "SECOND FLOOR PLAN")):
+    if any(k in t for k in ("PROPOSED FLOOR PLAN", "PROPOSED REMODEL", "REMODEL FLOOR PLAN", "RENOVATION PLAN", "ALTERATION PLAN", "ADDITION FLOOR PLAN")):
+        score += 145
+    elif any(k in t for k in ("FLOOR PLAN", "LOWER LEVEL PLAN", "UPPER LEVEL PLAN", "FIRST FLOOR", "GROUND FLOOR", "MAIN LEVEL PLAN", "SECOND FLOOR PLAN")):
         score += 120
+    if any(k in t for k in ("DEMOLITION PLAN", "DEMO PLAN")):
+        score += 65
     if any(k in t for k in ("BEDROOM", "KITCHEN", "LIVING", "BATH", "GARAGE")):
         score += 35
     if any(k in t for k in ("FOUNDATION PLAN", "FLOOR FRAMING PLAN", "ROOF PLAN", "ELEVATION PLAN")):

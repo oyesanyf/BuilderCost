@@ -462,6 +462,16 @@ def lookup_location_benchmark(
     )
 
 
+_RENOVATION_SCOPE_BENCHMARK_MULTIPLIERS: dict[str, tuple[float, float, float, str]] = {
+    "cosmetic_refresh": (0.24, 0.33, 0.44, "Cosmetic Refresh / Finishes Remodel"),
+    "basement_finish": (0.30, 0.42, 0.56, "Basement Finishing Remodel"),
+    "kitchen_bath": (0.56, 0.74, 0.96, "Kitchen & Bath Remodel"),
+    "interior_gut": (0.54, 0.72, 0.94, "Interior Gut Renovation"),
+    "structural_remodel": (0.70, 0.88, 1.12, "Whole-Home Structural Remodel"),
+    "addition_remodel": (0.84, 1.02, 1.24, "Addition + Remodel"),
+}
+
+
 def compute_five_phase_breakdown(
     *,
     materials_low: list[MaterialLineItem],
@@ -473,22 +483,45 @@ def compute_five_phase_breakdown(
     totals_low: EstimateTotals,
     totals_med: EstimateTotals,
     totals_high: EstimateTotals,
+    project_mode: str = "new_build",
 ) -> list[BenchmarkPhaseBreakdown]:
     """Mutually-exclusive partition of Lean-verified materials, labor, permits, and overhead into 5 executive phases.
 
     Every material item and every labor trade belongs to EXACTLY ONE phase so the 5 phases always
     sum to 100.0% of the exact Lean 4 verified grand total across Low, Medium, and High tiers.
     """
-    phase_names = (
-        "Site Work, Foundation & Structural Shell",
-        "Exterior Envelope, Roofing & Openings",
-        "MEP Rough-Ins & Fire Protection",
-        "Insulation, Ceilings & Interior Finishes",
-        "Soft Costs, County/Utility Fees, Debris & Contingency",
-    )
+    if project_mode == "addition_remodel":
+        phase_names = (
+            "Addition Shell, Demolition & Structural Tie-In",
+            "Exterior Envelope, Openings & Roof Tie-In",
+            "MEP Relocations, Extensions & Fire Protection",
+            "Interior Finishes, Kitchens, Baths & Ceilings",
+            "Addition/Alteration Permits, Debris Haul-Off & Contingency",
+        )
+    elif project_mode == "renovation":
+        phase_names = (
+            "Selective Demolition, Protection & Structural Mods",
+            "Exterior Openings, Envelope & Roof Tie-In",
+            "MEP Relocations, Upgrades & Fire Protection",
+            "Interior Finishes, Kitchens, Baths & Ceilings",
+            "Alteration Permits, Debris Haul-Off & Contingency",
+        )
+    else:
+        phase_names = (
+            "Site Work, Foundation & Structural Shell",
+            "Exterior Envelope, Roofing & Openings",
+            "MEP Rough-Ins & Fire Protection",
+            "Insulation, Ceilings & Interior Finishes",
+            "Soft Costs, County/Utility Fees, Debris & Contingency",
+        )
 
-    def _classify_material(cat: str) -> int:
+    def _classify_material(cat: str, name: str = "") -> int:
         c = (cat or "").lower()
+        n = (name or "").lower()
+        if project_mode in ("renovation", "addition_remodel") and c == "debris_waste" and any(
+            k in n for k in ("demolition", "tear-out", "protection", "containment", "prep")
+        ):
+            return 0
         if c in ("sitework", "site_work", "foundation", "masonry_concrete", "framing"):
             return 0
         if c in ("exterior", "roofing", "windows_doors"):
@@ -501,6 +534,10 @@ def compute_five_phase_breakdown(
 
     def _classify_labor(trade: str) -> int:
         t = (trade or "").lower()
+        if project_mode in ("renovation", "addition_remodel") and any(
+            k in t for k in ("demolition", "demo", "containment", "protection", "shoring", "lvl")
+        ):
+            return 0
         # Check specific disjoint trades BEFORE broad words like "site" or "trim"
         if any(k in t for k in ("debris", "cleanout", "waste", "haul")):
             return 4
@@ -508,7 +545,7 @@ def compute_five_phase_breakdown(
             return 2
         if any(k in t for k in ("roof", "siding", "exterior", "brick veneer", "window")):
             return 1
-        if any(k in t for k in ("insulation", "drywall", "ceiling", "pop", "interior", "cabinet", "floor", "paint", "finish", "trim")):
+        if any(k in t for k in ("insulation", "drywall", "ceiling", "pop", "interior", "cabinet", "floor", "paint", "finish", "trim", "tile")):
             return 3
         return 0  # excavation, grading, concrete, foundation, masonry, rebar, framing, carpentry
 
@@ -519,7 +556,7 @@ def compute_five_phase_breakdown(
     ) -> list[float]:
         buckets = [0.0, 0.0, 0.0, 0.0, float(overhead_usd)]
         for m in mats:
-            buckets[_classify_material(m.category)] += float(m.adjusted_total_usd)
+            buckets[_classify_material(m.category, m.name)] += float(m.adjusted_total_usd)
         for l in labs:
             buckets[_classify_labor(l.trade)] += float(l.adjusted_total_usd)
         return [round(v, 2) for v in buckets]
@@ -556,21 +593,41 @@ def evaluate_benchmark_alignment(
     labor_high: list[LaborLineItem],
     detected_permit_drivers: list[str] | None = None,
     target_year: Optional[int] = None,
+    project_mode: str = "new_build",
+    renovation_scope: Optional[str] = None,
 ) -> BenchmarkComparison:
     """Compare a Lean-verified 3-tier estimate against the location's current-year industry benchmark."""
     bench = lookup_location_benchmark(location, target_year=target_year)
     yr, esc_factor = compute_year_escalation_factor(location.country_code, target_year=target_year)
     area = max(100.0, float(conditioned_sqft))
 
+    hard_low_psf = bench.hard_low_psf
+    hard_mid_psf = bench.hard_mid_psf
+    hard_high_psf = bench.hard_high_psf
+    bench_source = bench.benchmark_source
+    drivers = list(bench.local_cost_drivers)
+
+    if project_mode in ("renovation", "addition_remodel"):
+        scope_key = "addition_remodel" if project_mode == "addition_remodel" else (renovation_scope or "interior_gut")
+        low_m, mid_m, high_m, scope_lbl = _RENOVATION_SCOPE_BENCHMARK_MULTIPLIERS.get(
+            scope_key,
+            _RENOVATION_SCOPE_BENCHMARK_MULTIPLIERS["interior_gut"],
+        )
+        hard_low_psf = round(bench.hard_low_psf * low_m, 1)
+        hard_mid_psf = round(bench.hard_mid_psf * mid_m, 1)
+        hard_high_psf = round(bench.hard_high_psf * high_m, 1)
+        bench_source = f"{bench.benchmark_source} — {scope_lbl} Calibrated"
+        drivers.insert(0, f"{scope_lbl} benchmark band (${hard_low_psf:.0f}–${hard_high_psf:.0f}/sf hard cost)")
+
     soft_mult = 1.0 + bench.typical_soft_pct
-    bench_total_low = round(area * bench.hard_low_psf * (1.0 + bench.typical_soft_pct * 0.65), 2)
-    bench_total_mid = round(area * bench.hard_mid_psf * soft_mult, 2)
-    bench_total_high = round(area * bench.hard_high_psf * (1.0 + bench.typical_soft_pct * 1.15), 2)
+    bench_total_low = round(area * hard_low_psf * (1.0 + bench.typical_soft_pct * 0.65), 2)
+    bench_total_mid = round(area * hard_mid_psf * soft_mult, 2)
+    bench_total_high = round(area * hard_high_psf * (1.0 + bench.typical_soft_pct * 1.15), 2)
 
     est_med_psf = round(totals_med.grand_total_usd / area, 2)
     est_hard_med_psf = round(totals_med.subtotal_adjusted_usd / area, 2)
     variance_pct = round(((totals_med.grand_total_usd - bench_total_mid) / max(1.0, bench_total_mid)) * 100.0, 1)
-    in_range = (bench_total_low * 0.88) <= totals_med.grand_total_usd <= (bench_total_high * 1.12)
+    in_range = (bench_total_low * 0.85) <= totals_med.grand_total_usd <= (bench_total_high * 1.15)
 
     phases = compute_five_phase_breakdown(
         materials_low=materials_low,
@@ -582,18 +639,21 @@ def evaluate_benchmark_alignment(
         totals_low=totals_low,
         totals_med=totals_med,
         totals_high=totals_high,
+        project_mode=project_mode,
     )
 
     return BenchmarkComparison(
         region_label=bench.region_label,
+        project_mode=project_mode,
+        renovation_scope=renovation_scope,
         benchmark_year=yr,
         year_escalation_factor=esc_factor,
-        benchmark_source=bench.benchmark_source,
-        hard_cost_low_psf=bench.hard_low_psf,
-        hard_cost_mid_psf=bench.hard_mid_psf,
-        hard_cost_high_psf=bench.hard_high_psf,
-        hard_cost_low_psm=round(bench.hard_low_psf * _SQM_TO_SQFT, 0),
-        hard_cost_high_psm=round(bench.hard_high_psf * _SQM_TO_SQFT, 0),
+        benchmark_source=bench_source,
+        hard_cost_low_psf=hard_low_psf,
+        hard_cost_mid_psf=hard_mid_psf,
+        hard_cost_high_psf=hard_high_psf,
+        hard_cost_low_psm=round(hard_low_psf * _SQM_TO_SQFT, 0),
+        hard_cost_high_psm=round(hard_high_psf * _SQM_TO_SQFT, 0),
         benchmark_total_low_usd=bench_total_low,
         benchmark_total_mid_usd=bench_total_mid,
         benchmark_total_high_usd=bench_total_high,
@@ -602,7 +662,7 @@ def evaluate_benchmark_alignment(
         variance_vs_mid_pct=variance_pct,
         in_benchmark_range=in_range,
         mandatory_fire_sprinkler=bench.mandatory_fire_sprinkler,
-        local_cost_drivers=list(bench.local_cost_drivers),
+        local_cost_drivers=drivers,
         detected_permit_drivers=list(detected_permit_drivers or []),
         five_phase_breakdown=phases,
     )

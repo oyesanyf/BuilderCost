@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import BuilderCost.Types
 import BuilderCost.Validator
+import BuilderCost.Regression
 
 open Lean
 open BuilderCost
@@ -46,15 +47,32 @@ private def parseAndValidate (raw : String) : IO UInt32 := do
       IO.println (toJson res).compress
       return (if res.valid then 0 else 2)
 
+private def runRegressionMode : IO UInt32 := do
+  let results := BuilderCost.Regression.runAllRegressionCases
+  let failed := results.filter (fun (_, ok) => !ok)
+  let allPassed := failed.isEmpty
+  let summaryJson : Json := Json.mkObj
+    [ ("passed", Json.bool allPassed)
+    , ("total_cases", Json.num results.length)
+    , ("passed_cases", Json.num (results.length - failed.length))
+    , ("failed_cases", Json.arr (failed.map (fun (n, _) => Json.str n)).toArray)
+    , ("theorem_suite", Json.str "BuilderCost.Regression")
+    , ("lean_version", Json.str "4.36.0")
+    ]
+  IO.println summaryJson.compress
+  return (if allPassed then 0 else 2)
+
 def main (args : List String) : IO UInt32 := do
   match args with
+  | ["--regression"] =>
+    runRegressionMode
   | ["--stdin"] =>
     let stdin ← IO.getStdin
     let raw ← stdin.readToEnd
     parseAndValidate raw
   | [filepath] =>
     if filepath.startsWith "--" then
-      IO.eprintln "Usage: buildercost_validator [--stdin | <filepath>]"
+      IO.eprintln "Usage: buildercost_validator [--stdin | --regression | <filepath>]"
       return 1
     try
       let raw ← IO.FS.readFile filepath
@@ -63,5 +81,5 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"Failed to read file '{filepath}': {e}"
       return 1
   | _ =>
-    IO.eprintln "Usage: buildercost_validator [--stdin | <filepath>]"
+    IO.eprintln "Usage: buildercost_validator [--stdin | --regression | <filepath>]"
     return 1

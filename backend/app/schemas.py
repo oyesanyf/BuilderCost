@@ -259,6 +259,17 @@ class LocationResponse(BaseModel):
 
 class BuildSpecOptions(BaseModel):
     display_currency: str = "AUTO"
+    project_mode: Literal["auto", "new_build", "renovation", "addition_remodel"] = "auto"
+    renovation_scope: Literal[
+        "auto",
+        "cosmetic_refresh",
+        "kitchen_bath",
+        "interior_gut",
+        "basement_finish",
+        "structural_remodel",
+    ] = "auto"
+    addition_sqft: Optional[float] = None
+    renovation_rooms: str = ""
     structure_type: Literal["auto", "cement_block_rc", "wood_frame", "clay_brick_rc", "steel_frame"] = "auto"
     rebar_spec: Literal["auto", "standard_rc_beams", "heavy_suspended_slab", "foundation_only"] = "auto"
     ceiling_type: Literal["auto", "pop_ceiling", "suspended_grid", "pop_and_suspended", "drywall_ceiling", "pvc_ceiling"] = "auto"
@@ -293,6 +304,8 @@ class ExtractedLaborHint(BaseModel):
 
 class ExtractedBuildingSummary(BaseModel):
     building_type: str = "Single-Family Residential"
+    project_mode: str = "new_build"
+    renovation_scope: Optional[str] = None
     stories: int = 1
     footprint_sqft: float = 1200.0
     conditioned_sqft: float = 1200.0
@@ -342,6 +355,17 @@ class PermitSpecsDetected(BaseModel):
     has_brick_veneer: bool = False
     has_finished_basement: bool = False
     detected_drivers: list[str] = Field(default_factory=list)
+    detected_project_mode: Literal["new_build", "renovation", "addition_remodel"] = "new_build"
+    detected_renovation_scope: Optional[str] = None
+    has_demolition_plan: bool = False
+    has_existing_to_remain: bool = False
+    has_addition_scope: bool = False
+    renovation_sheets_detected: list[str] = Field(default_factory=list)
+    renovation_cues: list[str] = Field(default_factory=list)
+    affected_sqft: Optional[float] = None
+    addition_detected_sqft: Optional[float] = None
+    detected_rooms: list[str] = Field(default_factory=list)
+    plan_extracted_notes: list[str] = Field(default_factory=list)
 
 
 class DiagramInspectResponse(BaseModel):
@@ -380,6 +404,8 @@ class AIProviderUsedInfo(BaseModel):
 
 class BuildingSummary(BaseModel):
     building_type: str
+    project_mode: str = "new_build"
+    renovation_scope: Optional[str] = None
     stories: int
     footprint_sqft: float
     conditioned_sqft: float
@@ -541,6 +567,21 @@ class LaborEditOverride(BaseModel):
     agreed: bool = False
 
 
+class MaterialItemAdd(BaseModel):
+    name: str = Field(..., min_length=1, max_length=240)
+    category: str = "interior_finishes"
+    specification: str = ""
+    quantity: float = Field(..., gt=0)
+    unit: str = Field(default="unit", min_length=1, max_length=60)
+    adjusted_unit_cost_usd: Optional[float] = Field(default=None, gt=0)
+
+
+class LaborItemAdd(BaseModel):
+    trade: str = Field(..., min_length=1, max_length=200)
+    hours: float = Field(..., gt=0)
+    adjusted_hourly_rate_usd: Optional[float] = Field(default=None, gt=0)
+
+
 class EstimateRecalculateRequest(BaseModel):
     estimate_id: str
     active_tier: Literal["low", "medium", "high"] = "medium"
@@ -550,7 +591,59 @@ class EstimateRecalculateRequest(BaseModel):
     overhead_bps: Optional[int] = Field(default=None, ge=0, le=5000)
     material_edits: list[MaterialEditOverride] = Field(default_factory=list)
     labor_edits: list[LaborEditOverride] = Field(default_factory=list)
+    add_materials: list[MaterialItemAdd] = Field(default_factory=list)
+    remove_material_ids: list[str] = Field(default_factory=list)
+    add_labor: list[LaborItemAdd] = Field(default_factory=list)
+    remove_labor_ids: list[str] = Field(default_factory=list)
     teach_rl: bool = True
+
+
+class ChatMessageTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=4000)
+
+
+class ChatActionSummary(BaseModel):
+    action: str
+    summary: str
+    target_id: Optional[str] = None
+
+
+class EstimateChatRequest(BaseModel):
+    estimate_id: str
+    message: str = Field(..., min_length=1, max_length=2500)
+    active_tier: Literal["low", "medium", "high"] = "medium"
+    building_summary: BuildingSummary
+    location: LocationResponse
+    tiers: EstimateTiers
+    diagram: Optional[dict[str, Any]] = None
+    benchmark_comparison: Optional[dict[str, Any]] = None
+    history: list[ChatMessageTurn] = Field(default_factory=list)
+    ai_provider: str = "ollama"
+    ai_api_key: str = ""
+    ai_model: str = ""
+    ai_base_url: str = ""
+    teach_rl: bool = True
+
+
+class EstimateChatResponse(BaseModel):
+    estimate_id: str
+    reply: str
+    active_tier: Literal["low", "medium", "high"]
+    mutated: bool = False
+    parser_mode: Literal["deterministic", "ai_assisted", "qa_only"] = "deterministic"
+    actions_applied: list[ChatActionSummary] = Field(default_factory=list)
+    building_summary: BuildingSummary
+    tiers: EstimateTiers
+    materials: list[MaterialLineItem]
+    labor: list[LaborLineItem]
+    totals: EstimateTotals
+    lean_validation: ValidationResult
+    report_certificate: ReportCertificate
+    benchmark_comparison: Optional[BenchmarkComparison] = None
+    previous_grand_total_usd: float = 0.0
+    new_grand_total_usd: float = 0.0
+    delta_usd: float = 0.0
 
 
 class EstimateRecalculateResponse(BaseModel):
@@ -650,6 +743,8 @@ class BenchmarkPhaseBreakdown(BaseModel):
 
 class BenchmarkComparison(BaseModel):
     region_label: str
+    project_mode: str = "new_build"
+    renovation_scope: Optional[str] = None
     benchmark_year: int = 2026
     year_escalation_factor: float = 1.0
     benchmark_source: str

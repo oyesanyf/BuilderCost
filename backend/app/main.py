@@ -17,6 +17,7 @@ from app.benchmarks import (
     lookup_location_benchmark,
 )
 from app.build_spec import apply_build_spec_to_extraction
+from app.chat_editor import process_estimate_chat
 from app.config import Settings, get_settings
 from app.diagram_loader import (
     DiagramLoaderError,
@@ -49,6 +50,8 @@ from app.schemas import (
     DiagramInfo,
     DiagramInspectResponse,
     EstimateAgreementsRequest,
+    EstimateChatRequest,
+    EstimateChatResponse,
     EstimateRecalculateRequest,
     EstimateRecalculateResponse,
     EstimateResponse,
@@ -446,19 +449,29 @@ async def recalculate_estimate_endpoint(
         else body.tiers.medium.totals.overhead_bps
     )
 
-    recomputed, overrides_applied, rl_corrections = recalculate_tiered_estimates_from_overrides(
-        building_summary=body.building_summary,
-        location=body.location,
-        existing_tiers={
-            "low": (body.tiers.low.materials, body.tiers.low.labor),
-            "medium": (body.tiers.medium.materials, body.tiers.medium.labor),
-            "high": (body.tiers.high.materials, body.tiers.high.labor),
-        },
-        active_tier=body.active_tier,
-        overhead_bps=resolved_overhead_bps,
-        material_overrides=mat_overrides,
-        labor_overrides=lab_overrides,
-    )
+    try:
+        recomputed, overrides_applied, rl_corrections = recalculate_tiered_estimates_from_overrides(
+            building_summary=body.building_summary,
+            location=body.location,
+            existing_tiers={
+                "low": (body.tiers.low.materials, body.tiers.low.labor),
+                "medium": (body.tiers.medium.materials, body.tiers.medium.labor),
+                "high": (body.tiers.high.materials, body.tiers.high.labor),
+            },
+            active_tier=body.active_tier,
+            overhead_bps=resolved_overhead_bps,
+            material_overrides=mat_overrides,
+            labor_overrides=lab_overrides,
+            add_materials=body.add_materials,
+            remove_material_ids=set(body.remove_material_ids),
+            add_labor=body.add_labor,
+            remove_labor_ids=set(body.remove_labor_ids),
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=400,
+            content={"error": "INVALID_RECALCULATION_EDIT", "message": str(exc)},
+        )
 
     lean_low, lean_med, lean_high = await asyncio.gather(
         validate_with_lean(recomputed["low"].lean_input, settings=cfg),
@@ -528,6 +541,8 @@ async def recalculate_estimate_endpoint(
         labor_low=tiers_payload.low.labor,
         labor_med=tiers_payload.medium.labor,
         labor_high=tiers_payload.high.labor,
+        project_mode=body.building_summary.project_mode,
+        renovation_scope=body.building_summary.renovation_scope,
     )
 
     rl_updates_applied = 0
@@ -571,6 +586,34 @@ async def recalculate_estimate_endpoint(
     return recalc_response
 
 
+@app.post("/api/estimate/chat", response_model=EstimateChatResponse)
+async def chat_edit_estimate_endpoint(
+    body: EstimateChatRequest,
+    cfg: Settings = Depends(get_settings),
+):
+    """Natural-language chat editor: add/update/remove materials & labor, adjust overhead or
+    renovation scope, answer questions about the plan, and re-prove all 3 tiers in Lean 4."""
+    try:
+        chat_res = await process_estimate_chat(body, cfg=cfg)
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={"error": "CHAT_EDIT_VALIDATION_FAILED", "message": str(exc)},
+        )
+
+    if chat_res.mutated:
+        try:
+            get_store(cfg).update_estimate_recalculation(
+                body.estimate_id,
+                chat_res.model_dump(),
+                building_summary=chat_res.building_summary.model_dump(),
+                location=body.location.model_dump(),
+            )
+        except Exception:
+            pass
+    return chat_res
+
+
 @app.post("/api/estimate", response_model=EstimateResponse)
 async def estimate_build_cost(
     diagram: UploadFile = File(...),
@@ -585,6 +628,10 @@ async def estimate_build_cost(
     use_diagram_address: bool = Form(True),
     reconcile_full_takeoff: bool = Form(True),
     display_currency: str = Form("AUTO"),
+    project_mode: str = Form("auto"),
+    renovation_scope: str = Form("auto"),
+    addition_sqft: str = Form(""),
+    renovation_rooms: str = Form(""),
     structure_type: str = Form("auto"),
     rebar_spec: str = Form("auto"),
     ceiling_type: str = Form("auto"),
@@ -675,9 +722,22 @@ async def estimate_build_cost(
         except ValueError:
             pass
 
+    parsed_addition_sqft: Optional[float] = None
+    if addition_sqft.strip():
+        try:
+            aval = float(addition_sqft.strip())
+            if aval > 0:
+                parsed_addition_sqft = aval
+        except ValueError:
+            pass
+
     try:
         build_spec = BuildSpecOptions(
             display_currency=(display_currency or "AUTO").strip().upper() or "AUTO",
+            project_mode=project_mode or "auto",  # type: ignore[arg-type]
+            renovation_scope=renovation_scope or "auto",  # type: ignore[arg-type]
+            addition_sqft=parsed_addition_sqft,
+            renovation_rooms=(renovation_rooms or "").strip(),
             structure_type=structure_type or "auto",  # type: ignore[arg-type]
             rebar_spec=rebar_spec or "auto",  # type: ignore[arg-type]
             ceiling_type=ceiling_type or "auto",  # type: ignore[arg-type]
@@ -913,6 +973,8 @@ async def estimate_build_cost(
         labor_med=tiers_payload.medium.labor,
         labor_high=tiers_payload.high.labor,
         detected_permit_drivers=permit_drivers,
+        project_mode=building_summary.project_mode,
+        renovation_scope=building_summary.renovation_scope,
     )
 
     # Continuous RL: commit trajectory, update UCB1 extraction arm & TD(0) online pricing policy

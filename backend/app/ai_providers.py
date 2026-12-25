@@ -165,17 +165,53 @@ _CATEGORY_SYNONYMS: dict[str, str] = {
     "rubble": "debris_waste",
     "haul": "debris_waste",
     "disposal": "debris_waste",
+    "demolition": "debris_waste",
+    "demo": "debris_waste",
+    "tear-out": "debris_waste",
+    "tear out": "debris_waste",
+    "containment": "debris_waste",
+    "protection": "debris_waste",
+    "dust barrier": "debris_waste",
+    "abatement": "debris_waste",
+    "backsplash": "interior_finishes",
+    "vanity": "interior_finishes",
+    "countertop": "interior_finishes",
+    "fireplace": "interior_finishes",
+    "island": "interior_finishes",
+    "skim coat": "interior_finishes",
+    "patch": "interior_finishes",
+    "lvl": "framing",
+    "flush beam": "framing",
+    "header": "framing",
+    "shoring": "framing",
+    "deck": "exterior",
+    "skylight": "windows_doors",
+    "solar": "electrical",
+    "generator": "electrical",
+    "ev charger": "electrical",
 }
 
 _VISION_PROMPT = (
     "Inspect this architectural building diagram and write a brief factual paragraph describing "
     "the building type, number of stories, approximate footprint dimensions and square footage, "
     "labeled rooms or spaces, roof style, foundation type, windows and doors, visible MEP features, "
+    "any special features (fireplace, deck, skylights, kitchen island, solar), "
     "and any printed residential street address or city/state shown in the title block."
+)
+
+_VISION_PROMPT_RENOVATION = (
+    "Inspect this architectural RENOVATION / REMODEL or ADDITION plan carefully. Write a factual paragraph "
+    "distinguishing: (1) EXISTING elements to remain untouched, (2) DEMOLITION / walls or fixtures marked to remove "
+    "(dashed lines, DEMO callouts), (3) PROPOSED NEW WORK or ADDITION rooms/areas with approximate renovated square footage, "
+    "(4) structural beam/LVL modifications if any, (5) kitchen/bath/MEP/finish scope, and (6) any printed street address."
 )
 
 _JSON_SCHEMA_PROMPT = """Return compact JSON for a residential construction takeoff derived from the Stage 1 Vision Analysis and PDF text.
 Include 5 to 7 realistic material components (concrete slab in cu yd, framing lumber in stud, roof shingles in bundle, exterior siding in sqft, windows/doors in window, plumbing in fixture, electrical/HVAC) and 4 to 5 labor_hints with realistic construction hours (60 to 300 hours per trade). Use realistic residential square footage (e.g. 40 x 30 = 1200 footprint_sqft, 2400 conditioned_sqft for 2 stories). Never output generic guesses like quantity=1."""
+
+_JSON_SCHEMA_PROMPT_RENOVATION = """Return compact JSON for a residential RENOVATION / REMODEL or ADDITION takeoff derived from the Stage 1 Vision Analysis and PDF text.
+CRITICAL: Only include items in the renovation/addition scope — DO NOT invent a full new foundation, full new roof, or lot clearing unless the plan explicitly shows a new addition or roof replacement.
+Include selective demolition & floor protection (category debris_waste), interior finishes/kitchen/bath/patch drywall (category interior_finishes), affected MEP relocations (plumbing/electrical/hvac), structural LVL beams or partition framing ONLY if walls change (category framing), and alteration permits (category permits_approvals), plus realistic remodel trade labor_hints. Use the actual RENOVATED/AFFECTED square footage read from the plan."""
 
 _OLLAMA_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -362,6 +398,8 @@ def normalize_extracted_payload(
 
     summary = ExtractedBuildingSummary(
         building_type=str(raw_summary.get("building_type") or "Single-Family Residential").strip() or "Single-Family Residential",
+        project_mode=str(raw_summary.get("project_mode") or "new_build").strip() or "new_build",
+        renovation_scope=(str(raw_summary.get("renovation_scope")).strip() if raw_summary.get("renovation_scope") else None),
         stories=stories,
         footprint_sqft=footprint_sqft,
         conditioned_sqft=conditioned_sqft,
@@ -463,6 +501,15 @@ def _resolve_safe_ollama_base(ai_base_url: str, settings: Settings) -> str:
     return f"http://127.0.0.1:{int(port)}"
 
 
+def _is_renovation_context(diagram: LoadedDiagram, build_spec: Optional[BuildSpecOptions]) -> bool:
+    if build_spec and build_spec.project_mode in ("renovation", "addition_remodel"):
+        return True
+    if build_spec and build_spec.project_mode == "new_build":
+        return False
+    ps = diagram.permit_specs
+    return bool(ps and ps.detected_project_mode in ("renovation", "addition_remodel"))
+
+
 def _build_cad_pdf_fallback_extraction(
     diagram: LoadedDiagram,
     vision_notes: str,
@@ -470,52 +517,86 @@ def _build_cad_pdf_fallback_extraction(
 ) -> ExtractedDiagramData:
     """Deterministic CAD-PDF extraction fallback when local Ollama CPU is saturated."""
     ps = diagram.permit_specs
-    stories = 2 if (ps and ps.has_finished_basement) else 1
+    is_reno = _is_renovation_context(diagram, build_spec)
+    resolved_mode = (
+        build_spec.project_mode
+        if (build_spec and build_spec.project_mode != "auto")
+        else (ps.detected_project_mode if ps else "new_build")
+    )
+    resolved_scope = (
+        build_spec.renovation_scope
+        if (build_spec and build_spec.renovation_scope != "auto")
+        else (ps.detected_renovation_scope if ps else None)
+    )
+
+    stories = 2 if (ps and ps.has_finished_basement and not is_reno) else 1
     if build_spec and build_spec.override_stories and build_spec.override_stories > 0:
         stories = int(build_spec.override_stories)
 
-    conditioned_sqft = 2291.0 if (ps and ps.detected_sqft is None and ps.has_finished_basement) else float(
-        (ps.detected_sqft if ps and ps.detected_sqft else 2200.0)
-    )
+    if is_reno:
+        default_area = float(ps.affected_sqft or ps.detected_sqft or 950.0) if ps else 950.0
+    else:
+        default_area = 2291.0 if (ps and ps.detected_sqft is None and ps.has_finished_basement) else float(
+            (ps.detected_sqft if ps and ps.detected_sqft else 2200.0)
+        )
+    conditioned_sqft = default_area
     if build_spec and build_spec.override_area and build_spec.override_area > 0:
         area_val = float(build_spec.override_area)
         conditioned_sqft = area_val * 10.7639 if build_spec.override_area_unit == "sq_m" else area_val
 
     footprint_sqft = round(conditioned_sqft / max(1, stories) * (1.05 if stories > 1 else 1.0), 1)
-    side_w = max(20, int(round((footprint_sqft ** 0.5) * 1.06)))
-    side_d = max(20, int(round(footprint_sqft / max(1, side_w))))
+    side_w = max(14, int(round((footprint_sqft ** 0.5) * 1.06)))
+    side_d = max(14, int(round(footprint_sqft / max(1, side_w))))
 
-    rooms = [
-        "Living Room",
-        "Kitchen & Dining",
-        "Primary Bedroom",
-        "Bedroom 2",
-        "Bedroom 3",
-        "Main Bathroom",
-        "Primary Bath",
-    ]
-    if ps and ps.has_finished_basement:
-        rooms.extend(["Finished Lower Level Rec Room", "Lower Full Bath", "Utility / Laundry"])
+    if ps and ps.detected_rooms:
+        rooms = list(ps.detected_rooms)
+    elif build_spec and build_spec.renovation_rooms.strip():
+        rooms = [r.strip() for r in build_spec.renovation_rooms.split(",") if r.strip()]
+    elif is_reno:
+        rooms = ["Kitchen", "Living / Dining Area", "Primary Bath", "Hall Bath"]
+    else:
+        rooms = [
+            "Living Room",
+            "Kitchen & Dining",
+            "Primary Bedroom",
+            "Bedroom 2",
+            "Bedroom 3",
+            "Main Bathroom",
+            "Primary Bath",
+        ]
+        if ps and ps.has_finished_basement:
+            rooms.extend(["Finished Lower Level Rec Room", "Lower Full Bath", "Utility / Laundry"])
 
     notes = (
         f"{vision_notes.strip()} " if vision_notes.strip() else ""
     ) + (
         "CAD permit-set deterministic extraction used because local Ollama CPU was saturated; "
-        "all detected PDF permit specs and CSI assemblies are reconciled and formally proved in Lean 4."
+        "all detected PDF permit specs, rooms, and CSI assemblies are reconciled and formally proved in Lean 4."
     )
 
-    payload = {
-        "building_summary": {
-            "building_type": "Single-Family Residential",
-            "stories": stories,
-            "footprint_sqft": footprint_sqft,
-            "conditioned_sqft": round(conditioned_sqft, 1),
-            "dimensions_ft": f"{side_w} x {side_d}",
-            "rooms": rooms,
-            "vision_notes": notes,
-            "detected_address": diagram.detected_address,
-        },
-        "components": [
+    if is_reno:
+        components_list = [
+            {"name": "Selective Interior Demolition & Tear-Out", "category": "debris_waste", "specification": "Controlled demolition of scoped interior partitions, cabinets & finishes", "quantity": round(conditioned_sqft, 1), "unit": "demo_sqft"},
+            {"name": "Floor Protection, ZipWall Dust Containment & Dumpster Haul-Off", "category": "debris_waste", "specification": "Ram Board protection, HEPA dust containment & roll-off debris haul", "quantity": round(conditioned_sqft, 1), "unit": "protection_sqft"},
+            {"name": "Drywall Patch, Flooring & Interior Remodel Finishes", "category": "interior_finishes", "specification": "New/patched drywall, flooring, baseboards, cabinetry & 2-coat paint", "quantity": round(conditioned_sqft, 1), "unit": "interior_sqft"},
+            {"name": "Remodel Plumbing Relocation & Fixture Trim", "category": "plumbing", "specification": "Supply/drain tie-in to existing stacks & new fixtures", "quantity": max(3.0, round(conditioned_sqft / 220.0, 0)), "unit": "remodel_plumb_fixture"},
+            {"name": "Remodel Electrical Circuits & Recessed LED Lighting", "category": "electrical", "specification": "Dedicated appliance/GFCI circuits, panel tie-in & LED fixtures", "quantity": round(conditioned_sqft, 1), "unit": "remodel_elec_sqft"},
+            {"name": "Residential Alteration & Trade Permits", "category": "permits_approvals", "specification": "Alteration permit review, MEP inspections & lead/asbestos screening", "quantity": 1.0, "unit": "alteration_permit_ls"},
+        ]
+        labor_list = [
+            {"trade": "Selective Demolition, Protection & Haul-Off", "hours": round(max(24.0, conditioned_sqft * 0.08), 1)},
+            {"trade": "Remodel Carpentry, Framing & Finish Trim", "hours": round(max(36.0, conditioned_sqft * 0.14), 1)},
+            {"trade": "Remodel Plumbing Relocation & Trim", "hours": round(max(24.0, conditioned_sqft * 0.075), 1)},
+            {"trade": "Remodel Electrical & Lighting", "hours": round(max(24.0, conditioned_sqft * 0.075), 1)},
+            {"trade": "Drywall Patch, Tile, Cabinetry & Painting", "hours": round(max(44.0, conditioned_sqft * 0.18), 1)},
+        ]
+        btype = (
+            "Residential Addition + Remodel"
+            if resolved_mode == "addition_remodel"
+            else "Residential Renovation / Remodel"
+        )
+    else:
+        components_list = [
             {"name": "Poured Concrete Foundation & Slab", "category": "foundation", "specification": "Reinforced footings, basement/stem walls & slab", "quantity": round(footprint_sqft * 0.055, 1), "unit": "cu_yd"},
             {"name": "Structural Wall & Roof Framing Package", "category": "framing", "specification": "2x6 exterior framing, engineered joists & roof trusses", "quantity": round(conditioned_sqft, 1), "unit": "framing_sqft"},
             {"name": "Architectural Asphalt Shingle Roofing", "category": "roofing", "specification": "30-year laminated fiberglass shingle + underlayment", "quantity": round((footprint_sqft * 1.25) / 100.0, 1), "unit": "roof_square"},
@@ -526,8 +607,8 @@ def _build_cad_pdf_fallback_extraction(
             {"name": "PEX / PVC Plumbing Rough-In & Fixtures", "category": "plumbing", "specification": "3-bath + kitchen + laundry plumbing package", "quantity": 10.0, "unit": "fixture_assembly"},
             {"name": "Central HVAC Heat Pump & Ductwork", "category": "hvac", "specification": "Climate-zone heat pump/AC & trunk ducts", "quantity": max(2.5, round(conditioned_sqft / 600.0, 1)), "unit": "hvac_ton"},
             {"name": "Interior Drywall, Flooring & Finishes", "category": "interior_finishes", "specification": "Drywall, trim, doors, cabinetry & paint", "quantity": round(conditioned_sqft, 1), "unit": "interior_sqft"},
-        ],
-        "labor_hints": [
+        ]
+        labor_list = [
             {"trade": "Concrete & Foundation", "hours": round(conditioned_sqft * 0.12, 1)},
             {"trade": "Rough Carpentry & Framing", "hours": round(conditioned_sqft * 0.24, 1)},
             {"trade": "Roofing & Exterior Envelope", "hours": round(conditioned_sqft * 0.11, 1)},
@@ -536,7 +617,24 @@ def _build_cad_pdf_fallback_extraction(
             {"trade": "HVAC Ductwork & Equipment", "hours": round(conditioned_sqft * 0.060, 1)},
             {"trade": "Insulation & Drywall", "hours": round(conditioned_sqft * 0.120, 1)},
             {"trade": "Interior Trim, Cabinetry & Paint", "hours": round(conditioned_sqft * 0.132, 1)},
-        ],
+        ]
+        btype = "Single-Family Residential"
+
+    payload = {
+        "building_summary": {
+            "building_type": btype,
+            "project_mode": resolved_mode,
+            "renovation_scope": resolved_scope,
+            "stories": stories,
+            "footprint_sqft": footprint_sqft,
+            "conditioned_sqft": round(conditioned_sqft, 1),
+            "dimensions_ft": f"{side_w} x {side_d}",
+            "rooms": rooms,
+            "vision_notes": notes,
+            "detected_address": diagram.detected_address,
+        },
+        "components": components_list,
+        "labor_hints": labor_list,
     }
     return normalize_extracted_payload(payload, fallback_vision_notes=notes)
 
@@ -603,6 +701,9 @@ async def _run_ollama_extraction(
     http = client or httpx.AsyncClient(timeout=timeout)
     try:
         vision_notes = ""
+        is_reno_ctx = _is_renovation_context(diagram, build_spec)
+        active_vision_prompt = _VISION_PROMPT_RENOVATION if is_reno_ctx else _VISION_PROMPT
+        active_schema_prompt = _JSON_SCHEMA_PROMPT_RENOVATION if is_reno_ctx else _JSON_SCHEMA_PROMPT
         # Use physical core count (~logical/2) to avoid Intel HT contention in llama.cpp on CPU-only hosts
         cpu_threads = max(2, (os.cpu_count() or 4) // 2)
         # Stage 1: Vision description (use fast 768px payload for local CPU Ollama; full res kept for paid cloud models)
@@ -621,7 +722,7 @@ async def _run_ollama_extraction(
                 "messages": [
                     {
                         "role": "user",
-                        "content": _VISION_PROMPT,
+                        "content": active_vision_prompt,
                         "images": [ollama_img_b64],
                     }
                 ],
@@ -673,7 +774,7 @@ async def _run_ollama_extraction(
         user_stage2 += "Produce the complete itemized JSON extraction now."
 
         messages = [
-            {"role": "system", "content": _JSON_SCHEMA_PROMPT},
+            {"role": "system", "content": active_schema_prompt},
             {"role": "user", "content": user_stage2},
         ]
 
@@ -947,8 +1048,11 @@ async def _run_paid_extraction(
     env_model = getattr(settings, f"{provider}_model", "").strip()
     effective_model = ai_model.strip() or env_model or DEFAULT_PAID_MODELS[provider]
 
+    is_reno_ctx = _is_renovation_context(diagram, build_spec)
+    active_vision_prompt = _VISION_PROMPT_RENOVATION if is_reno_ctx else _VISION_PROMPT
+    active_schema_prompt = _JSON_SCHEMA_PROMPT_RENOVATION if is_reno_ctx else _JSON_SCHEMA_PROMPT
     base_prompt = (
-        f"{_VISION_PROMPT}\n\n{_JSON_SCHEMA_PROMPT}\n\n"
+        f"{active_vision_prompt}\n\n{active_schema_prompt}\n\n"
         f"Diagram format: {diagram.format.upper()}, {diagram.width}x{diagram.height}px, {diagram.page_count} page(s)."
     )
     if diagram.pdf_text:

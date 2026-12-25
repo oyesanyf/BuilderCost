@@ -3,15 +3,23 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from app.pricing_engine import PricedLabor, PricedMaterial
+from app.pricing_engine import (
+    PricedLabor,
+    PricedMaterial,
+    resolve_static_baseline_cents,
+    resolve_static_trade_rate_cents,
+)
 from app.schemas import (
     BuildingSummary,
+    CANONICAL_CATEGORIES,
     EstimateTotals,
+    LaborItemAdd,
     LaborLineItem,
     LeanComponentInput,
     LeanEstimateInput,
     LeanLaborInput,
     LocationResponse,
+    MaterialItemAdd,
     MaterialLineItem,
     PricingSummary,
 )
@@ -322,6 +330,33 @@ def build_tiered_estimates(
     }
 
 
+def _normalize_canonical_category(raw_cat: str, item_name: str = "") -> str:
+    cleaned = (raw_cat or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if cleaned in CANONICAL_CATEGORIES:
+        return cleaned
+    hay = f"{cleaned} {(item_name or '').lower()}"
+    keyword_map = (
+        (("demo", "demolition", "dumpster", "debris", "haul", "containment", "protection", "abatement"), "debris_waste"),
+        (("permit", "inspection", "engineering", "geotech", "approval", "wssc", "tap fee"), "permits_approvals"),
+        (("excavat", "grading", "driveway", "sitework", "silt", "clearing"), "sitework"),
+        (("foundation", "footing", "slab", "basement wall", "waterproof", "sump"), "foundation"),
+        (("cement", "block", "rebar", "rod", "gravel", "sand", "masonry", "concrete"), "masonry_concrete"),
+        (("framing", "lumber", "stud", "joist", "truss", "lvl", "beam", "header", "shoring", "sheathing"), "framing"),
+        (("roof", "shingle", "gutter", "flashing", "underlayment"), "roofing"),
+        (("ceiling", "pop ", "suspended", "acoustic"), "ceiling"),
+        (("siding", "brick", "stucco", "exterior", "deck", "porch", "fascia", "soffit"), "exterior"),
+        (("window", "door", "skylight", "glazing"), "windows_doors"),
+        (("plumb", "pipe", "pex", "toilet", "faucet", "sink", "shower", "tub", "water heater", "sprinkler", "borehole", "septic"), "plumbing"),
+        (("electr", "wire", "wiring", "panel", "breaker", "light", "led", "solar", "inverter", "generator", "ev charger", "radiant"), "electrical"),
+        (("hvac", "heat pump", "furnace", "air condition", "duct", "mini split", "thermostat"), "hvac"),
+        (("insulation", "spray foam", "batt", "r-19", "r-20", "r-49"), "insulation"),
+    )
+    for keywords, canonical in keyword_map:
+        if any(k in hay for k in keywords):
+            return canonical
+    return "interior_finishes"
+
+
 def recalculate_tiered_estimates_from_overrides(
     *,
     building_summary: BuildingSummary,
@@ -331,13 +366,20 @@ def recalculate_tiered_estimates_from_overrides(
     overhead_bps: int,
     material_overrides: dict[str, tuple[float | None, float | None]],
     labor_overrides: dict[str, tuple[float | None, float | None]],
+    add_materials: list[MaterialItemAdd] | None = None,
+    remove_material_ids: set[str] | None = None,
+    add_labor: list[LaborItemAdd] | None = None,
+    remove_labor_ids: set[str] | None = None,
 ) -> tuple[dict[TierKey, ComputedEstimate], int, list[dict[str, object]]]:
-    """Apply developer price/quantity edits cleanly across Low/Medium/High tiers with exact integer-cent Lean 4 math.
+    """Apply developer price/quantity edits, additions, and removals cleanly across Low/Medium/High tiers
+    with exact integer-cent Lean 4 math.
 
     Returns (recomputed_tiers, overrides_applied_count, rl_price_corrections).
     """
     mat_bps = max(1, int(location.material_multiplier_bps))
     lab_bps = max(1, int(location.labor_multiplier_bps))
+    rm_mat_ids = set(remove_material_ids or set())
+    rm_lab_ids = set(remove_labor_ids or set())
 
     low_mats = {m.id: m for m in existing_tiers["low"][0]}
     med_mats = existing_tiers["medium"][0]
@@ -348,6 +390,9 @@ def recalculate_tiered_estimates_from_overrides(
     priced_materials: list[PricedMaterial] = []
 
     for m_med in med_mats:
+        if m_med.id in rm_mat_ids:
+            overrides_applied += 1
+            continue
         m_low = low_mats.get(m_med.id, m_med)
         m_high = high_mats.get(m_med.id, m_med)
 
@@ -433,12 +478,50 @@ def recalculate_tiered_estimates_from_overrides(
             )
         )
 
+    # Append developer / chat added material line items
+    for new_m in (add_materials or []):
+        clean_name = new_m.name.strip()
+        if not clean_name:
+            continue
+        clean_unit = (new_m.unit or "unit").strip() or "unit"
+        canonical_cat = _normalize_canonical_category(new_m.category, clean_name)
+        if new_m.adjusted_unit_cost_usd is not None and new_m.adjusted_unit_cost_usd > 0:
+            target_adj_cents = max(1, int(round(float(new_m.adjusted_unit_cost_usd) * 100.0)))
+            base_cents = solve_base_cents_for_adjusted(target_adj_cents, mat_bps)
+            p_src: Literal["live_api", "live_web", "regional_baseline_fallback", "developer_override"] = "developer_override"
+            s_name = "User Added Item (Custom Price)"
+        else:
+            base_cents = resolve_static_baseline_cents(clean_name, canonical_cat, clean_unit)
+            p_src = "regional_baseline_fallback"
+            s_name = "User Added Item (Auto-Priced Regional Baseline)"
+        overrides_applied += 1
+        priced_materials.append(
+            PricedMaterial(
+                name=clean_name,
+                category=canonical_cat,
+                specification=(new_m.specification or "Added by user").strip(),
+                quantity=max(0.001, float(new_m.quantity)),
+                unit=clean_unit,
+                base_unit_cost_cents=max(1, int(base_cents)),
+                pricing_source=p_src,
+                source_name=s_name,
+                source_url=None,
+                fallback_reason=None,
+            )
+        )
+
+    if not priced_materials:
+        raise ValueError("Cannot remove all material line items — Lean 4 requires at least one material component.")
+
     med_labs = existing_tiers["medium"][1]
     low_labs = {l.id: l for l in existing_tiers["low"][1]}
     high_labs = {l.id: l for l in existing_tiers["high"][1]}
 
     priced_labor: list[PricedLabor] = []
     for l_med in med_labs:
+        if l_med.id in rm_lab_ids:
+            overrides_applied += 1
+            continue
         l_cur = (
             low_labs.get(l_med.id, l_med)
             if active_tier == "low"
@@ -484,6 +567,36 @@ def recalculate_tiered_estimates_from_overrides(
                 fallback_reason=fallback_reason,
             )
         )
+
+    # Append developer / chat added labor trades
+    for new_l in (add_labor or []):
+        clean_trade = new_l.trade.strip()
+        if not clean_trade:
+            continue
+        if new_l.adjusted_hourly_rate_usd is not None and new_l.adjusted_hourly_rate_usd > 0:
+            target_rate_cents = max(1, int(round(float(new_l.adjusted_hourly_rate_usd) * 100.0)))
+            base_rate_cents = solve_base_cents_for_adjusted(target_rate_cents, lab_bps)
+            l_src: Literal["live_api", "live_web", "regional_baseline_fallback", "developer_override"] = "developer_override"
+            l_name = "User Added Trade (Custom Rate)"
+        else:
+            base_rate_cents = resolve_static_trade_rate_cents(clean_trade)
+            l_src = "regional_baseline_fallback"
+            l_name = "User Added Trade (Auto-Priced Regional Wage)"
+        overrides_applied += 1
+        priced_labor.append(
+            PricedLabor(
+                trade=clean_trade,
+                hours=max(0.1, float(new_l.hours)),
+                base_hourly_rate_cents=max(1, int(base_rate_cents)),
+                pricing_source=l_src,
+                source_name=l_name,
+                source_url=None,
+                fallback_reason=None,
+            )
+        )
+
+    if not priced_labor:
+        raise ValueError("Cannot remove all labor trades — Lean 4 requires at least one labor trade.")
 
     recomputed = build_tiered_estimates(
         building_summary=building_summary,

@@ -187,6 +187,27 @@ _CATEGORY_BASELINES: dict[str, tuple[int, str, float]] = {
 
 # Unit-specific refined baseline cents when component name/unit matches common construction units
 _UNIT_KEYWORD_BASELINES: list[tuple[tuple[str, ...], int]] = [
+    (("demo_sqft",), 680),
+    (("protection_sqft",), 185),
+    (("patch_drywall_sqft",), 540),
+    (("remodel_flooring_sqft",), 920),
+    (("remodel_kitchen_sqft",), 2450),
+    (("remodel_bath_sqft",), 1950),
+    (("remodel_ceiling_sqft",), 460),
+    (("remodel_framing_sqft",), 780),
+    (("lvl_beam_lf",), 14500),
+    (("remodel_elec_sqft",), 410),
+    (("remodel_plumb_fixture",), 98000),
+    (("remodel_hvac_sqft",), 380),
+    (("alteration_permit_ls",), 285000),
+    (("structural_alteration_permit_ls",), 495000),
+    (("fireplace_ea",), 465000),
+    (("deck_sqft",), 3600),
+    (("skylight_ea",), 145000),
+    (("radiant_sqft",), 1850),
+    (("solar_kw",), 285000),
+    (("ev_charger_ea",), 135000),
+    (("generator_ea",), 680000),
     (("framing_sqft",), 1450),
     (("sitework_sqft",), 1250),
     (("brick_veneer_sqft",), 1750),
@@ -240,7 +261,8 @@ _TRADE_BASE_FACTORS: list[tuple[tuple[str, ...], float, str, int]] = [
     (("concrete", "foundation", "masonry", "blockwork", "rebar"), 1.04, "CES2000000003", 6658),
     (("ceiling", "pop", "suspended"), 0.98, "CES2000000003", 6262),
     (("roofing", "roofer", "siding"), 0.96, "CES2000000003", 6156),
-    (("drywall", "paint", "finish", "flooring", "interior", "cabinet", "trim"), 0.94, "CES2000000003", 6019),
+    (("drywall", "paint", "finish", "flooring", "interior", "cabinet", "trim", "tile"), 0.94, "CES2000000003", 6019),
+    (("demolition", "demo", "containment", "protection", "tear-out"), 0.91, "CES2000000003", 5825),
     (("site", "excavat", "general", "labor", "debris", "cleanout"), 0.90, "CES2000000003", 5761),
 ]
 
@@ -252,6 +274,12 @@ def _baseline_cents_for_component(comp: ExtractedComponentSpec) -> tuple[int, st
 
     # Check explicit custom assembly units first before generic sq_ft matching
     if unit_lower in (
+        "demo_sqft", "protection_sqft", "patch_drywall_sqft", "remodel_flooring_sqft",
+        "remodel_kitchen_sqft", "remodel_bath_sqft", "remodel_ceiling_sqft",
+        "remodel_framing_sqft", "lvl_beam_lf", "remodel_elec_sqft", "remodel_plumb_fixture",
+        "remodel_hvac_sqft", "alteration_permit_ls", "structural_alteration_permit_ls",
+        "fireplace_ea", "deck_sqft", "skylight_ea", "radiant_sqft", "solar_kw",
+        "ev_charger_ea", "generator_ea",
         "framing_sqft", "sitework_sqft", "brick_veneer_sqft", "exterior_sqft", "interior_sqft",
         "millwork_sqft", "elec_sqft", "sprinkler_sqft", "waterproof_pkg", "fixture_assembly",
         "hvac_ton", "roof_square", "permit_pkg", "utility_tap_pkg", "geotech_pkg", "inspection_pkg",
@@ -314,6 +342,12 @@ def resolve_static_baseline_cents(name: str, category: str, unit: str) -> int:
     return cents
 
 
+def resolve_static_trade_rate_cents(trade: str) -> int:
+    """Public helper so user-added / chat-added labor trades get calibrated burdened base rates."""
+    cents, _, _ = _baseline_for_trade(trade)
+    return cents
+
+
 def _baseline_for_trade(trade: str) -> tuple[int, str, float]:
     lower = trade.lower()
     for keywords, factor, series_id, default_cents in _TRADE_BASE_FACTORS:
@@ -338,6 +372,27 @@ def _label_retailer(url: str) -> str:
 def _human_unit_phrase(unit: str) -> str:
     u = unit.lower().strip().replace("_", " ")
     mapping = {
+        "demo sqft": "interior demolition per square foot",
+        "protection sqft": "floor protection containment per square foot",
+        "patch drywall sqft": "drywall patch paint per square foot",
+        "remodel flooring sqft": "lvp hardwood flooring per square foot",
+        "remodel kitchen sqft": "kitchen cabinets quartz countertop per square foot",
+        "remodel bath sqft": "bathroom tile vanity remodel per square foot",
+        "remodel ceiling sqft": "drywall ceiling repair per square foot",
+        "remodel framing sqft": "interior framing partition per square foot",
+        "lvl beam lf": "lvl structural beam per linear foot",
+        "remodel elec sqft": "residential electrical remodel per square foot",
+        "remodel plumb fixture": "plumbing fixture rough in remodel",
+        "remodel hvac sqft": "hvac ductwork extension per square foot",
+        "alteration permit ls": "residential remodel alteration permit fee",
+        "structural alteration permit ls": "structural remodel permit engineering fee",
+        "fireplace ea": "direct vent gas fireplace",
+        "deck sqft": "composite deck per square foot",
+        "skylight ea": "roof skylight window",
+        "radiant sqft": "heated floor mat per square foot",
+        "solar kw": "residential solar panels per kw",
+        "ev charger ea": "level 2 ev charger installation",
+        "generator ea": "standby home generator",
         "cu yd": "cubic yard",
         "cy": "cubic yard",
         "sq ft": "square foot",

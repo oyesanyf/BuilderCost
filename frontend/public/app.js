@@ -116,6 +116,14 @@
   const diagramPdfNotice = document.getElementById('diagram-pdf-notice');
   const diagramQualityBadge = document.getElementById('diagram-quality-badge');
   const diagramAddressBanner = document.getElementById('diagram-address-banner');
+  const diagramRenovationBanner = document.getElementById('diagram-renovation-banner');
+
+  const projectModeSelect = document.getElementById('project-mode-select');
+  const renovationOptionsPanel = document.getElementById('renovation-options-panel');
+  const renovationScopeSelect = document.getElementById('renovation-scope-select');
+  const renovationRoomsInput = document.getElementById('renovation-rooms-input');
+  const additionSqftGroup = document.getElementById('addition-sqft-group');
+  const additionSqftInput = document.getElementById('addition-sqft-input');
 
   const locationInput = document.getElementById('location-input');
   const useDiagramAddressInput = document.getElementById('use-diagram-address-input');
@@ -213,6 +221,7 @@
 
   const providerUsedTag = document.getElementById('provider-used-tag');
   const summaryBuildingType = document.getElementById('summary-building-type');
+  const summaryProjectMode = document.getElementById('summary-project-mode');
   const summaryStories = document.getElementById('summary-stories');
   const summaryFootprint = document.getElementById('summary-footprint');
   const summaryConditioned = document.getElementById('summary-conditioned');
@@ -249,6 +258,36 @@
   const regenerateEstimateBtn = document.getElementById('regenerate-estimate-btn');
   const regenerateEstimateLaborBtn = document.getElementById('regenerate-estimate-labor-btn');
   const recalcStatusBanner = document.getElementById('recalc-status-banner');
+
+  // Inline Add Material & Add Labor Controls
+  const toggleAddMaterialBtn = document.getElementById('toggle-add-material-btn');
+  const addMaterialForm = document.getElementById('add-material-form');
+  const addMatName = document.getElementById('add-mat-name');
+  const addMatCategory = document.getElementById('add-mat-category');
+  const addMatQty = document.getElementById('add-mat-qty');
+  const addMatUnit = document.getElementById('add-mat-unit');
+  const addMatPrice = document.getElementById('add-mat-price');
+  const addMatSpec = document.getElementById('add-mat-spec');
+  const addMatSubmitBtn = document.getElementById('add-mat-submit-btn');
+  const addMatCancelBtn = document.getElementById('add-mat-cancel-btn');
+
+  const toggleAddLaborBtn = document.getElementById('toggle-add-labor-btn');
+  const addLaborForm = document.getElementById('add-labor-form');
+  const addLabTrade = document.getElementById('add-lab-trade');
+  const addLabHours = document.getElementById('add-lab-hours');
+  const addLabRate = document.getElementById('add-lab-rate');
+  const addLabSubmitBtn = document.getElementById('add-lab-submit-btn');
+  const addLabCancelBtn = document.getElementById('add-lab-cancel-btn');
+
+  // Natural-Language Chat Editor Controls
+  const chatEditorCard = document.getElementById('chat-editor-card');
+  const chatMessagesEl = document.getElementById('chat-messages');
+  const chatEditorForm = document.getElementById('chat-editor-form');
+  const chatEditorInput = document.getElementById('chat-editor-input');
+  const chatSendBtn = document.getElementById('chat-send-btn');
+  const chatClearBtn = document.getElementById('chat-clear-btn');
+  const chatSuggestionChips = document.querySelectorAll('.chat-chip[data-chat-prompt]');
+  let chatHistory = [];
 
   const leanExitTag = document.getElementById('lean-exit-tag');
   const leanVersion = document.getElementById('lean-version');
@@ -410,6 +449,10 @@
         allowLivePricing: Boolean(allowLivePricingInput?.checked ?? true),
         useDiagramAddress: Boolean(useDiagramAddressInput?.checked ?? true),
         specs: {
+          projectMode: projectModeSelect?.value || 'auto',
+          renovationScope: renovationScopeSelect?.value || 'auto',
+          renovationRooms: renovationRoomsInput?.value || '',
+          additionSqft: additionSqftInput?.value || '',
           structure: structureTypeSelect?.value || 'auto',
           rebar: rebarSpecSelect?.value || 'auto',
           ceiling: ceilingTypeSelect?.value || 'auto',
@@ -605,6 +648,11 @@
       if (typeof s.allowLivePricing === 'boolean' && allowLivePricingInput) allowLivePricingInput.checked = s.allowLivePricing;
       if (typeof s.useDiagramAddress === 'boolean' && useDiagramAddressInput) useDiagramAddressInput.checked = s.useDiagramAddress;
       if (s.specs) {
+        if (projectModeSelect && s.specs.projectMode) projectModeSelect.value = s.specs.projectMode;
+        if (renovationScopeSelect && s.specs.renovationScope) renovationScopeSelect.value = s.specs.renovationScope;
+        if (renovationRoomsInput && s.specs.renovationRooms !== undefined) renovationRoomsInput.value = s.specs.renovationRooms;
+        if (additionSqftInput && s.specs.additionSqft !== undefined) additionSqftInput.value = s.specs.additionSqft;
+        syncRenovationControlsVisibility();
         if (structureTypeSelect && s.specs.structure) structureTypeSelect.value = s.specs.structure;
         if (rebarSpecSelect && s.specs.rebar) rebarSpecSelect.value = s.specs.rebar;
         if (ceilingTypeSelect && s.specs.ceiling) ceilingTypeSelect.value = s.specs.ceiling;
@@ -672,7 +720,19 @@
     if (diagramPdfNotice) diagramPdfNotice.hidden = true;
     if (diagramQualityBadge) diagramQualityBadge.hidden = true;
     if (diagramAddressBanner) diagramAddressBanner.hidden = true;
+    if (diagramRenovationBanner) diagramRenovationBanner.hidden = true;
     if (geocodePreviewCard) geocodePreviewCard.hidden = true;
+
+    if (projectModeSelect) projectModeSelect.value = 'auto';
+    if (renovationScopeSelect) renovationScopeSelect.value = 'auto';
+    if (renovationRoomsInput) renovationRoomsInput.value = '';
+    if (additionSqftInput) additionSqftInput.value = '';
+    syncRenovationControlsVisibility();
+    chatHistory = [];
+    if (chatMessagesEl) chatMessagesEl.textContent = '';
+    if (chatEditorCard) chatEditorCard.hidden = true;
+    if (addMaterialForm) addMaterialForm.hidden = true;
+    if (addLaborForm) addLaborForm.hidden = true;
 
     if (locationInput) locationInput.value = 'Austin, TX, USA';
     locationChips.forEach((c) => c.classList.toggle('chip-active', c.dataset.location === 'Austin, TX, USA'));
@@ -898,6 +958,7 @@
 
     if (diagramQualityBadge) diagramQualityBadge.hidden = true;
     if (diagramAddressBanner) diagramAddressBanner.hidden = true;
+    if (diagramRenovationBanner) diagramRenovationBanner.hidden = true;
 
     if (ext === 'pdf') {
       diagramPdfNotice.textContent = 'PDF selected — inspecting sheets, enhancing clarity & checking for address...';
@@ -951,6 +1012,21 @@
         ) {
           locationInput.value = info.detected_address;
           locationChips.forEach((c) => c.classList.remove('chip-active'));
+        }
+      }
+      if (info.permit_specs && diagramRenovationBanner) {
+        const ps = info.permit_specs;
+        if (ps.detected_project_mode && ps.detected_project_mode !== 'new_build') {
+          const modeLbl = ps.detected_project_mode === 'addition_remodel' ? 'Addition + Remodel' : 'Renovation / Remodel';
+          const scopeLbl = ps.detected_renovation_scope ? ` (${ps.detected_renovation_scope.replace(/_/g, ' ')})` : '';
+          const sheets = Array.isArray(ps.renovation_sheets_detected) && ps.renovation_sheets_detected.length
+            ? ` · ${ps.renovation_sheets_detected.join(' + ')}`
+            : '';
+          diagramRenovationBanner.textContent = `Plan Detected: ${modeLbl}${scopeLbl}${sheets}`;
+          diagramRenovationBanner.hidden = false;
+        } else if (Array.isArray(ps.detected_rooms) && ps.detected_rooms.length) {
+          diagramRenovationBanner.textContent = `Plan Read: ${ps.detected_rooms.length} rooms detected (${ps.detected_rooms.slice(0, 4).join(', ')})`;
+          diagramRenovationBanner.hidden = false;
         }
       }
     } catch {
@@ -1699,7 +1775,7 @@
     if (filtered.length === 0) {
       const tr = document.createElement('tr');
       const td = document.createElement('td');
-      td.colSpan = 8;
+      td.colSpan = 9;
       td.className = 'muted';
       td.textContent = 'No material line items match the active filter.';
       tr.appendChild(td);
@@ -1872,7 +1948,23 @@
       // Col 8: Pricing Source
       const srcTd = createPricingSourceCell(item);
 
-      tr.append(agreeTd, nameTd, catTd, qtyTd, baseTd, adjTd, totalTd, srcTd);
+      // Col 9: Remove Button (respects Lean 4 >= 1 material invariant)
+      const rmTd = document.createElement('td');
+      rmTd.className = 'action-col';
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'row-remove-btn';
+      rmBtn.textContent = '×';
+      rmBtn.disabled = materials.length <= 1;
+      rmBtn.title = materials.length <= 1
+        ? 'Lean 4 requires at least one material line item'
+        : `Remove ${item.name || item.id}`;
+      rmBtn.setAttribute('aria-label', `Remove material ${item.name || item.id}`);
+      rmBtn.dataset.testid = `mat-remove-${item.id}`;
+      rmBtn.addEventListener('click', () => removeMaterialOrLaborItem('material', item.id));
+      rmTd.appendChild(rmBtn);
+
+      tr.append(agreeTd, nameTd, catTd, qtyTd, baseTd, adjTd, totalTd, srcTd, rmTd);
       materialsTbody.appendChild(tr);
     }
     updatePriceReviewBar();
@@ -2015,7 +2107,23 @@
       // Col 7: Source
       const srcTd = createPricingSourceCell(item);
 
-      tr.append(agreeTd, tradeTd, hoursTd, baseRateTd, adjRateTd, totalTd, srcTd);
+      // Col 8: Remove Button (respects Lean 4 >= 1 labor trade invariant)
+      const rmTd = document.createElement('td');
+      rmTd.className = 'action-col';
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'row-remove-btn';
+      rmBtn.textContent = '×';
+      rmBtn.disabled = labor.length <= 1;
+      rmBtn.title = labor.length <= 1
+        ? 'Lean 4 requires at least one labor trade'
+        : `Remove ${item.trade || item.id}`;
+      rmBtn.setAttribute('aria-label', `Remove labor trade ${item.trade || item.id}`);
+      rmBtn.dataset.testid = `lab-remove-${item.id}`;
+      rmBtn.addEventListener('click', () => removeMaterialOrLaborItem('labor', item.id));
+      rmTd.appendChild(rmBtn);
+
+      tr.append(agreeTd, tradeTd, hoursTd, baseRateTd, adjRateTd, totalTd, srcTd, rmTd);
       laborTbody.appendChild(tr);
     }
     updatePriceReviewBar();
@@ -2535,6 +2643,17 @@
     summaryPanels.hidden = false;
     materialsCard.hidden = false;
     laborCard.hidden = false;
+    if (chatEditorCard) {
+      chatEditorCard.hidden = false;
+      if (!opts.fromSessionRestore && chatMessagesEl && chatMessagesEl.childElementCount === 0) {
+        const bInit = data.building_summary || {};
+        const pModeTxt = (bInit.project_mode || 'new_build').replace(/_/g, ' ');
+        appendChatBubble(
+          'assistant',
+          `Estimate ready (${pModeTxt}, ${formatNumber(bInit.conditioned_sqft, 0)} sq ft, Lean 4 PASS). Ask me to add/remove items, update prices or hours, adjust overhead %, or switch renovation scope in plain English.`
+        );
+      }
+    }
 
     if (data.diagram && data.diagram.preview_data_url) {
       showingRoomCodesOverlay = Boolean(data.diagram.annotated_preview_data_url);
@@ -2574,6 +2693,11 @@
     const ai = data.ai_provider_used || {};
     providerUsedTag.textContent = `${(ai.provider || 'ollama').toUpperCase()}`;
     summaryBuildingType.textContent = b.building_type || '--';
+    if (summaryProjectMode) {
+      const mLbl = (b.project_mode || 'new_build').replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+      const sLbl = b.renovation_scope ? ` · ${b.renovation_scope.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase())}` : '';
+      summaryProjectMode.textContent = `${mLbl}${sLbl}`;
+    }
     summaryStories.textContent = String(b.stories ?? '--');
     summaryFootprint.textContent = `${formatNumber(b.footprint_sqft, 0)} sq ft`;
     summaryConditioned.textContent = `${formatNumber(b.conditioned_sqft, 0)} sq ft`;
@@ -3227,6 +3351,7 @@
       <table class="rpt-table">
         <tbody>
           <tr><td><strong>Building Type</strong></td><td>${escapeHtml(b.building_type)} (${escapeHtml(b.stories)} stories)</td></tr>
+          <tr><td><strong>Project Mode / Scope</strong></td><td class="mono">${escapeHtml((b.project_mode || 'new_build').replace(/_/g, ' ').toUpperCase())}${b.renovation_scope ? ` · ${escapeHtml(b.renovation_scope.replace(/_/g, ' ').toUpperCase())}` : ''}</td></tr>
           <tr><td><strong>Footprint / Conditioned Area</strong></td><td class="mono">${escapeHtml(formatNumber(b.footprint_sqft, 0))} sq ft footprint · ${escapeHtml(formatNumber(b.conditioned_sqft, 0))} sq ft total</td></tr>
           <tr><td><strong>Regional Multipliers</strong></td><td class="mono">Material ${escapeHtml(Number(loc.material_multiplier || 1).toFixed(2))}x · Labor ${escapeHtml(Number(loc.labor_multiplier || 1).toFixed(2))}x</td></tr>
           ${diag.image_quality ? `<tr><td><strong>Blueprint Image Quality</strong></td><td class="mono">${diag.image_quality.was_enhanced ? `Auto-Enhanced (${diag.image_quality.quality_score_before} → ${diag.image_quality.quality_score_after})` : `Verified (${diag.image_quality.quality_score_after}/100)`} · ${escapeHtml(diag.image_quality.resolution_px)}</td></tr>` : ''}
@@ -3428,6 +3553,14 @@
     formData.append('allow_live_pricing', allowLivePricingInput.checked ? 'true' : 'false');
     formData.append('use_diagram_address', useDiagramAddressInput?.checked ? 'true' : 'false');
     formData.append('display_currency', currencySelect?.value || 'AUTO');
+    formData.append('project_mode', projectModeSelect?.value || 'auto');
+    formData.append('renovation_scope', renovationScopeSelect?.value || 'auto');
+    if (additionSqftInput?.value?.trim()) {
+      formData.append('addition_sqft', additionSqftInput.value.trim());
+    }
+    if (renovationRoomsInput?.value?.trim()) {
+      formData.append('renovation_rooms', renovationRoomsInput.value.trim());
+    }
     formData.append('structure_type', structureTypeSelect?.value || 'auto');
     formData.append('rebar_spec', rebarSpecSelect?.value || 'auto');
     formData.append('ceiling_type', ceilingTypeSelect?.value || 'auto');
@@ -3486,6 +3619,329 @@
       stopLoading();
     }
   }
+
+  function syncRenovationControlsVisibility() {
+    if (!projectModeSelect || !renovationOptionsPanel) return;
+    const mode = projectModeSelect.value || 'auto';
+    const isRenoOrAdd = mode === 'renovation' || mode === 'addition_remodel';
+    renovationOptionsPanel.hidden = !isRenoOrAdd;
+    if (additionSqftGroup) {
+      additionSqftGroup.hidden = mode !== 'addition_remodel';
+    }
+  }
+
+  function applyMutatedEstimatePayload(payload, statusMessage) {
+    if (!lastEstimateData || !payload) return;
+    if (payload.active_tier && ['low', 'medium', 'high'].includes(payload.active_tier)) {
+      activeTierKey = payload.active_tier;
+    }
+    pendingMaterialEdits.clear();
+    pendingLaborEdits.clear();
+    lastEstimateData = {
+      ...lastEstimateData,
+      building_summary: payload.building_summary || lastEstimateData.building_summary,
+      tiers: payload.tiers || lastEstimateData.tiers,
+      materials: payload.materials || lastEstimateData.materials,
+      labor: payload.labor || lastEstimateData.labor,
+      totals: payload.totals || lastEstimateData.totals,
+      lean_validation: payload.lean_validation || lastEstimateData.lean_validation,
+      report_certificate: payload.report_certificate || lastEstimateData.report_certificate,
+      benchmark_comparison: payload.benchmark_comparison || lastEstimateData.benchmark_comparison,
+    };
+    const b = lastEstimateData.building_summary || {};
+    if (summaryBuildingType) summaryBuildingType.textContent = b.building_type || '--';
+    if (summaryProjectMode) {
+      const mLbl = (b.project_mode || 'new_build').replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+      const sLbl = b.renovation_scope ? ` · ${b.renovation_scope.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase())}` : '';
+      summaryProjectMode.textContent = `${mLbl}${sLbl}`;
+    }
+    if (summaryConditioned) summaryConditioned.textContent = `${formatNumber(b.conditioned_sqft, 0)} sq ft`;
+    if (summaryFootprint) summaryFootprint.textContent = `${formatNumber(b.footprint_sqft, 0)} sq ft`;
+    if (summaryRooms) summaryRooms.textContent = Array.isArray(b.rooms) && b.rooms.length ? b.rooms.join(', ') : '--';
+
+    renderTierComparisonBar(lastEstimateData);
+    renderActiveTierView(lastEstimateData);
+    renderBenchmarkPanel(lastEstimateData);
+    if (leanCertId) leanCertId.textContent = lastEstimateData.report_certificate?.certificate_id || '--';
+    if (leanCertHash && lastEstimateData.report_certificate?.report_sha256) {
+      leanCertHash.textContent = `${lastEstimateData.report_certificate.report_sha256.slice(0, 16)}…`;
+    }
+    persistSessionState();
+    refreshPersistenceStatus();
+    if (recalcStatusBanner && statusMessage) {
+      recalcStatusBanner.textContent = statusMessage;
+      recalcStatusBanner.hidden = false;
+    }
+  }
+
+  async function submitItemCrudMutation({ addMaterials = [], removeMaterialIds = [], addLabor = [], removeLaborIds = [] }) {
+    if (!lastEstimateData || !lastEstimateData.tiers) return;
+    clearFormError();
+    const res = await fetch('/api/estimate/recalculate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        estimate_id: lastEstimateData.estimate_id,
+        active_tier: activeTierKey,
+        building_summary: lastEstimateData.building_summary,
+        location: lastEstimateData.location,
+        tiers: lastEstimateData.tiers,
+        material_edits: [],
+        labor_edits: [],
+        add_materials: addMaterials,
+        remove_material_ids: removeMaterialIds,
+        add_labor: addLabor,
+        remove_labor_ids: removeLaborIds,
+        teach_rl: recalcTeachRlCheckbox ? Boolean(recalcTeachRlCheckbox.checked) : true,
+      }),
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(payload.message || payload.detail || `Update failed (HTTP ${res.status})`);
+    }
+    const newGrand = formatDisplayMoney(payload.totals?.grand_total_usd || 0, lastEstimateData.location || {});
+    applyMutatedEstimatePayload(
+      payload,
+      `✓ Estimate updated & Lean 4 re-verified! New ${activeTierKey.toUpperCase()} Grand Total: ${newGrand}.`
+    );
+  }
+
+  async function removeMaterialOrLaborItem(kind, itemId) {
+    if (!lastEstimateData || !itemId) return;
+    try {
+      await submitItemCrudMutation(
+        kind === 'material' ? { removeMaterialIds: [itemId] } : { removeLaborIds: [itemId] }
+      );
+    } catch (err) {
+      showFormError(`Could not remove item: ${err.message}`);
+    }
+  }
+
+  function appendChatBubble(role, text, actions = []) {
+    if (!chatMessagesEl) return;
+    const bubble = document.createElement('div');
+    bubble.className = `chat-msg ${role === 'user' ? 'chat-msg-user' : 'chat-msg-assistant'}`;
+    const body = document.createElement('div');
+    body.textContent = text;
+    bubble.appendChild(body);
+    if (Array.isArray(actions) && actions.length > 0) {
+      const pills = document.createElement('div');
+      pills.className = 'chat-action-pills';
+      for (const act of actions) {
+        const sp = document.createElement('span');
+        sp.className = 'chat-action-pill mono';
+        sp.textContent = `✓ ${act.summary || act.action}`;
+        pills.appendChild(sp);
+      }
+      bubble.appendChild(pills);
+    }
+    chatMessagesEl.appendChild(bubble);
+    chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+  }
+
+  async function sendChatEditMessage(rawText) {
+    const msg = String(rawText || '').trim();
+    if (!msg || !lastEstimateData || !lastEstimateData.tiers) return;
+    appendChatBubble('user', msg);
+    chatHistory.push({ role: 'user', content: msg });
+    if (chatEditorInput) chatEditorInput.value = '';
+    if (chatSendBtn) {
+      chatSendBtn.disabled = true;
+      chatSendBtn.textContent = 'Updating...';
+    }
+    clearFormError();
+    try {
+      const provider = providerSelect?.value || 'ollama';
+      const res = await fetch('/api/estimate/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          estimate_id: lastEstimateData.estimate_id,
+          message: msg,
+          active_tier: activeTierKey,
+          building_summary: lastEstimateData.building_summary,
+          location: lastEstimateData.location,
+          tiers: lastEstimateData.tiers,
+          diagram: lastEstimateData.diagram || null,
+          benchmark_comparison: lastEstimateData.benchmark_comparison || null,
+          history: chatHistory.slice(-8),
+          ai_provider: provider,
+          ai_api_key: provider !== 'ollama' ? (paidApiKeyInput?.value?.trim() || '') : '',
+          ai_model: provider !== 'ollama' ? (paidModelInput?.value?.trim() || '') : '',
+          ai_base_url: provider !== 'ollama' ? (paidBaseUrlInput?.value?.trim() || '') : '',
+          teach_rl: recalcTeachRlCheckbox ? Boolean(recalcTeachRlCheckbox.checked) : true,
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.message || payload.detail || `Chat edit failed (HTTP ${res.status})`);
+      }
+      appendChatBubble('assistant', payload.reply || 'Updated estimate.', payload.actions_applied || []);
+      chatHistory.push({ role: 'assistant', content: payload.reply || 'Updated estimate.' });
+      if (payload.mutated || payload.active_tier !== activeTierKey) {
+        const newGrand = formatDisplayMoney(payload.totals?.grand_total_usd || 0, lastEstimateData.location || {});
+        applyMutatedEstimatePayload(
+          payload,
+          `✓ Chat edit applied & Lean 4 verified! New ${(payload.active_tier || activeTierKey).toUpperCase()} Grand Total: ${newGrand}.`
+        );
+      }
+    } catch (err) {
+      appendChatBubble('assistant', `Could not apply edit: ${err.message}`);
+    } finally {
+      if (chatSendBtn) {
+        chatSendBtn.disabled = false;
+        chatSendBtn.textContent = 'Apply via Chat';
+      }
+      if (chatEditorInput) chatEditorInput.focus();
+    }
+  }
+
+  if (projectModeSelect) {
+    projectModeSelect.addEventListener('change', () => {
+      syncRenovationControlsVisibility();
+      persistSessionState();
+    });
+  }
+  if (renovationScopeSelect) {
+    renovationScopeSelect.addEventListener('change', persistSessionState);
+  }
+  if (toggleAddMaterialBtn && addMaterialForm) {
+    toggleAddMaterialBtn.addEventListener('click', () => {
+      addMaterialForm.hidden = !addMaterialForm.hidden;
+      if (!addMaterialForm.hidden && addMatName) addMatName.focus();
+    });
+  }
+  if (addMatCancelBtn && addMaterialForm) {
+    addMatCancelBtn.addEventListener('click', () => {
+      addMaterialForm.hidden = true;
+    });
+  }
+  if (addMaterialForm) {
+    addMaterialForm.addEventListener('submit', async (evt) => {
+      evt.preventDefault();
+      const nm = (addMatName?.value || '').trim();
+      const qty = Number.parseFloat(addMatQty?.value || '0');
+      const unit = (addMatUnit?.value || 'unit').trim() || 'unit';
+      const rawPrice = (addMatPrice?.value || '').trim();
+      const priceVal = rawPrice ? Number.parseFloat(rawPrice) : null;
+      if (!nm || !Number.isFinite(qty) || qty <= 0) {
+        showFormError('Enter a valid material name and positive quantity.');
+        if (!nm && addMatName) addMatName.focus();
+        return;
+      }
+      const fx = getDisplayFxRate();
+      const priceUsd = priceVal && Number.isFinite(priceVal) && priceVal > 0 ? Number((priceVal / fx).toFixed(2)) : null;
+      if (addMatSubmitBtn) {
+        addMatSubmitBtn.disabled = true;
+        addMatSubmitBtn.textContent = 'Adding & Verifying...';
+      }
+      try {
+        await submitItemCrudMutation({
+          addMaterials: [{
+            name: nm,
+            category: addMatCategory?.value || 'interior_finishes',
+            specification: (addMatSpec?.value || '').trim(),
+            quantity: qty,
+            unit,
+            adjusted_unit_cost_usd: priceUsd,
+          }],
+        });
+        addMaterialForm.reset();
+        if (addMatQty) addMatQty.value = '1';
+        if (addMatUnit) addMatUnit.value = 'sq_ft';
+        addMaterialForm.hidden = true;
+      } catch (err) {
+        showFormError(`Add material failed: ${err.message}`);
+      } finally {
+        if (addMatSubmitBtn) {
+          addMatSubmitBtn.disabled = false;
+          addMatSubmitBtn.textContent = 'Add Material & Verify (Lean 4)';
+        }
+      }
+    });
+  }
+
+  if (toggleAddLaborBtn && addLaborForm) {
+    toggleAddLaborBtn.addEventListener('click', () => {
+      addLaborForm.hidden = !addLaborForm.hidden;
+      if (!addLaborForm.hidden && addLabTrade) addLabTrade.focus();
+    });
+  }
+  if (addLabCancelBtn && addLaborForm) {
+    addLabCancelBtn.addEventListener('click', () => {
+      addLaborForm.hidden = true;
+    });
+  }
+  if (addLaborForm) {
+    addLaborForm.addEventListener('submit', async (evt) => {
+      evt.preventDefault();
+      const trName = (addLabTrade?.value || '').trim();
+      const hrs = Number.parseFloat(addLabHours?.value || '0');
+      const rawRate = (addLabRate?.value || '').trim();
+      const rateVal = rawRate ? Number.parseFloat(rawRate) : null;
+      if (!trName || !Number.isFinite(hrs) || hrs <= 0) {
+        showFormError('Enter a valid labor trade name and positive hours.');
+        if (!trName && addLabTrade) addLabTrade.focus();
+        return;
+      }
+      const fx = getDisplayFxRate();
+      const rateUsd = rateVal && Number.isFinite(rateVal) && rateVal > 0 ? Number((rateVal / fx).toFixed(2)) : null;
+      if (addLabSubmitBtn) {
+        addLabSubmitBtn.disabled = true;
+        addLabSubmitBtn.textContent = 'Adding & Verifying...';
+      }
+      try {
+        await submitItemCrudMutation({
+          addLabor: [{
+            trade: trName,
+            hours: hrs,
+            adjusted_hourly_rate_usd: rateUsd,
+          }],
+        });
+        addLaborForm.reset();
+        if (addLabHours) addLabHours.value = '16';
+        addLaborForm.hidden = true;
+      } catch (err) {
+        showFormError(`Add labor trade failed: ${err.message}`);
+      } finally {
+        if (addLabSubmitBtn) {
+          addLabSubmitBtn.disabled = false;
+          addLabSubmitBtn.textContent = 'Add Trade & Verify (Lean 4)';
+        }
+      }
+    });
+  }
+
+  if (chatEditorForm) {
+    chatEditorForm.addEventListener('submit', (evt) => {
+      evt.preventDefault();
+      sendChatEditMessage(chatEditorInput?.value || '');
+    });
+  }
+  if (chatEditorInput && chatEditorForm) {
+    // IME-safe Enter-to-submit (blocks premature submission during CJK/IME composition)
+    chatEditorInput.addEventListener('keydown', (evt) => {
+      if (evt.key === 'Enter' && !evt.shiftKey) {
+        evt.preventDefault();
+        if (evt.isComposing || evt.keyCode === 229) {
+          return;
+        }
+        chatEditorForm.requestSubmit();
+      }
+    });
+  }
+  if (chatClearBtn) {
+    chatClearBtn.addEventListener('click', () => {
+      chatHistory = [];
+      if (chatMessagesEl) chatMessagesEl.textContent = '';
+    });
+  }
+  chatSuggestionChips.forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const p = chip.dataset.chatPrompt || '';
+      if (p) sendChatEditMessage(p);
+    });
+  });
 
   // Event Wiring
   diagramDropzone.addEventListener('click', (evt) => {

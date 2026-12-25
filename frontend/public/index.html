@@ -414,6 +414,7 @@
                   <span id="diagram-pdf-notice" class="pdf-notice" hidden>PDF selected — page 1 raster preview will render after upload.</span>
                   <span id="diagram-quality-badge" class="quality-badge mono" data-testid="diagram-quality-badge" hidden></span>
                   <span id="diagram-address-banner" class="address-banner" data-testid="diagram-address-banner" hidden></span>
+                  <span id="diagram-renovation-banner" class="renovation-banner" data-testid="diagram-renovation-banner" hidden></span>
                 </div>
               </div>
             </div>
@@ -454,6 +455,56 @@
               <button type="button" class="chip" data-location="London, UK">London, UK</button>
               <button type="button" class="chip" data-location="Toronto, Canada">Toronto, Canada</button>
               <button type="button" class="chip" data-location="Tokyo, Japan">Tokyo, Japan</button>
+            </div>
+
+            <div class="field-group">
+              <label for="project-mode-select">Project Mode (New Construction / Renovation / Addition)</label>
+              <select id="project-mode-select" name="project_mode" data-testid="project-mode-select">
+                <option value="auto" selected>Auto-Detect from Plan (New Build / Renovation / Addition)</option>
+                <option value="new_build">New Ground-Up Construction</option>
+                <option value="renovation">Renovation / Remodel (Existing Structure)</option>
+                <option value="addition_remodel">Addition + Remodel (New Wing + Tie-In)</option>
+              </select>
+              <span class="field-hint">Auto mode reads Demolition, Existing-to-Remain &amp; Proposed Remodel sheets directly from your plan.</span>
+            </div>
+
+            <div id="renovation-options-panel" class="renovation-box" data-testid="renovation-options-panel" hidden>
+              <div class="field-group">
+                <label for="renovation-scope-select">Renovation / Remodel Scope</label>
+                <select id="renovation-scope-select" name="renovation_scope" data-testid="renovation-scope-select">
+                  <option value="auto" selected>Auto-Detect Scope from Plan</option>
+                  <option value="cosmetic_refresh">Cosmetic Refresh (Paint, Flooring, Trim, Fixtures)</option>
+                  <option value="kitchen_bath">Kitchen &amp; Bath Remodel (Demo, Cabinets, Tile, MEP)</option>
+                  <option value="basement_finish">Basement Finishing (Framing, Egress, Insulation, MEP)</option>
+                  <option value="interior_gut">Full Interior Gut Renovation (Keep Exterior Shell)</option>
+                  <option value="structural_remodel">Whole-Home Structural Remodel (LVL Beams &amp; Tie-In)</option>
+                </select>
+              </div>
+              <div class="options-grid">
+                <div class="field-group">
+                  <label for="renovation-rooms-input">Target Remodel Rooms (Optional)</label>
+                  <input
+                    id="renovation-rooms-input"
+                    name="renovation_rooms"
+                    type="text"
+                    placeholder="e.g. Kitchen, Primary Bath"
+                    data-testid="renovation-rooms-input"
+                    autocomplete="off"
+                  />
+                </div>
+                <div id="addition-sqft-group" class="field-group" hidden>
+                  <label for="addition-sqft-input">New Addition Area (sq ft)</label>
+                  <input
+                    id="addition-sqft-input"
+                    name="addition_sqft"
+                    type="number"
+                    min="80"
+                    step="10"
+                    placeholder="Auto (~38%)"
+                    data-testid="addition-sqft-input"
+                  />
+                </div>
+              </div>
             </div>
 
             <div class="field-group">
@@ -991,6 +1042,7 @@
             </div>
             <div class="quick-jump-row" aria-label="Quick section jump">
               <span class="muted">Jump to:</span>
+              <button type="button" class="jump-pill" data-jump="chat-editor-card">AI Chat Editor</button>
               <button type="button" class="jump-pill" data-jump="room-schedule-card">Room Codes</button>
               <button type="button" class="jump-pill" data-jump="benchmark-card">5-Phase Benchmark</button>
               <button type="button" class="jump-pill" data-jump="materials-card">Itemized Materials</button>
@@ -1082,6 +1134,7 @@
               </div>
               <dl class="detail-dl">
                 <div><dt>Building Type</dt><dd id="summary-building-type"></dd></div>
+                <div><dt>Project Mode</dt><dd id="summary-project-mode" class="mono"></dd></div>
                 <div><dt>Stories</dt><dd id="summary-stories" class="mono"></dd></div>
                 <div><dt>Footprint</dt><dd id="summary-footprint" class="mono"></dd></div>
                 <div><dt>Conditioned Area</dt><dd id="summary-conditioned" class="mono"></dd></div>
@@ -1109,6 +1162,42 @@
             </div>
           </div>
 
+          <!-- Natural-Language AI Estimate Chat Editor -->
+          <div id="chat-editor-card" class="card card-accent-violet chat-editor-card" data-testid="chat-editor-card" hidden>
+            <div class="card-header table-header-wrap">
+              <div class="card-title-group">
+                <h3 id="chat-editor-heading">Natural-Language Estimate Chat Editor</h3>
+                <span class="tag tag-violet mono">Lean 4 Live Verified</span>
+              </div>
+              <button id="chat-clear-btn" type="button" class="btn btn-ghost btn-sm" data-testid="chat-clear-btn">Clear Chat</button>
+            </div>
+
+            <div class="chat-suggestions" aria-label="Quick natural-language commands">
+              <button type="button" class="chat-chip" data-chat-prompt="Add 450 sq ft white oak hardwood flooring at $9.50/sqft">+ Add white oak flooring</button>
+              <button type="button" class="chat-chip" data-chat-prompt="Add 24 hours custom tile installer labor at $85/hr">+ Add tile labor</button>
+              <button type="button" class="chat-chip" data-chat-prompt="Set overhead to 12%">Overhead 12%</button>
+              <button type="button" class="chat-chip" data-chat-prompt="Switch to kitchen and bath renovation">Switch to Kitchen &amp; Bath Remodel</button>
+              <button type="button" class="chat-chip" data-chat-prompt="What rooms were read from the plan?">Rooms read from plan?</button>
+            </div>
+
+            <div id="chat-messages" class="chat-messages" data-testid="chat-messages" role="log" aria-live="polite" aria-relevant="additions"></div>
+
+            <form id="chat-editor-form" class="chat-editor-form" aria-labelledby="chat-editor-heading" novalidate>
+              <label for="chat-editor-input" class="sr-only">Describe an estimate edit or ask a question about the plan</label>
+              <textarea
+                id="chat-editor-input"
+                name="chat_message"
+                rows="2"
+                class="chat-editor-input"
+                data-testid="chat-editor-input"
+                placeholder="Type in plain English — e.g. &quot;Add 2 skylights at $1450 each and set overhead to 12%&quot; or &quot;Remove brick veneer&quot; (Enter to send, Shift+Enter for newline)"
+              ></textarea>
+              <button id="chat-send-btn" type="submit" class="btn btn-primary btn-sm chat-send-btn" data-testid="chat-send-btn">
+                Apply via Chat
+              </button>
+            </form>
+          </div>
+
           <!-- Itemized Materials Table -->
           <div id="materials-card" class="card card-accent-teal" hidden>
             <div class="card-header table-header-wrap">
@@ -1117,6 +1206,7 @@
                 <span id="materials-count-tag" class="tag tag-teal mono">0 items</span>
               </div>
               <div class="table-controls">
+                <button id="toggle-add-material-btn" type="button" class="btn btn-accent-teal btn-sm" data-testid="toggle-add-material-btn">+ Add Material</button>
                 <input
                   id="materials-search-input"
                   type="text"
@@ -1133,6 +1223,56 @@
                 </div>
               </div>
             </div>
+
+            <!-- Inline Add Material Item Form -->
+            <form id="add-material-form" class="inline-add-form" data-testid="add-material-form" aria-label="Add custom material line item" hidden novalidate>
+              <div class="inline-add-grid">
+                <div class="field-group">
+                  <label for="add-mat-name">Material / Component Name <span class="required-mark">*</span></label>
+                  <input id="add-mat-name" name="name" type="text" required placeholder="e.g. White Oak Hardwood Flooring" data-testid="add-mat-name" />
+                </div>
+                <div class="field-group">
+                  <label for="add-mat-category">CSI Category</label>
+                  <select id="add-mat-category" name="category" data-testid="add-mat-category">
+                    <option value="interior_finishes" selected>Interior Finishes</option>
+                    <option value="framing">Framing / Structural</option>
+                    <option value="foundation">Foundation</option>
+                    <option value="masonry_concrete">Masonry &amp; Concrete</option>
+                    <option value="roofing">Roofing</option>
+                    <option value="ceiling">Ceiling</option>
+                    <option value="exterior">Exterior / Deck / Cladding</option>
+                    <option value="windows_doors">Windows &amp; Doors</option>
+                    <option value="plumbing">Plumbing / Fire Sprinkler</option>
+                    <option value="electrical">Electrical / Solar / Lighting</option>
+                    <option value="hvac">HVAC / Mechanical</option>
+                    <option value="insulation">Insulation</option>
+                    <option value="sitework">Sitework</option>
+                    <option value="permits_approvals">Permits &amp; Approvals</option>
+                    <option value="debris_waste">Demolition &amp; Debris Waste</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label for="add-mat-qty">Quantity <span class="required-mark">*</span></label>
+                  <input id="add-mat-qty" name="quantity" type="number" min="0.01" step="any" value="1" required data-testid="add-mat-qty" />
+                </div>
+                <div class="field-group">
+                  <label for="add-mat-unit">Unit <span class="required-mark">*</span></label>
+                  <input id="add-mat-unit" name="unit" type="text" value="sq_ft" required placeholder="sq_ft, unit, lf..." data-testid="add-mat-unit" />
+                </div>
+                <div class="field-group">
+                  <label for="add-mat-price">Unit Price (Optional — Auto if blank)</label>
+                  <input id="add-mat-price" name="price" type="number" min="0.01" step="0.01" placeholder="Auto regional price" data-testid="add-mat-price" />
+                </div>
+                <div class="field-group">
+                  <label for="add-mat-spec">Specification (Optional)</label>
+                  <input id="add-mat-spec" name="specification" type="text" placeholder="e.g. Select grade 3/4-in solid oak" data-testid="add-mat-spec" />
+                </div>
+              </div>
+              <div class="inline-add-actions">
+                <button id="add-mat-submit-btn" type="submit" class="btn btn-primary btn-sm" data-testid="add-mat-submit-btn">Add Material &amp; Verify (Lean 4)</button>
+                <button id="add-mat-cancel-btn" type="button" class="btn btn-ghost btn-sm">Cancel</button>
+              </div>
+            </form>
 
             <!-- Developer Price Review, Approval Checkboxes & Regenerate Estimate Bar -->
             <div id="price-review-bar" class="price-review-bar" data-testid="price-review-bar">
@@ -1172,6 +1312,7 @@
                     <th class="num">Adjusted Unit (Editable)</th>
                     <th class="num">Line Total</th>
                     <th>Pricing Source</th>
+                    <th class="action-col">Remove</th>
                   </tr>
                 </thead>
                 <tbody id="materials-tbody"></tbody>
@@ -1187,10 +1328,34 @@
                 <span id="labor-count-tag" class="tag tag-amber mono">0 trades</span>
               </div>
               <div class="action-toolbar">
+                <button id="toggle-add-labor-btn" type="button" class="btn btn-accent-teal btn-sm" data-testid="toggle-add-labor-btn">+ Add Labor Trade</button>
                 <button id="labor-check-all-btn" type="button" class="btn btn-ghost btn-sm" data-testid="labor-check-all-btn">Check All Trades</button>
                 <button id="regenerate-estimate-labor-btn" type="button" class="btn btn-primary btn-sm" data-testid="regenerate-estimate-labor-btn">Save &amp; Regenerate (Lean 4)</button>
               </div>
             </div>
+
+            <!-- Inline Add Labor Trade Form -->
+            <form id="add-labor-form" class="inline-add-form" data-testid="add-labor-form" aria-label="Add custom labor trade" hidden novalidate>
+              <div class="inline-add-grid inline-add-grid-3">
+                <div class="field-group">
+                  <label for="add-lab-trade">Trade / Crew Name <span class="required-mark">*</span></label>
+                  <input id="add-lab-trade" name="trade" type="text" required placeholder="e.g. Custom Tile & Stone Installer" data-testid="add-lab-trade" />
+                </div>
+                <div class="field-group">
+                  <label for="add-lab-hours">Hours <span class="required-mark">*</span></label>
+                  <input id="add-lab-hours" name="hours" type="number" min="0.5" step="0.5" value="16" required data-testid="add-lab-hours" />
+                </div>
+                <div class="field-group">
+                  <label for="add-lab-rate">Hourly Rate (Optional — Auto if blank)</label>
+                  <input id="add-lab-rate" name="rate" type="number" min="1" step="0.5" placeholder="Auto regional wage" data-testid="add-lab-rate" />
+                </div>
+              </div>
+              <div class="inline-add-actions">
+                <button id="add-lab-submit-btn" type="submit" class="btn btn-primary btn-sm" data-testid="add-lab-submit-btn">Add Trade &amp; Verify (Lean 4)</button>
+                <button id="add-lab-cancel-btn" type="button" class="btn btn-ghost btn-sm">Cancel</button>
+              </div>
+            </form>
+
             <div class="table-scroll">
               <table class="data-table" data-testid="labor-table">
                 <thead>
@@ -1207,6 +1372,7 @@
                     <th class="num">Adjusted Rate (Editable)</th>
                     <th class="num">Line Total</th>
                     <th>Pricing Source</th>
+                    <th class="action-col">Remove</th>
                   </tr>
                 </thead>
                 <tbody id="labor-tbody"></tbody>

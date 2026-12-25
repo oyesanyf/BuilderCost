@@ -317,12 +317,15 @@ def _populate_tier_itemized_sheet(
     lab_cents = int(totals.get("labor_adjusted_total_cents") or 0)
     lab_usd = float(totals.get("labor_adjusted_total_usd") or 0.0)
 
+    pmode = str(building_summary.get("project_mode") or "new_build").replace("_", " ").title()
+    pscope = str(building_summary.get("renovation_scope") or "").replace("_", " ").title()
+    mode_tag = f"{pmode} ({pscope})" if pscope else pmode
     r = _style_banner(
         ws,
         1,
         12,
         f"BuilderCost Studio — Fully Itemized {tier_key.upper()} Estimate ({tier_label})",
-        f"Property: {prop_name}  |  Plan: {plan_name}  |  Display Currency: {ccy} (1 USD = {fx_rate:.4f} {ccy})  |  Lean 4: {'PASS' if lean_valid else 'FAIL'}",
+        f"Property: {prop_name}  |  Mode: {mode_tag}  |  Plan: {plan_name}  |  Currency: {ccy} (1 USD = {fx_rate:.4f} {ccy})  |  Lean 4: {'PASS' if lean_valid else 'FAIL'}",
     )
     r += 1
 
@@ -1129,9 +1132,12 @@ def build_certified_excel_workbook(
     r += 1
     r = _style_section_header(ws_exec, r, 7, "Building & Regional Parameters")
     sqft_cell_ref = f"B{r + 1}"
+    exec_pmode = str(building_summary.get("project_mode") or "new_build").replace("_", " ").title()
+    exec_pscope = str(building_summary.get("renovation_scope") or "").replace("_", " ").title()
+    exec_mode_str = f"{exec_pmode} — {exec_pscope}" if exec_pscope else exec_pmode
     param_rows = [
-        ("Building Type & Stories", f"{building_summary.get('building_type', 'Residential')} ({building_summary.get('stories', 1)} stories)", "Footprint Area (sq ft)", float(building_summary.get("footprint_sqft") or 0.0)),
-        ("Conditioned Area (sq ft)", sqft, "Regional Multipliers", f"Material {float(location.get('material_multiplier') or 1.0):.2f}x  |  Labor {float(location.get('labor_multiplier') or 1.0):.2f}x"),
+        ("Building Type & Stories", f"{building_summary.get('building_type', 'Residential')} ({building_summary.get('stories', 1)} stories)", "Project Mode / Scope", exec_mode_str),
+        ("Conditioned Area (sq ft)", sqft, "Regional Multipliers", f"Material {float(location.get('material_multiplier') or 1.0):.2f}x  |  Labor {float(location.get('labor_multiplier') or 1.0):.2f}x  |  Footprint: {float(building_summary.get('footprint_sqft') or 0.0):,.0f} sf"),
     ]
     for idx_p, (pk1, pv1, pk2, pv2) in enumerate(param_rows):
         ws_exec.cell(row=r, column=1, value=pk1).font = Font(name="Calibri", size=10, bold=True, color=INK_MUTED)
