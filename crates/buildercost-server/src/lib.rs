@@ -35,9 +35,9 @@ use buildercost_core::chat_engine::{
 };
 use buildercost_core::config::Settings;
 use buildercost_core::diagram_loader::{
-    extract_residential_address_from_text, extract_scope_document_text, load_diagram_bytes,
-    reanalyze_loaded_diagram_with_scope, to_inspect_response, MAX_DIAGRAM_BYTES,
-    MAX_SCOPE_DOC_BYTES,
+    extract_residential_address_from_text, load_diagram_bytes, load_standalone_plan_document,
+    merge_plan_document_into_diagram, reanalyze_loaded_diagram_with_scope, to_inspect_response,
+    MAX_DIAGRAM_BYTES, MAX_SCOPE_DOC_BYTES,
 };
 use buildercost_core::estimator::{
     build_tiered_estimates, recalculate_tiered_estimates_from_overrides, tier_metadata,
@@ -76,7 +76,7 @@ use buildercost_core::tool_provisioner::{
 };
 
 pub const REQUEST_TIMEOUT_SECONDS: u64 = 600;
-const MAX_UPLOAD_BODY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_UPLOAD_BODY_BYTES: usize = 105 * 1024 * 1024;
 
 static UUID_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -1015,13 +1015,39 @@ async fn inspect_diagram_handler(
                             );
                         }
                     }
-                } else if name == "scope_file" {
+                } else if name == "scope_file" || name == "plan_file" {
                     if let Some(fname) = field.file_name() {
-                        scope_file_name = fname.to_string();
+                        if !fname.trim().is_empty() {
+                            scope_file_name = fname.to_string();
+                        }
                     }
-                    if let Ok(b) = field.bytes().await {
-                        if !b.is_empty() && b.len() <= MAX_SCOPE_DOC_BYTES {
-                            scope_file_bytes = Some(b.to_vec());
+                    match field.bytes().await {
+                        Ok(b) => {
+                            if b.len() > MAX_SCOPE_DOC_BYTES {
+                                return error_json(
+                                    StatusCode::PAYLOAD_TOO_LARGE,
+                                    "SCOPE_FILE_TOO_LARGE",
+                                    format!(
+                                        "Project Plan / Scope file exceeds maximum size of {} MB.",
+                                        MAX_SCOPE_DOC_BYTES / (1024 * 1024)
+                                    ),
+                                );
+                            }
+                            if !b.is_empty() {
+                                scope_file_bytes = Some(b.to_vec());
+                            }
+                        }
+                        Err(e) => {
+                            let status = if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                                StatusCode::PAYLOAD_TOO_LARGE
+                            } else {
+                                StatusCode::BAD_REQUEST
+                            };
+                            return error_json(
+                                status,
+                                "INVALID_SCOPE_FILE",
+                                format!("Failed reading uploaded Project Plan file: {e}"),
+                            );
                         }
                     }
                 } else if name == "scope_of_work" {
@@ -1050,31 +1076,34 @@ async fn inspect_diagram_handler(
         }
     }
 
-    let Some(raw_bytes) = diagram_bytes else {
+    if diagram_bytes.is_none() && scope_file_bytes.is_none() {
         return error_json(
             StatusCode::BAD_REQUEST,
             "MISSING_DIAGRAM_FILE",
-            "Missing required 'diagram' file field.",
+            "Missing required 'diagram' or 'plan_file' upload.",
         );
-    };
+    }
 
     let loaded_pair = match run_in_io_pool(move || {
-        let mut loaded = load_diagram_bytes(&diagram_filename, &raw_bytes)?;
-        let mut combined_scope = scope_text.trim().to_string();
-        if let Some(ref sf_bytes) = scope_file_bytes {
-            if let Ok(doc_txt) = extract_scope_document_text(&scope_file_name, sf_bytes) {
-                if !doc_txt.is_empty() {
-                    if !combined_scope.is_empty() {
-                        combined_scope.push_str("\n\n");
-                    }
-                    combined_scope.push_str(&doc_txt);
-                }
+        if let Some(raw_bytes) = diagram_bytes {
+            let mut loaded = load_diagram_bytes(&diagram_filename, &raw_bytes)?;
+            let mut combined_scope = scope_text.trim().to_string();
+            if let Some(ref sf_bytes) = scope_file_bytes {
+                merge_plan_document_into_diagram(
+                    &mut loaded,
+                    &scope_file_name,
+                    sf_bytes,
+                    &mut combined_scope,
+                )?;
             }
+            if !combined_scope.is_empty() || loaded.scope_analysis.is_none() {
+                reanalyze_loaded_diagram_with_scope(&mut loaded, &combined_scope, "");
+            }
+            Ok::<_, buildercost_core::diagram_loader::DiagramLoaderError>((loaded, combined_scope))
+        } else {
+            let sf_bytes = scope_file_bytes.expect("checked above");
+            load_standalone_plan_document(&scope_file_name, &sf_bytes, &scope_text)
         }
-        if !combined_scope.is_empty() || loaded.scope_analysis.is_none() {
-            reanalyze_loaded_diagram_with_scope(&mut loaded, &combined_scope, "");
-        }
-        Ok::<_, buildercost_core::diagram_loader::DiagramLoaderError>((loaded, combined_scope))
     })
     .await
     {
@@ -1096,7 +1125,7 @@ async fn inspect_diagram_handler(
     // When requested on a raster image or scanned PDF with little selectable text, read the
     // architectural plan visually FIRST using local Ollama Vision so existing vs. proposed layers
     // are inferred directly from the drawing before estimating.
-    if run_vision && loaded.pdf_text.trim().len() < 80 {
+    if run_vision && !loaded.fast_vision_base64.is_empty() && loaded.pdf_text.trim().len() < 80 {
         if let Some(vision_plan_read) =
             inspect_diagram_plan_vision_quick(&loaded, &state.settings).await
         {
@@ -2080,6 +2109,7 @@ struct ChatImportEstimateSnapshot {
 }
 
 fn format_plan_import_scope_verdict(
+    source_label: &str,
     filename: &str,
     page_count: usize,
     selected_page: usize,
@@ -2105,7 +2135,7 @@ fn format_plan_import_scope_verdict(
             ex_labels.join(", ")
         };
         parts.push(format!(
-            "Read imported plan '{filename}' ({sheet_info}): Detected RENOVATION ({} confidence) — existing structures already in place: {ex_text}.",
+            "Read imported {source_label} '{filename}' ({sheet_info}): Detected RENOVATION ({} confidence) — existing structures already in place: {ex_text}.",
             sa.scope_confidence.to_ascii_uppercase()
         ));
         if !sa.explicit_replace_structures.is_empty() {
@@ -2118,7 +2148,7 @@ fn format_plan_import_scope_verdict(
         }
     } else {
         parts.push(format!(
-            "Read imported plan '{filename}' ({sheet_info}): Detected NEW CONSTRUCTION ({} confidence — no retained existing shell or demolition cues found).",
+            "Read imported {source_label} '{filename}' ({sheet_info}): Detected NEW CONSTRUCTION ({} confidence — no retained existing shell or demolition cues found).",
             sa.scope_confidence.to_ascii_uppercase()
         ));
     }
@@ -2183,11 +2213,12 @@ async fn estimate_chat_import_plan_handler(
     State(state): State<Arc<AppState>>,
     mut multipart: Multipart,
 ) -> Response {
-    let mut diagram_filename = String::from("plan.png");
+    let mut diagram_filename = String::from("diagram.png");
     let mut diagram_bytes: Option<Vec<u8>> = None;
     let mut scope_file_name = String::new();
     let mut scope_file_bytes: Option<Vec<u8>> = None;
     let mut scope_text = String::new();
+    let mut import_kind = String::new();
     let mut message = String::new();
     let mut estimate_id = String::new();
     let mut active_tier = TierKey::Medium;
@@ -2232,19 +2263,45 @@ async fn estimate_chat_import_plan_handler(
                             return error_json(
                                 status,
                                 "INVALID_DIAGRAM_FILE",
-                                format!("Failed reading imported plan: {e}"),
+                                format!("Failed reading imported diagram: {e}"),
                             );
                         }
                     }
                     continue;
                 }
-                if name == "scope_file" {
+                if name == "scope_file" || name == "plan_file" {
                     if let Some(fname) = field.file_name() {
-                        scope_file_name = fname.to_string();
+                        if !fname.trim().is_empty() {
+                            scope_file_name = fname.to_string();
+                        }
                     }
-                    if let Ok(b) = field.bytes().await {
-                        if !b.is_empty() && b.len() <= MAX_SCOPE_DOC_BYTES {
-                            scope_file_bytes = Some(b.to_vec());
+                    match field.bytes().await {
+                        Ok(b) => {
+                            if b.len() > MAX_SCOPE_DOC_BYTES {
+                                return error_json(
+                                    StatusCode::PAYLOAD_TOO_LARGE,
+                                    "SCOPE_FILE_TOO_LARGE",
+                                    format!(
+                                        "Project Plan / Scope file exceeds maximum size of {} MB.",
+                                        MAX_SCOPE_DOC_BYTES / (1024 * 1024)
+                                    ),
+                                );
+                            }
+                            if !b.is_empty() {
+                                scope_file_bytes = Some(b.to_vec());
+                            }
+                        }
+                        Err(e) => {
+                            let status = if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                                StatusCode::PAYLOAD_TOO_LARGE
+                            } else {
+                                StatusCode::BAD_REQUEST
+                            };
+                            return error_json(
+                                status,
+                                "INVALID_SCOPE_FILE",
+                                format!("Failed reading imported project plan: {e}"),
+                            );
                         }
                     }
                     continue;
@@ -2262,6 +2319,7 @@ async fn estimate_chat_import_plan_handler(
                 match name.as_str() {
                     "message" => message = text,
                     "scope_of_work" => scope_text = text,
+                    "import_kind" => import_kind = text.trim().to_ascii_lowercase(),
                     "estimate_id" => estimate_id = text.trim().to_string(),
                     "active_tier" => {
                         active_tier = match text.trim().to_ascii_lowercase().as_str() {
@@ -2298,12 +2356,24 @@ async fn estimate_chat_import_plan_handler(
         }
     }
 
-    let Some(raw_bytes) = diagram_bytes else {
+    if diagram_bytes.is_none() && scope_file_bytes.is_none() {
         return error_json(
             StatusCode::BAD_REQUEST,
             "MISSING_DIAGRAM_FILE",
-            "Missing required 'diagram' plan file.",
+            "Missing required 'diagram' or 'plan_file' upload.",
         );
+    }
+
+    let has_diagram_upload = diagram_bytes.is_some();
+    let has_plan_upload = scope_file_bytes.is_some();
+    let resolved_import_kind = if !import_kind.is_empty() {
+        import_kind
+    } else if has_diagram_upload && has_plan_upload {
+        "diagram_and_plan".to_string()
+    } else if has_plan_upload {
+        "plan".to_string()
+    } else {
+        "diagram".to_string()
     };
 
     let cfg = &state.settings;
@@ -2314,21 +2384,7 @@ async fn estimate_chat_import_plan_handler(
     let sf_bytes = scope_file_bytes;
 
     let loaded_pair = match run_in_io_pool(move || {
-        let mut loaded = load_diagram_bytes(&fname_for_load, &raw_bytes)?;
-        let mut combined_scope = scope_in.trim().to_string();
-        if let Some(ref bytes) = sf_bytes {
-            if let Ok(doc_txt) = extract_scope_document_text(&sf_name, bytes) {
-                if !doc_txt.is_empty() {
-                    if !combined_scope.is_empty() {
-                        combined_scope.push_str("\n\n");
-                    }
-                    combined_scope.push_str(&doc_txt);
-                }
-            }
-        }
-        // If the user included descriptive scope notes in their chat message (and NOT a question
-        // asking whether the plan is a renovation), combine them with the plan text when analyzing
-        // existing-vs-proposed renovation cues.
+        // Combine optional descriptive scope notes from the user's chat message (unless it is a question).
         let msg_trim = msg_for_scope.trim();
         let msg_low = msg_trim.to_ascii_lowercase();
         let msg_has_scope_detail = !msg_trim.is_empty()
@@ -2339,14 +2395,26 @@ async fn estimate_chat_import_plan_handler(
                 || msg_low.contains("replace")
                 || msg_low.contains("new build")
                 || msg_low.contains("scope"));
+        let mut extra_scope = scope_in.trim().to_string();
         if msg_has_scope_detail {
-            if !combined_scope.is_empty() {
-                combined_scope.push_str("\n\n");
+            if !extra_scope.is_empty() {
+                extra_scope.push_str("\n\n");
             }
-            combined_scope.push_str(msg_trim);
+            extra_scope.push_str(msg_trim);
         }
-        reanalyze_loaded_diagram_with_scope(&mut loaded, &combined_scope, "");
-        Ok::<_, buildercost_core::diagram_loader::DiagramLoaderError>((loaded, combined_scope))
+
+        if let Some(raw_bytes) = diagram_bytes {
+            let mut loaded = load_diagram_bytes(&fname_for_load, &raw_bytes)?;
+            let mut combined_scope = extra_scope;
+            if let Some(ref bytes) = sf_bytes {
+                merge_plan_document_into_diagram(&mut loaded, &sf_name, bytes, &mut combined_scope)?;
+            }
+            reanalyze_loaded_diagram_with_scope(&mut loaded, &combined_scope, "");
+            Ok::<_, buildercost_core::diagram_loader::DiagramLoaderError>((loaded, combined_scope))
+        } else {
+            let bytes = sf_bytes.expect("checked above");
+            load_standalone_plan_document(&sf_name, &bytes, &extra_scope)
+        }
     })
     .await
     {
@@ -2365,7 +2433,7 @@ async fn estimate_chat_import_plan_handler(
     };
 
     let (mut loaded, combined_scope) = loaded_pair;
-    if run_vision && loaded.pdf_text.trim().len() < 80 {
+    if run_vision && !loaded.fast_vision_base64.is_empty() && loaded.pdf_text.trim().len() < 80 {
         if let Some(vision_plan_read) = inspect_diagram_plan_vision_quick(&loaded, cfg).await {
             if loaded.detected_address.is_none() {
                 if let Some(addr) = extract_residential_address_from_text(&vision_plan_read) {
@@ -2378,7 +2446,14 @@ async fn estimate_chat_import_plan_handler(
 
     let inspect_resp = to_inspect_response(&loaded);
     let scope_analysis = loaded.scope_analysis.clone().unwrap_or_default();
+    let has_diagram_visual = has_diagram_upload || !loaded.preview_data_url.is_empty();
+    let source_label = match resolved_import_kind.as_str() {
+        "diagram" => "diagram",
+        "diagram_and_plan" => "diagram & project plan",
+        _ => "project plan",
+    };
     let verdict_text = format_plan_import_scope_verdict(
+        source_label,
         &loaded.filename,
         loaded.page_count,
         loaded.selected_page,
@@ -2415,17 +2490,26 @@ async fn estimate_chat_import_plan_handler(
         None
     };
 
+    let import_tag = match resolved_import_kind.as_str() {
+        "diagram" => "Imported Diagram",
+        "diagram_and_plan" => "Imported Diagram + Plan",
+        _ => "Imported Plan",
+    };
     let user_log_text = if message.trim().is_empty() {
-        format!("[Imported Plan: {}]", loaded.filename)
+        format!("[{import_tag}: {}]", loaded.filename)
     } else {
-        format!("[Imported Plan: {}] {}", loaded.filename, message.trim())
+        format!("[{import_tag}: {}] {}", loaded.filename, message.trim())
     };
 
     // Case A: No active estimate yet OR read-only inspection requested -> return plan verdict + metadata
     let has_snapshot = snapshot.is_some();
     let Some(snap) = snapshot.filter(|_| !is_inspect_only) else {
         let guidance = if !has_snapshot {
-            " Click 'Estimate This Plan (Lean 4)' to generate a full 3-tier Lean 4-verified cost estimate using this detected scope."
+            if has_diagram_visual {
+                " Click 'Estimate This Plan (Lean 4)' to generate a full 3-tier Lean 4-verified cost estimate using this detected scope."
+            } else {
+                " Import a Building Diagram (1A or '+ Import Diagram') to run a full 3-tier Lean 4-verified estimate using this detected scope."
+            }
         } else {
             " Click 'Apply Plan Scope to Active Estimate' to reconcile your active estimate with this plan and verify in Lean 4."
         };
@@ -2474,6 +2558,8 @@ async fn estimate_chat_import_plan_handler(
             "active_tier": active_tier,
             "reply": reply,
             "engine_used": "plan_import_inspector",
+            "import_kind": resolved_import_kind,
+            "has_diagram_visual": has_diagram_visual,
             "changes_applied": [],
             "updated": false,
             "detected_project_scope": scope_analysis.detected_project_scope,
@@ -2806,6 +2892,8 @@ async fn estimate_chat_import_plan_handler(
         "explicit_replace_structures": scope_analysis.explicit_replace_structures,
         "detected_work_items": scope_analysis.detected_work_items,
         "scope_analysis": scope_analysis,
+        "import_kind": resolved_import_kind,
+        "has_diagram_visual": has_diagram_visual,
         "imported_plan": inspect_resp,
         "chat_history": chat_history,
     }))
@@ -2958,7 +3046,7 @@ async fn estimate_handler(
                     }
                     continue;
                 }
-                if name == "scope_file" {
+                if name == "scope_file" || name == "plan_file" {
                     if let Some(fname) = field.file_name() {
                         if !fname.trim().is_empty() {
                             form.scope_file_name = fname.to_string();
@@ -2971,7 +3059,7 @@ async fn estimate_handler(
                                     StatusCode::PAYLOAD_TOO_LARGE,
                                     "SCOPE_FILE_TOO_LARGE",
                                     format!(
-                                        "Scope of Work file exceeds maximum size of {} MB.",
+                                        "Project Plan / Scope file exceeds maximum size of {} MB.",
                                         MAX_SCOPE_DOC_BYTES / (1024 * 1024)
                                     ),
                                 );
@@ -2984,7 +3072,7 @@ async fn estimate_handler(
                             return error_json(
                                 StatusCode::BAD_REQUEST,
                                 "INVALID_SCOPE_FILE",
-                                format!("Failed reading uploaded Scope of Work file: {e}"),
+                                format!("Failed reading uploaded Project Plan / Scope file: {e}"),
                             );
                         }
                     }
@@ -3093,7 +3181,25 @@ async fn estimate_handler(
         }
     }
 
-    let Some(raw_bytes) = form.diagram_bytes else {
+    let (raw_bytes, fallback_used_plan_as_diagram) = if let Some(bytes) = form.diagram_bytes {
+        (bytes, false)
+    } else if let Some(plan_bytes) = form.scope_file_bytes.clone() {
+        let ext = Path::new(&form.scope_file_name)
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| format!(".{}", s.to_ascii_lowercase()))
+            .unwrap_or_default();
+        if matches!(ext.as_str(), ".pdf" | ".png" | ".jpg" | ".jpeg" | ".webp") {
+            form.diagram_filename = form.scope_file_name.clone();
+            (plan_bytes, true)
+        } else {
+            return error_json(
+                StatusCode::BAD_REQUEST,
+                "MISSING_DIAGRAM_FILE",
+                "Please import a Building Diagram (PNG, JPG, WEBP, or PDF) to run visual cost takeoff alongside your Project Plan.",
+            );
+        }
+    } else {
         return error_json(
             StatusCode::BAD_REQUEST,
             "MISSING_DIAGRAM_FILE",
@@ -3156,13 +3262,14 @@ async fn estimate_handler(
     let (mut loaded_diagram, combined_scope_of_work) = match run_in_io_pool(move || {
         let mut loaded = load_diagram_bytes(&diagram_filename_clone, &raw_bytes)?;
         let mut combined_scope = scope_text_in.trim().to_string();
-        if let Some(ref sf_bytes) = scope_fbytes_in {
-            let doc_txt = extract_scope_document_text(&scope_fname_in, sf_bytes)?;
-            if !doc_txt.is_empty() {
-                if !combined_scope.is_empty() {
-                    combined_scope.push_str("\n\n");
-                }
-                combined_scope.push_str(&doc_txt);
+        if !fallback_used_plan_as_diagram {
+            if let Some(ref sf_bytes) = scope_fbytes_in {
+                merge_plan_document_into_diagram(
+                    &mut loaded,
+                    &scope_fname_in,
+                    sf_bytes,
+                    &mut combined_scope,
+                )?;
             }
         }
         reanalyze_loaded_diagram_with_scope(&mut loaded, &combined_scope, "");
@@ -5773,6 +5880,101 @@ mod tests {
             read_body_json(r_mas_leak).await["renovation_scope_verified"],
             false
         );
+
+        //    (g) Separate Project Plan import (plan_file ONLY, no diagram) on /api/diagram/inspect
+        //        and /api/estimate/chat/import-plan -> detects Renovation, address & deliverables,
+        //        and applies cleanly to an open estimate with Lean 4 PASS.
+        let plan_doc = b"PROJECT PLAN - INTERIOR RENOVATION\nProperty: 9114 Sheridan St, Lanham, MD 20706\nExisting foundation, structural frame, roof, and exterior brick veneer to remain.\nScope: Kitchen remodel with quartz countertops, bathroom remodel, replace all windows.\n";
+        let plan_only_boundary = "----PlanOnlyInspectBoundary";
+        let mut plan_only_body = Vec::new();
+        plan_only_body.extend_from_slice(format!("--{plan_only_boundary}\r\n").as_bytes());
+        plan_only_body.extend_from_slice(
+            b"Content-Disposition: form-data; name=\"plan_file\"; filename=\"sheridan_renovation_plan.txt\"\r\nContent-Type: text/plain\r\n\r\n",
+        );
+        plan_only_body.extend_from_slice(plan_doc);
+        plan_only_body.extend_from_slice(format!("\r\n--{plan_only_boundary}--\r\n").as_bytes());
+
+        let r_plan_insp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/diagram/inspect")
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={plan_only_boundary}"),
+                    )
+                    .body(axum::body::Body::from(plan_only_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_plan_insp.status(), StatusCode::OK);
+        let plan_insp_j = read_body_json(r_plan_insp).await;
+        assert_eq!(plan_insp_j["filename"], "sheridan_renovation_plan.txt");
+        assert_eq!(plan_insp_j["scope_analysis"]["detected_project_scope"], "renovation");
+        assert!(plan_insp_j["detected_address"]
+            .as_str()
+            .unwrap_or("")
+            .contains("9114 Sheridan St"));
+
+        //    (h) Separate Project Plan import directly in chat (plan_file ONLY, no diagram) ->
+        //        inspects plan & applies Renovation scope to open estimate with Lean 4 PASS.
+        let chat_plan_boundary = "----ChatStandalonePlanBoundary";
+        let mut chat_plan_body = Vec::new();
+        chat_plan_body.extend_from_slice(format!("--{chat_plan_boundary}\r\n").as_bytes());
+        chat_plan_body.extend_from_slice(
+            b"Content-Disposition: form-data; name=\"plan_file\"; filename=\"sheridan_renovation_plan.txt\"\r\nContent-Type: text/plain\r\n\r\n",
+        );
+        chat_plan_body.extend_from_slice(plan_doc);
+        chat_plan_body.extend_from_slice(format!("\r\n--{chat_plan_boundary}\r\n").as_bytes());
+        chat_plan_body.extend_from_slice(
+            b"Content-Disposition: form-data; name=\"import_kind\"\r\n\r\nplan",
+        );
+        chat_plan_body.extend_from_slice(format!("\r\n--{chat_plan_boundary}\r\n").as_bytes());
+        chat_plan_body.extend_from_slice(
+            b"Content-Disposition: form-data; name=\"apply_to_estimate\"\r\n\r\ntrue",
+        );
+        chat_plan_body.extend_from_slice(format!("\r\n--{chat_plan_boundary}\r\n").as_bytes());
+        chat_plan_body.extend_from_slice(
+            b"Content-Disposition: form-data; name=\"estimate_id\"\r\n\r\n",
+        );
+        chat_plan_body.extend_from_slice(est_id.as_bytes());
+        chat_plan_body.extend_from_slice(format!("\r\n--{chat_plan_boundary}\r\n").as_bytes());
+        chat_plan_body.extend_from_slice(
+            b"Content-Disposition: form-data; name=\"current_estimate_json\"\r\n\r\n",
+        );
+        let snap_for_plan = json!({
+            "building_summary": bs,
+            "location": loc,
+            "tiers": tiers,
+            "build_spec_applied": { "project_scope": "new_build", "existing_structures": [] },
+            "room_schedule": []
+        });
+        chat_plan_body.extend_from_slice(snap_for_plan.to_string().as_bytes());
+        chat_plan_body.extend_from_slice(format!("\r\n--{chat_plan_boundary}--\r\n").as_bytes());
+
+        let r_chat_plan = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/estimate/chat/import-plan")
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={chat_plan_boundary}"),
+                    )
+                    .body(axum::body::Body::from(chat_plan_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_chat_plan.status(), StatusCode::OK);
+        let chat_plan_j = read_body_json(r_chat_plan).await;
+        assert_eq!(chat_plan_j["import_kind"], "plan");
+        assert_eq!(chat_plan_j["detected_project_scope"], "renovation");
+        assert_eq!(chat_plan_j["updated"], true);
+        assert_eq!(chat_plan_j["report_certificate"]["verified"], true);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

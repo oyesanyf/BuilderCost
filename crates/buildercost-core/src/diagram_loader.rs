@@ -26,8 +26,8 @@ use crate::schemas::{
 };
 
 pub const MAX_DIAGRAM_BYTES: usize = 50 * 1024 * 1024; // 50 MB (supports full multi-page permit sets)
-pub const MAX_SCOPE_DOC_BYTES: usize = 10 * 1024 * 1024; // 10 MB for Scope of Work PDF/TXT/MD/RTF
-pub const MAX_SCOPE_TEXT_CHARS: usize = 16_000;
+pub const MAX_SCOPE_DOC_BYTES: usize = 50 * 1024 * 1024; // 50 MB (supports full multi-page architectural plans & scope docs)
+pub const MAX_SCOPE_TEXT_CHARS: usize = 32_000;
 pub const MAX_IMAGE_PIXELS: u64 = 40_000_000; // Decompression bomb protection (SPEC Section 4.4)
 pub const MAX_PDF_SCAN_PAGES: usize = 25;
 pub const VISION_MAX_EDGE: u32 = 1400;
@@ -353,14 +353,14 @@ pub fn extract_scope_document_text(
 
     let raw_text = if ext == ".pdf" || (data.len() >= 5 && &data[..5] == b"%PDF-") {
         let pdf = Pdf::new(data.to_vec()).map_err(|e| {
-            DiagramLoaderError::invalid(format!("Failed to parse Scope of Work PDF: {e}"))
+            DiagramLoaderError::invalid(format!("Failed to parse Project Plan / Scope PDF: {e}"))
         })?;
         let page_count = pdf.pages().len().max(1);
         let texts = extract_pdf_texts_with_fallback(data, page_count);
         texts
             .into_iter()
             .filter(|(_, t)| !t.trim().is_empty())
-            .map(|(idx, t)| format!("[Scope Page {}]\n{}", idx + 1, t.trim()))
+            .map(|(idx, t)| format!("[Plan Page {}]\n{}", idx + 1, t.trim()))
             .collect::<Vec<_>>()
             .join("\n\n")
     } else if matches!(ext.as_str(), ".txt" | ".md" | ".csv" | ".json" | ".rtf" | "") {
@@ -370,9 +370,13 @@ pub fn extract_scope_document_text(
         } else {
             decoded
         }
+    } else if matches!(ext.as_str(), ".png" | ".jpg" | ".jpeg" | ".webp") {
+        // Raster plan sheets attached alongside a primary diagram still contribute filename cues
+        // (and full visual parsing when imported standalone).
+        extract_filename_scope_hint(filename)
     } else {
         return Err(DiagramLoaderError::invalid(format!(
-            "Unsupported Scope of Work file extension '{ext}'. Allowed: .pdf, .txt, .md, .rtf, .csv."
+            "Unsupported Project Plan / Scope file extension '{ext}'. Allowed: .pdf, .txt, .md, .rtf, .csv, .png, .jpg, .webp."
         )));
     };
 
@@ -949,7 +953,7 @@ pub fn analyze_plan_and_scope_of_work(
         ("Concrete Patio / Outdoor Living Hardscape", &["concrete patio", "paver patio", "new patio", "outdoor kitchen", "pergola"]),
         ("Garage / Carport / ADU Addition", &["detached garage", "new garage", "garage addition", "carport", "adu", "accessory dwelling"]),
         ("Finished Basement / Lower-Level Build-Out", &["finish basement", "finished basement", "basement remodel", "basement build-out", "lower level finish"]),
-        ("Structural LVL / Steel Beam & Load-Bearing Wall Opening", &["load-bearing wall", "load bearing wall", "remove wall", "lvl beam", "steel beam", "structural beam", "open concept"]),
+        ("Structural LVL / Steel Beam & Load-Bearing Wall Opening", &["lvl beam", "steel beam", "structural beam", "open concept", "remove load-bearing", "remove load bearing", "load-bearing wall removal", "load bearing wall removal", "new wall opening"]),
         ("Hardwood / LVP / Porcelain Tile Flooring", &["hardwood floor", "lvp floor", "vinyl plank", "engineered wood", "porcelain tile", "new flooring", "refinish hardwood"]),
         ("200A Electrical Panel Upgrade & Recessed LED Lighting", &["200a panel", "panel upgrade", "recessed light", "can lights", "rewire", "new electrical"]),
         ("Solar PV Array / Battery Backup Pre-Wire", &["solar panel", "solar pv", "solar array", "powerwall", "battery backup", "inverter"]),
@@ -1087,6 +1091,149 @@ pub fn reanalyze_loaded_diagram_with_scope(
     let analysis = analyze_plan_and_scope_of_work(&combined_plan, user_scope_text, vision_notes);
     loaded.scope_analysis = Some(analysis.clone());
     analysis
+}
+
+/// Load a standalone Project Plan / Scope of Work file (PDF, TXT, MD, RTF, CSV, JSON, or image)
+/// when imported independently of a Building Diagram so BuilderCost can immediately inspect
+/// Renovation vs. New Construction, existing retained structures, deliverables, and address.
+pub fn load_standalone_plan_document(
+    filename: &str,
+    data: &[u8],
+    extra_scope_text: &str,
+) -> Result<(LoadedDiagram, String), DiagramLoaderError> {
+    let safe_name = Path::new(if filename.trim().is_empty() {
+        "project_plan.txt"
+    } else {
+        filename
+    })
+    .file_name()
+    .and_then(|s| s.to_str())
+    .unwrap_or("project_plan.txt")
+    .to_string();
+
+    let ext = Path::new(&safe_name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| format!(".{}", s.to_ascii_lowercase()))
+        .unwrap_or_default();
+
+    // PDF or raster plan files can be loaded with full preview + sheet selection + OCR/vision support.
+    if matches!(ext.as_str(), ".pdf" | ".png" | ".jpg" | ".jpeg" | ".webp") {
+        let mut loaded = load_diagram_bytes(&safe_name, data)?;
+        let mut combined_scope = extra_scope_text.trim().to_string();
+        if !loaded.full_plan_text.trim().is_empty() && combined_scope.is_empty() {
+            combined_scope = loaded
+                .full_plan_text
+                .chars()
+                .take(MAX_SCOPE_TEXT_CHARS)
+                .collect();
+        }
+        reanalyze_loaded_diagram_with_scope(&mut loaded, &combined_scope, "");
+        return Ok((loaded, combined_scope));
+    }
+
+    // Text-based project plan / scope documents (.txt, .md, .rtf, .csv, .json)
+    let doc_txt = extract_scope_document_text(&safe_name, data)?;
+    let fname_hint = extract_filename_scope_hint(&safe_name);
+    let plan_src = match (fname_hint.is_empty(), doc_txt.is_empty()) {
+        (false, false) => format!("{fname_hint}\n{doc_txt}"),
+        (false, true) => fname_hint,
+        (true, _) => doc_txt.clone(),
+    };
+    let mut combined_scope = extra_scope_text.trim().to_string();
+    if !doc_txt.is_empty() {
+        if !combined_scope.is_empty() {
+            combined_scope.push_str("\n\n");
+        }
+        combined_scope.push_str(&doc_txt);
+    }
+    let detected_address = extract_residential_address_from_text(&doc_txt);
+    let permit_specs = Some(extract_permit_specs_from_text(&doc_txt));
+    let scope_analysis = analyze_plan_and_scope_of_work(&plan_src, &combined_scope, "");
+    let fmt = ext.trim_start_matches('.').to_string();
+    let fmt = if fmt.is_empty() { "txt".to_string() } else { fmt };
+    let loaded = LoadedDiagram {
+        filename: safe_name,
+        format: fmt,
+        page_count: 1,
+        vision_png_bytes: Vec::new(),
+        vision_base64: String::new(),
+        preview_data_url: String::new(),
+        pdf_text: doc_txt.chars().take(6000).collect(),
+        full_plan_text: doc_txt,
+        width: 0,
+        height: 0,
+        selected_page: 1,
+        fast_vision_base64: String::new(),
+        image_quality: None,
+        detected_address,
+        permit_specs,
+        scope_analysis: Some(scope_analysis),
+        preview_image: None,
+    };
+    Ok((loaded, combined_scope))
+}
+
+/// Merge a separately imported Project Plan / Scope file into an already-loaded `LoadedDiagram`,
+/// enriching scope analysis, detected address, permit specs, and combined scope text.
+pub fn merge_plan_document_into_diagram(
+    loaded: &mut LoadedDiagram,
+    plan_filename: &str,
+    plan_bytes: &[u8],
+    existing_scope: &mut String,
+) -> Result<(), DiagramLoaderError> {
+    let doc_txt = extract_scope_document_text(plan_filename, plan_bytes)?;
+    let fname_hint = extract_filename_scope_hint(plan_filename);
+    if !doc_txt.is_empty() {
+        if !existing_scope.is_empty() {
+            existing_scope.push_str("\n\n");
+        }
+        existing_scope.push_str(&doc_txt);
+        if !loaded.full_plan_text.is_empty() {
+            loaded.full_plan_text.push_str("\n\n");
+        }
+        loaded.full_plan_text.push_str(&doc_txt);
+        if loaded.detected_address.is_none() {
+            loaded.detected_address = extract_residential_address_from_text(&doc_txt);
+        }
+        let doc_specs = extract_permit_specs_from_text(&doc_txt);
+        if !doc_specs.detected_drivers.is_empty() || doc_specs.detected_sqft.is_some() {
+            match loaded.permit_specs.as_mut() {
+                None => loaded.permit_specs = Some(doc_specs),
+                Some(cur) => {
+                    cur.has_fire_sprinkler_nfpa13d |= doc_specs.has_fire_sprinkler_nfpa13d;
+                    cur.has_wssc_or_public_utility_tap |= doc_specs.has_wssc_or_public_utility_tap;
+                    cur.has_geotech_certification |= doc_specs.has_geotech_certification;
+                    cur.has_brick_veneer |= doc_specs.has_brick_veneer;
+                    cur.has_finished_basement |= doc_specs.has_finished_basement;
+                    if cur.detected_sqft.is_none() {
+                        cur.detected_sqft = doc_specs.detected_sqft;
+                    }
+                    if cur.upper_sqft.is_none() {
+                        cur.upper_sqft = doc_specs.upper_sqft;
+                    }
+                    if cur.lower_sqft.is_none() {
+                        cur.lower_sqft = doc_specs.lower_sqft;
+                    }
+                    if cur.disturbed_area_sqft.is_none() {
+                        cur.disturbed_area_sqft = doc_specs.disturbed_area_sqft;
+                    }
+                    for drv in doc_specs.detected_drivers {
+                        if !cur.detected_drivers.contains(&drv) {
+                            cur.detected_drivers.push(drv);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !fname_hint.is_empty() && !loaded.full_plan_text.contains(&fname_hint) {
+        if !loaded.full_plan_text.is_empty() {
+            loaded.full_plan_text.push('\n');
+        }
+        loaded.full_plan_text.push_str(&fname_hint);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -2058,5 +2205,20 @@ mod tests {
                 .detected_existing_structures
                 .contains(&"structural_frame".to_string())
         );
+    }
+
+    #[test]
+    fn non_load_bearing_and_retained_walls_do_not_trigger_structural_beam_deliverable() {
+        let plan_txt = "EXISTING CONDITIONS:\nExisting primary structural framing and exterior load-bearing walls to remain.\nPROPOSED RENOVATION WORK:\nSelective interior demolition of non-load-bearing kitchen partition.\nKitchen remodel with quartz countertops, bathroom remodel, Level-2 EV charger.";
+        let a = analyze_plan_and_scope_of_work(plan_txt, "", "");
+        assert_eq!(a.detected_project_scope, "renovation");
+        assert!(
+            !a.detected_work_items
+                .iter()
+                .any(|w| w.contains("Load-Bearing Wall Opening")),
+            "non-load-bearing / walls-to-remain must not trigger Load-Bearing Wall Opening: {:?}",
+            a.detected_work_items
+        );
+        assert!(a.detected_work_items.iter().any(|w| w.contains("EV Charger")));
     }
 }

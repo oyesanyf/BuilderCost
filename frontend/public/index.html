@@ -382,89 +382,138 @@
       <!-- Left Column: Configuration & Upload -->
       <section class="config-column" aria-label="Estimate configuration">
         <form id="estimate-form" novalidate autocomplete="off">
-          <!-- 1. Building Plan & Scope of Work Upload -->
+          <!-- 1. Building Diagram & Project Plan (2 Separate Imports) -->
           <div id="card-upload" class="card card-accent-blue">
             <div class="card-header">
               <div class="card-title-group">
                 <span class="step-badge step-blue" aria-hidden="true">01</span>
-                <h2>1. Plan &amp; Scope of Work</h2>
+                <h2>1. Diagram &amp; Project Plan</h2>
               </div>
-              <span class="tag tag-blue">PNG · JPG · WEBP · PDF</span>
+              <span class="tag tag-blue">2 IMPORTS</span>
             </div>
-            <div
-              id="diagram-dropzone"
-              class="dropzone"
-              data-testid="diagram-dropzone"
-              tabindex="0"
-              role="button"
-              aria-label="Upload building diagram"
-            >
-              <input
-                id="diagram-input"
-                name="diagram"
-                type="file"
-                accept=".png,.jpg,.jpeg,.webp,.pdf"
-                data-testid="diagram-input"
-                class="sr-only"
-              />
-              <div id="dropzone-prompt" class="dropzone-prompt">
-                <div class="dropzone-icon" aria-hidden="true">
-                  <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="3" y="3" width="18" height="18" rx="2" />
-                    <path d="M3 9h18" />
-                    <path d="M9 21V9" />
-                    <path d="M15 15h3" />
-                    <path d="M15 18h2" />
-                  </svg>
-                </div>
-                <p class="dropzone-title">Drop floorplan or elevation here, or <span class="link-accent">browse file</span></p>
-                <p class="dropzone-hint">Works with a simple 1-page plan (PNG, JPG, WEBP, PDF) or multi-page permit sets up to 50 MB</p>
+
+            <!-- 1A. Building Diagram Import (Floorplan / Elevation Visual) -->
+            <div class="upload-slot-group" data-testid="diagram-import-slot">
+              <div class="upload-slot-head">
+                <span class="upload-slot-label"><strong>1A · Building Diagram</strong> <span class="muted">(PNG · JPG · WEBP · PDF)</span></span>
+                <button id="diagram-clear-btn" type="button" class="btn btn-ghost btn-xs" data-testid="diagram-clear-btn" hidden>Clear Diagram</button>
               </div>
-              <div id="diagram-preview-wrap" class="preview-wrap" hidden>
-                <img
-                  id="diagram-preview"
-                  data-testid="diagram-preview"
-                  alt="Uploaded building diagram preview"
-                  class="diagram-preview-img"
+              <div
+                id="diagram-dropzone"
+                class="dropzone dropzone-diagram"
+                data-testid="diagram-dropzone"
+                tabindex="0"
+                role="button"
+                aria-label="Import building diagram (floorplan or elevation)"
+              >
+                <input
+                  id="diagram-input"
+                  name="diagram"
+                  type="file"
+                  accept=".png,.jpg,.jpeg,.webp,.pdf"
+                  data-testid="diagram-input"
+                  class="sr-only"
                 />
-                <div class="preview-meta">
-                  <span id="diagram-filename" class="mono"></span>
-                  <span id="diagram-fileinfo" class="muted"></span>
-                  <span id="diagram-pdf-notice" class="pdf-notice" hidden>PDF selected — page 1 raster preview will render after upload.</span>
-                  <span id="diagram-quality-badge" class="quality-badge mono" data-testid="diagram-quality-badge" hidden></span>
-                  <span id="diagram-address-banner" class="address-banner" data-testid="diagram-address-banner" hidden></span>
+                <div id="dropzone-prompt" class="dropzone-prompt">
+                  <div class="dropzone-icon" aria-hidden="true">
+                    <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="3" y="3" width="18" height="18" rx="2" />
+                      <path d="M3 9h18" />
+                      <path d="M9 21V9" />
+                      <path d="M15 15h3" />
+                      <path d="M15 18h2" />
+                    </svg>
+                  </div>
+                  <p class="dropzone-title">Drop building diagram here, or <span class="link-accent">browse diagram</span></p>
+                  <p class="dropzone-hint">Floorplan, elevation, or permit blueprint up to 50 MB</p>
+                </div>
+                <div id="diagram-preview-wrap" class="preview-wrap" hidden>
+                  <img
+                    id="diagram-preview"
+                    data-testid="diagram-preview"
+                    alt="Uploaded building diagram preview"
+                    class="diagram-preview-img"
+                  />
+                  <div class="preview-meta">
+                    <span id="diagram-filename" class="mono"></span>
+                    <span id="diagram-fileinfo" class="muted"></span>
+                    <span id="diagram-pdf-notice" class="pdf-notice" hidden>PDF selected — page 1 raster preview will render after upload.</span>
+                    <span id="diagram-quality-badge" class="quality-badge mono" data-testid="diagram-quality-badge" hidden></span>
+                    <span id="diagram-address-banner" class="address-banner" data-testid="diagram-address-banner" hidden></span>
+                  </div>
                 </div>
               </div>
             </div>
 
-            <!-- Scope of Work Input (Optional Text or Document — Reconciled Jointly with the Plan) -->
-            <div id="scope-of-work-box" class="scope-of-work-box" data-testid="scope-of-work-box">
-              <div class="scope-of-work-head">
-                <label for="scope-of-work-input" class="scope-selector-label">Scope of Work (Optional — Checked with Plan)</label>
-                <div class="scope-doc-actions">
-                  <input
-                    id="scope-file-input"
-                    name="scope_file"
-                    type="file"
-                    accept=".pdf,.txt,.md,.rtf,.csv"
-                    data-testid="scope-file-input"
-                    class="sr-only"
+            <!-- 1B. Separate Project Plan / Scope Document Import -->
+            <div class="upload-slot-group upload-slot-plan" data-testid="plan-import-slot">
+              <div class="upload-slot-head">
+                <span class="upload-slot-label"><strong>1B · Project Plan / Scope</strong> <span class="muted">(PDF · TXT · MD · RTF)</span></span>
+                <button id="scope-file-clear-btn" type="button" class="btn btn-ghost btn-xs" data-testid="scope-file-clear-btn" hidden>Clear Plan</button>
+              </div>
+              <div
+                id="plan-dropzone"
+                class="dropzone dropzone-plan"
+                data-testid="plan-dropzone"
+                tabindex="0"
+                role="button"
+                aria-label="Import separate project plan or scope of work document"
+              >
+                <input
+                  id="scope-file-input"
+                  name="plan_file"
+                  type="file"
+                  accept=".pdf,.txt,.md,.rtf,.csv,.png,.jpg,.jpeg,.webp"
+                  data-testid="scope-file-input"
+                  class="sr-only"
+                />
+                <div id="plan-dropzone-prompt" class="dropzone-prompt dropzone-prompt-compact">
+                  <div class="dropzone-icon dropzone-icon-plan" aria-hidden="true">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                      <polyline points="14 2 14 8 20 8" />
+                      <line x1="8" y1="13" x2="16" y2="13" />
+                      <line x1="8" y1="17" x2="13" y2="17" />
+                    </svg>
+                  </div>
+                  <div class="dropzone-compact-copy">
+                    <p class="dropzone-title">Drop Project Plan here, or <span class="link-accent link-accent-teal">browse plan</span></p>
+                    <p class="dropzone-hint">Imported separately from diagram — detects Renovation vs. New Build</p>
+                  </div>
+                </div>
+                <div id="plan-preview-wrap" class="plan-preview-wrap" hidden>
+                  <img
+                    id="plan-preview-img"
+                    data-testid="plan-preview-img"
+                    alt="Imported project plan preview"
+                    class="plan-preview-thumb"
+                    hidden
                   />
-                  <button id="scope-file-btn" type="button" class="btn btn-ghost btn-xs" data-testid="scope-file-btn" title="Attach a PDF, TXT, MD, or RTF Scope of Work document">Attach Scope File</button>
-                  <button id="scope-file-clear-btn" type="button" class="btn btn-ghost btn-xs" data-testid="scope-file-clear-btn" hidden>Clear File</button>
-                  <button id="analyze-scope-btn" type="button" class="btn btn-secondary btn-xs" data-testid="analyze-scope-btn" title="Read the architectural plan in the diagram first (existing vs. proposed layers &amp; notes) and reconcile with your Scope of Work">Read Plan &amp; Scope</button>
+                  <div class="plan-preview-meta">
+                    <span id="scope-file-name" class="scope-file-badge mono" data-testid="scope-file-name"></span>
+                    <span id="plan-file-meta" class="muted" data-testid="plan-file-meta"></span>
+                  </div>
                 </div>
               </div>
-              <p class="field-hint" style="margin:0;">BuilderCost reads the architectural plan in your diagram first (existing-conditions vs. proposed layers, demolition &amp; general notes), then reconciles it with any Scope of Work below.</p>
-              <span id="scope-file-name" class="scope-file-badge mono" data-testid="scope-file-name" hidden></span>
+            </div>
+
+            <!-- Optional Written Scope Notes & Joint Read Control -->
+            <div id="scope-of-work-box" class="scope-of-work-box" data-testid="scope-of-work-box">
+              <div class="scope-of-work-head">
+                <label for="scope-of-work-input" class="scope-selector-label">Written Scope Notes (Optional)</label>
+                <div class="scope-doc-actions">
+                  <button id="scope-file-btn" type="button" class="btn btn-ghost btn-xs" data-testid="scope-file-btn" title="Browse a separate Project Plan or Scope of Work file">Browse Plan</button>
+                  <button id="analyze-scope-btn" type="button" class="btn btn-secondary btn-xs" data-testid="analyze-scope-btn" title="Read the Building Diagram and Project Plan together to detect Renovation vs. New Construction">Read Diagram &amp; Plan</button>
+                </div>
+              </div>
               <textarea
                 id="scope-of-work-input"
                 name="scope_of_work"
                 class="scope-of-work-textarea"
                 data-testid="scope-of-work-input"
-                rows="3"
+                rows="2"
                 maxlength="16000"
-                placeholder="Optional: Paste written Scope of Work (e.g. 'Interior kitchen &amp; 2 bath remodel. Existing foundation, structural framing, roof, and siding to remain. Replace all windows, add 250 sq ft composite deck.')..."
+                placeholder="Optional: Paste extra scope notes (e.g. 'Existing foundation, framing, roof &amp; siding to remain; kitchen &amp; 2 bath remodel; add 250 sq ft deck')..."
               ></textarea>
               <div id="diagram-scope-banner" class="scope-detected-banner" data-testid="diagram-scope-banner" hidden></div>
             </div>
@@ -973,14 +1022,17 @@
           </div>
           <h2>Ready for Structural Cost Analysis</h2>
           <p>
-            Upload a building diagram (PNG, JPG, WEBP, or PDF) on the left or <strong>drop it straight into the AI Plan Chatbox below</strong> to immediately check whether it is a <strong>Renovation</strong> or <strong>New Construction</strong> and run a Lean 4–verified estimate.
+            Import a <strong>Building Diagram</strong> and a separate <strong>Project Plan / Scope</strong> on the left — or <strong>import either one directly in the Chatbox below</strong> to detect <strong>Renovation vs. New Construction</strong> and run a Lean 4–verified estimate.
           </p>
           <div id="empty-state-actions" class="empty-state-actions">
-            <button id="empty-import-plan-chat-btn" type="button" class="btn btn-primary btn-sm" data-testid="empty-import-plan-chat-btn">
+            <button id="empty-import-diagram-chat-btn" type="button" class="btn btn-primary btn-sm" data-testid="empty-import-diagram-chat-btn">
+              + Import Diagram in Chat
+            </button>
+            <button id="empty-import-plan-chat-btn" type="button" class="btn btn-accent-teal btn-sm" data-testid="empty-import-plan-chat-btn">
               + Import Plan in Chat (Detect Renovation)
             </button>
             <button id="empty-upload-plan-btn" type="button" class="btn btn-secondary btn-sm" data-testid="empty-upload-plan-btn">
-              Browse Plan in Setup
+              Browse in Setup
             </button>
           </div>
 
@@ -1008,55 +1060,55 @@
           </div>
         </div>
 
-        <!-- Always-Accessible AI Plan Import & Estimate Change Chatbox (Available Before & After Estimation) -->
+        <!-- Always-Accessible Diagram, Plan Import & Estimate Change Chatbox (Available Before & After Estimation) -->
         <div id="estimate-chat-card" class="card card-accent-violet estimate-chat-card" data-testid="estimate-chat-card">
           <div id="chat-drop-overlay" class="chat-drop-overlay" aria-hidden="true">
-            Drop architectural plan (PDF, PNG, JPG, WEBP) to inspect Renovation vs. New Construction
+            Drop a Building Diagram (PNG/JPG/WEBP/PDF) or Project Plan (PDF/TXT/MD/RTF) to inspect Renovation vs. New Construction
           </div>
           <div class="card-header table-header-wrap">
             <div class="card-title-group">
-              <h3>Plan Import &amp; Estimate Change Chatbox</h3>
+              <h3>Diagram, Plan &amp; Estimate Change Chatbox</h3>
               <span id="chat-engine-tag" class="tag tag-violet mono" data-testid="chat-engine-tag">Live AI + Lean 4</span>
-              <span id="chat-msg-count-tag" class="tag tag-blue mono" data-testid="chat-msg-count-tag">Ready · Drop Plan</span>
+              <span id="chat-msg-count-tag" class="tag tag-blue mono" data-testid="chat-msg-count-tag">Ready · 2 Imports</span>
             </div>
             <div class="action-toolbar">
               <input
-                id="chat-plan-file-input"
+                id="chat-diagram-file-input"
                 name="chat_diagram"
                 type="file"
                 accept=".png,.jpg,.jpeg,.webp,.pdf"
-                data-testid="chat-plan-file-input"
+                data-testid="chat-diagram-file-input"
                 class="sr-only"
               />
               <input
-                id="chat-scope-file-input"
-                name="chat_scope_file"
+                id="chat-plan-file-input"
+                name="chat_plan_file"
                 type="file"
-                accept=".pdf,.txt,.md,.rtf,.csv"
-                data-testid="chat-scope-file-input"
+                accept=".pdf,.txt,.md,.rtf,.csv,.png,.jpg,.jpeg,.webp"
+                data-testid="chat-plan-file-input"
                 class="sr-only"
               />
-              <button id="chat-import-plan-btn" type="button" class="btn btn-accent-teal btn-sm" data-testid="chat-import-plan-btn" title="Import an architectural plan (PDF, PNG, JPG, WEBP) directly in chat to detect Renovation vs. New Construction">
-                + Import Plan
+              <button id="chat-import-diagram-btn" type="button" class="btn btn-secondary btn-sm" data-testid="chat-import-diagram-btn" title="Import a Building Diagram (floorplan/elevation PNG, JPG, WEBP, PDF) directly in chat">
+                + Import Diagram
               </button>
-              <button id="chat-attach-scope-btn" type="button" class="btn btn-secondary btn-sm" data-testid="chat-attach-scope-btn" title="Optionally attach a written Scope of Work file (PDF, TXT, MD, RTF) alongside your plan">
-                + Scope Doc
+              <button id="chat-import-plan-btn" type="button" class="btn btn-accent-teal btn-sm" data-testid="chat-import-plan-btn" title="Import a separate Project Plan or Scope of Work (PDF, TXT, MD, RTF, CSV, or image) to detect Renovation vs. New Construction">
+                + Import Plan
               </button>
               <button id="chat-clear-btn" type="button" class="btn btn-ghost btn-sm" data-testid="chat-clear-btn" title="Clear chat transcript (does not delete SQLite revisions)">Clear Chat</button>
               <button id="chat-collapse-btn" type="button" class="btn btn-ghost btn-sm" data-testid="chat-collapse-btn" aria-expanded="true" aria-controls="chat-card-body" title="Collapse or expand the chat conversation panel">Hide Chat ▴</button>
-              <button type="button" class="btn btn-ghost btn-sm card-expand-btn" data-expand-card="estimate-chat-card" data-testid="expand-chat-btn" aria-expanded="false" title="Expand Plan Import &amp; Estimate Change Chatbox to full screen">⤢ Expand</button>
+              <button type="button" class="btn btn-ghost btn-sm card-expand-btn" data-expand-card="estimate-chat-card" data-testid="expand-chat-btn" aria-expanded="false" title="Expand Chatbox to full screen">⤢ Expand</button>
             </div>
           </div>
           <div id="chat-card-body" class="chat-card-body">
           <p class="price-review-hint" style="margin-bottom:8px;">
-            Import or drop any floorplan/PDF (or paste an image with <kbd>Ctrl+V</kbd>) to detect <strong>Renovation vs. New Construction</strong> immediately, or type any cost edit (add/remove items, set prices, change location/scope/overhead). Every edit re-verifies in Lean 4 with 1-click Undo.
+            Import a <strong>Building Diagram</strong> and/or a separate <strong>Project Plan</strong> (or drag-drop / paste with <kbd>Ctrl+V</kbd>) to detect <strong>Renovation vs. New Construction</strong> immediately, or type any cost edit. Every edit re-verifies in Lean 4 with 1-click Undo.
           </p>
           <div id="chat-attachment-bar" class="chat-attachment-bar" data-testid="chat-attachment-bar" hidden>
-            <span id="chat-attachment-label" class="mono"></span>
-            <button id="chat-attachment-clear-btn" type="button" class="btn btn-ghost btn-xs" data-testid="chat-attachment-clear-btn">Remove</button>
+            <div id="chat-attachment-pills" class="chat-attachment-pills" data-testid="chat-attachment-pills"></div>
           </div>
           <div class="chat-quick-chips" role="group" aria-label="Quick estimate change prompts">
-            <button type="button" class="chat-quick-chip chat-chip-import" id="chat-chip-import-plan" data-testid="chat-chip-import-plan">+ Import Plan (Detect Renovation)</button>
+            <button type="button" class="chat-quick-chip chat-chip-import" id="chat-chip-import-diagram" data-testid="chat-chip-import-diagram">+ Import Diagram</button>
+            <button type="button" class="chat-quick-chip chat-chip-import-plan" id="chat-chip-import-plan" data-testid="chat-chip-import-plan">+ Import Plan (Detect Renovation)</button>
             <button type="button" class="chat-quick-chip chat-chip-reno" data-chat-prompt="Switch to renovation mode, major structures are already in place" data-testid="chat-chip-renovation">Renovation (Major Structures)</button>
             <button type="button" class="chat-quick-chip" data-chat-prompt="Switch to new build" data-testid="chat-chip-new-build">New Build</button>
             <button type="button" class="chat-quick-chip" data-chat-prompt="Remove roofing" data-testid="chat-chip-remove-roof">Remove Roofing</button>
@@ -1066,9 +1118,9 @@
             <button type="button" class="chat-quick-chip" data-chat-prompt="Add 300 sqft composite deck" data-testid="chat-chip-add-deck">+ Add 300sf Deck</button>
             <button type="button" class="chat-quick-chip" data-chat-prompt="What does the plan and scope of work say?" data-testid="chat-chip-inspect-scope">Inspect Plan &amp; Scope</button>
           </div>
-          <div id="chat-messages-log" class="chat-messages-log" data-testid="chat-messages-log" role="log" aria-live="polite" aria-label="Plan import and estimate change conversation"></div>
+          <div id="chat-messages-log" class="chat-messages-log" data-testid="chat-messages-log" role="log" aria-live="polite" aria-label="Diagram, plan import and estimate change conversation"></div>
           <form id="estimate-chat-form" class="chat-input-form" data-testid="estimate-chat-form" novalidate>
-            <label for="chat-input" class="sr-only">Describe a change or ask about an imported plan</label>
+            <label for="chat-input" class="sr-only">Describe a change or ask about an imported diagram or project plan</label>
             <textarea
               id="chat-input"
               name="chat_message"
@@ -1076,12 +1128,13 @@
               data-testid="chat-input"
               rows="2"
               maxlength="4000"
-              placeholder="Drop a plan PDF/PNG here, paste an image (Ctrl+V), or type any edit (e.g. 'set kitchen cabinets to $18,000', 'switch to renovation', 'add a new bathroom', 'change location to Miami, FL')..."
+              placeholder="Drop a diagram or project plan here, paste an image (Ctrl+V), or type any edit (e.g. 'set kitchen cabinets to $18,000', 'switch to renovation', 'add a new bathroom', 'change location to Miami, FL')..."
             ></textarea>
             <div class="chat-input-actions">
-              <span id="chat-status-text" class="chat-status-text muted mono" data-testid="chat-status-text">Enter to send · Shift+Enter for new line · Drop or Ctrl+V plan image</span>
+              <span id="chat-status-text" class="chat-status-text muted mono" data-testid="chat-status-text">Enter to send · Shift+Enter for new line · Import Diagram &amp; Plan separately</span>
               <div class="chat-composer-btns">
-                <button id="chat-composer-import-btn" type="button" class="btn btn-secondary btn-sm" data-testid="chat-composer-import-btn" title="Select a blueprint PDF, PNG, JPG, or WEBP file to inspect and estimate">+ Import Plan</button>
+                <button id="chat-composer-diagram-btn" type="button" class="btn btn-secondary btn-sm" data-testid="chat-composer-diagram-btn" title="Import a Building Diagram (PNG, JPG, WEBP, PDF)">+ Diagram</button>
+                <button id="chat-composer-plan-btn" type="button" class="btn btn-secondary btn-sm" data-testid="chat-composer-plan-btn" title="Import a separate Project Plan / Scope file (PDF, TXT, MD, RTF, CSV)">+ Plan</button>
                 <button id="chat-send-btn" type="submit" class="btn btn-primary btn-sm" data-testid="chat-send-btn">Apply Change</button>
               </div>
             </div>
