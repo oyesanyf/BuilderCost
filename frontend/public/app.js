@@ -140,6 +140,7 @@
   const materialsSpecCard = document.getElementById('materials-spec-card');
   const specSummaryBadge = document.getElementById('spec-summary-badge');
   const aiSummaryBadge = document.getElementById('ai-summary-badge');
+  const emptyImportDiagramChatBtn = document.getElementById('empty-import-diagram-chat-btn');
   const emptyImportPlanChatBtn = document.getElementById('empty-import-plan-chat-btn');
   const emptyUploadPlanBtn = document.getElementById('empty-upload-plan-btn');
 
@@ -168,6 +169,7 @@
   const estimateForm = document.getElementById('estimate-form');
   const diagramDropzone = document.getElementById('diagram-dropzone');
   const diagramInput = document.getElementById('diagram-input');
+  const diagramClearBtn = document.getElementById('diagram-clear-btn');
   const dropzonePrompt = document.getElementById('dropzone-prompt');
   const diagramPreviewWrap = document.getElementById('diagram-preview-wrap');
   const diagramPreviewImg = document.getElementById('diagram-preview');
@@ -176,6 +178,11 @@
   const diagramPdfNotice = document.getElementById('diagram-pdf-notice');
   const diagramQualityBadge = document.getElementById('diagram-quality-badge');
   const diagramAddressBanner = document.getElementById('diagram-address-banner');
+  const planDropzone = document.getElementById('plan-dropzone');
+  const planDropzonePrompt = document.getElementById('plan-dropzone-prompt');
+  const planPreviewWrap = document.getElementById('plan-preview-wrap');
+  const planPreviewImg = document.getElementById('plan-preview-img');
+  const planFileMeta = document.getElementById('plan-file-meta');
   const scopeOfWorkInput = document.getElementById('scope-of-work-input');
   const scopeFileInput = document.getElementById('scope-file-input');
   const scopeFileBtn = document.getElementById('scope-file-btn');
@@ -221,15 +228,16 @@
   const estimateChatCard = document.getElementById('estimate-chat-card');
   const chatEngineTag = document.getElementById('chat-engine-tag');
   const chatMsgCountTag = document.getElementById('chat-msg-count-tag');
+  const chatDiagramFileInput = document.getElementById('chat-diagram-file-input');
   const chatPlanFileInput = document.getElementById('chat-plan-file-input');
-  const chatScopeFileInput = document.getElementById('chat-scope-file-input');
+  const chatImportDiagramBtn = document.getElementById('chat-import-diagram-btn');
   const chatImportPlanBtn = document.getElementById('chat-import-plan-btn');
-  const chatAttachScopeBtn = document.getElementById('chat-attach-scope-btn');
-  const chatComposerImportBtn = document.getElementById('chat-composer-import-btn');
+  const chatComposerDiagramBtn = document.getElementById('chat-composer-diagram-btn');
+  const chatComposerPlanBtn = document.getElementById('chat-composer-plan-btn');
+  const chatChipImportDiagramBtn = document.getElementById('chat-chip-import-diagram');
   const chatChipImportPlanBtn = document.getElementById('chat-chip-import-plan');
   const chatAttachmentBar = document.getElementById('chat-attachment-bar');
-  const chatAttachmentLabel = document.getElementById('chat-attachment-label');
-  const chatAttachmentClearBtn = document.getElementById('chat-attachment-clear-btn');
+  const chatAttachmentPills = document.getElementById('chat-attachment-pills');
   const chatClearBtn = document.getElementById('chat-clear-btn');
   const chatCollapseBtn = document.getElementById('chat-collapse-btn');
   const globalActionAlert = document.getElementById('global-action-alert');
@@ -1031,7 +1039,8 @@
     activeCategoryFilter = null;
     if (materialsCategoryFilterChip) materialsCategoryFilterChip.hidden = true;
     if (chatAttachmentBar) chatAttachmentBar.hidden = true;
-    if (chatScopeFileInput) chatScopeFileInput.value = '';
+    if (chatAttachmentPills) chatAttachmentPills.textContent = '';
+    if (chatDiagramFileInput) chatDiagramFileInput.value = '';
     if (chatPlanFileInput) chatPlanFileInput.value = '';
     showingRoomCodesOverlay = true;
     agreedMaterials.clear();
@@ -1051,6 +1060,7 @@
     }
 
     if (diagramInput) diagramInput.value = '';
+    if (diagramClearBtn) diagramClearBtn.hidden = true;
     if (diagramPreviewImg) diagramPreviewImg.removeAttribute('src');
     if (diagramPreviewWrap) diagramPreviewWrap.hidden = true;
     if (dropzonePrompt) dropzonePrompt.hidden = false;
@@ -1065,8 +1075,14 @@
     if (scopeFileInput) scopeFileInput.value = '';
     if (scopeFileName) {
       scopeFileName.textContent = '';
-      scopeFileName.hidden = true;
     }
+    if (planFileMeta) planFileMeta.textContent = '';
+    if (planPreviewImg) {
+      planPreviewImg.removeAttribute('src');
+      planPreviewImg.hidden = true;
+    }
+    if (planPreviewWrap) planPreviewWrap.hidden = true;
+    if (planDropzonePrompt) planDropzonePrompt.hidden = false;
     if (scopeFileClearBtn) scopeFileClearBtn.hidden = true;
     if (geocodePreviewCard) geocodePreviewCard.hidden = true;
 
@@ -1286,18 +1302,19 @@
     updateSidebarSummaryBadges();
   }
 
-  function handleSelectedFile(file) {
-    clearFormError();
-    if (!file) return;
-
-    const ext = (file.name.split('.').pop() || '').toLowerCase();
-    const allowed = new Set(['png', 'jpg', 'jpeg', 'webp', 'pdf']);
-    if (!allowed.has(ext)) {
-      showFormError('Unsupported file format. Please upload a PNG, JPG, WEBP, or PDF diagram.');
+  function syncDiagramDropzoneUi(file) {
+    if (!file) {
+      if (diagramInput) diagramInput.value = '';
+      if (diagramPreviewImg) diagramPreviewImg.removeAttribute('src');
+      if (diagramPreviewWrap) diagramPreviewWrap.hidden = true;
+      if (dropzonePrompt) dropzonePrompt.hidden = false;
+      if (diagramPdfNotice) diagramPdfNotice.hidden = true;
+      if (diagramQualityBadge) diagramQualityBadge.hidden = true;
+      if (diagramAddressBanner) diagramAddressBanner.hidden = true;
+      if (diagramClearBtn) diagramClearBtn.hidden = true;
       return;
     }
-
-    selectedFile = file;
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
     try {
       const dt = new DataTransfer();
       dt.items.add(file);
@@ -1305,32 +1322,144 @@
     } catch {
       // Some environments disallow programmatic assignment to input.files; selectedFile holds the reference.
     }
-
-    diagramFilename.textContent = file.name;
-    diagramFileinfo.textContent = `${ext.toUpperCase()} · ${formatBytes(file.size)}`;
-    dropzonePrompt.hidden = true;
-    diagramPreviewWrap.hidden = false;
-
+    if (diagramFilename) diagramFilename.textContent = file.name;
+    if (diagramFileinfo) diagramFileinfo.textContent = `${ext.toUpperCase()} · ${formatBytes(file.size)}`;
+    if (dropzonePrompt) dropzonePrompt.hidden = true;
+    if (diagramPreviewWrap) diagramPreviewWrap.hidden = false;
+    if (diagramClearBtn) diagramClearBtn.hidden = false;
     if (diagramQualityBadge) diagramQualityBadge.hidden = true;
     if (diagramAddressBanner) diagramAddressBanner.hidden = true;
-
     if (ext === 'pdf') {
-      diagramPdfNotice.textContent = 'PDF selected — inspecting sheets, enhancing clarity & checking for address...';
-      diagramPdfNotice.hidden = false;
-      diagramPreviewImg.src = makePdfBadgeSvgDataUrl(file.name);
+      if (diagramPdfNotice) {
+        diagramPdfNotice.textContent = 'PDF selected — inspecting sheets, enhancing clarity & checking for address...';
+        diagramPdfNotice.hidden = false;
+      }
+      if (diagramPreviewImg) diagramPreviewImg.src = makePdfBadgeSvgDataUrl(file.name);
     } else {
-      diagramPdfNotice.hidden = true;
+      if (diagramPdfNotice) diagramPdfNotice.hidden = true;
       const reader = new FileReader();
       reader.onload = (evt) => {
-        if (typeof evt.target?.result === 'string') {
+        if (typeof evt.target?.result === 'string' && diagramPreviewImg) {
           diagramPreviewImg.src = evt.target.result;
         }
       };
       reader.readAsDataURL(file);
     }
+  }
 
-    // Fast background inspection: auto-enhances poor images, selects PDF floor plan sheet, and detects residential address
-    inspectUploadedDiagram(file);
+  function syncPlanDropzoneUi(file, previewUrl = '') {
+    if (!file) {
+      if (scopeFileInput) scopeFileInput.value = '';
+      if (scopeFileName) scopeFileName.textContent = '';
+      if (planFileMeta) planFileMeta.textContent = '';
+      if (planPreviewImg) {
+        planPreviewImg.removeAttribute('src');
+        planPreviewImg.hidden = true;
+      }
+      if (planPreviewWrap) planPreviewWrap.hidden = true;
+      if (planDropzonePrompt) planDropzonePrompt.hidden = false;
+      if (scopeFileClearBtn) scopeFileClearBtn.hidden = true;
+      return;
+    }
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    try {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      if (scopeFileInput) scopeFileInput.files = dt.files;
+    } catch {
+      // ignore programmatic files restriction
+    }
+    if (scopeFileName) {
+      scopeFileName.textContent = file.name;
+      scopeFileName.hidden = false;
+    }
+    if (planFileMeta) {
+      planFileMeta.textContent = `${ext.toUpperCase() || 'DOC'} · ${formatBytes(file.size)} · Imported separately from diagram`;
+    }
+    if (planDropzonePrompt) planDropzonePrompt.hidden = true;
+    if (planPreviewWrap) planPreviewWrap.hidden = false;
+    if (scopeFileClearBtn) scopeFileClearBtn.hidden = false;
+    if (planPreviewImg) {
+      if (previewUrl) {
+        planPreviewImg.src = previewUrl;
+        planPreviewImg.hidden = false;
+      } else if (['png', 'jpg', 'jpeg', 'webp'].includes(ext)) {
+        const reader = new FileReader();
+        reader.onload = (evt) => {
+          if (typeof evt.target?.result === 'string') {
+            planPreviewImg.src = evt.target.result;
+            planPreviewImg.hidden = false;
+          }
+        };
+        reader.readAsDataURL(file);
+      } else {
+        planPreviewImg.hidden = true;
+      }
+    }
+  }
+
+  function handleSelectedFile(file) {
+    clearFormError();
+    if (!file) return;
+
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    const allowed = new Set(['png', 'jpg', 'jpeg', 'webp', 'pdf']);
+    if (!allowed.has(ext)) {
+      showFormError('Unsupported Building Diagram format. Please upload a PNG, JPG, WEBP, or PDF diagram.');
+      return;
+    }
+
+    selectedFile = file;
+    syncDiagramDropzoneUi(file);
+    syncChatAttachmentBar();
+
+    // Fast background inspection: auto-enhances poor images, selects PDF floor plan sheet, detects address & reconciles with any separate Project Plan
+    inspectUploadedInputs({ diagramFile: file, planFile: selectedScopeFile });
+  }
+
+  function handleSelectedPlanFile(file) {
+    clearFormError();
+    if (!file) return;
+
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    const allowed = new Set(['pdf', 'txt', 'md', 'rtf', 'csv', 'json', 'png', 'jpg', 'jpeg', 'webp']);
+    if (!allowed.has(ext)) {
+      showFormError('Unsupported Project Plan format. Allowed: PDF, TXT, MD, RTF, CSV, PNG, JPG, or WEBP.');
+      return;
+    }
+
+    selectedScopeFile = file;
+    pendingChatScopeFile = file;
+    syncPlanDropzoneUi(file);
+    syncChatAttachmentBar();
+
+    // Inspect the Project Plan immediately (works standalone OR reconciled jointly with any loaded Building Diagram!)
+    inspectUploadedInputs({ diagramFile: selectedFile, planFile: file });
+  }
+
+  function clearSelectedDiagram() {
+    selectedFile = null;
+    syncDiagramDropzoneUi(null);
+    syncChatAttachmentBar();
+    if (selectedScopeFile) {
+      inspectUploadedInputs({ diagramFile: null, planFile: selectedScopeFile });
+    } else if (diagramScopeBanner) {
+      diagramScopeBanner.textContent = '';
+      diagramScopeBanner.hidden = true;
+    }
+  }
+
+  function clearSelectedPlan() {
+    selectedScopeFile = null;
+    pendingChatScopeFile = null;
+    syncPlanDropzoneUi(null);
+    syncChatAttachmentBar();
+    if (selectedFile) {
+      inspectUploadedInputs({ diagramFile: selectedFile, planFile: null });
+    } else if (diagramScopeBanner) {
+      diagramScopeBanner.textContent = '';
+      diagramScopeBanner.hidden = true;
+    }
   }
 
   function renderScopeAnalysisBanner(sa) {
@@ -1381,44 +1510,62 @@
     }
   }
 
-  async function inspectUploadedDiagram(file, opts = {}) {
-    if (!file) return;
-    const isRaster = !/\.pdf$/i.test(file.name || '');
-    const runVision = opts.runVision === true || isRaster;
+  async function inspectUploadedInputs({ diagramFile = null, planFile = null, runVision = false } = {}) {
+    if (!diagramFile && !planFile) return;
+    const isRasterDiagram = diagramFile ? !/\.pdf$/i.test(diagramFile.name || '') : false;
+    const shouldRunVision = runVision === true || isRasterDiagram;
     try {
       const fd = new FormData();
-      fd.append('diagram', file);
+      if (diagramFile) {
+        fd.append('diagram', diagramFile);
+      }
+      if (planFile) {
+        fd.append('plan_file', planFile);
+      }
       if (scopeOfWorkInput?.value?.trim()) {
         fd.append('scope_of_work', scopeOfWorkInput.value.trim());
       }
-      if (selectedScopeFile) {
-        fd.append('scope_file', selectedScopeFile);
-      }
-      if (runVision) {
+      if (shouldRunVision) {
         fd.append('run_vision', 'true');
       }
       const res = await fetch('/api/diagram/inspect', { method: 'POST', body: fd });
       if (!res.ok) return;
       const info = await res.json().catch(() => null);
-      if (!info || selectedFile !== file) return;
+      if (!info) return;
+      if (diagramFile && selectedFile !== diagramFile) return;
+      if (!diagramFile && planFile && selectedScopeFile !== planFile) return;
 
-      if (info.preview_data_url) {
-        diagramPreviewImg.src = info.preview_data_url;
+      if (diagramFile) {
+        if (info.preview_data_url && diagramPreviewImg) {
+          diagramPreviewImg.src = info.preview_data_url;
+        }
+        if (info.format === 'pdf' && diagramPdfNotice) {
+          diagramPdfNotice.textContent = `PDF Sheet ${info.selected_page || 1} of ${info.page_count || 1} selected`;
+          diagramPdfNotice.hidden = false;
+        }
+        if (info.image_quality && diagramQualityBadge) {
+          const iq = info.image_quality;
+          diagramQualityBadge.textContent = iq.was_enhanced
+            ? `Image Auto-Enhanced: ${iq.quality_score_before} → ${iq.quality_score_after} (${iq.resolution_px})`
+            : `Image Quality: ${iq.quality_score_after}/100 (${iq.resolution_px})`;
+          diagramQualityBadge.hidden = false;
+        }
+      } else if (planFile) {
+        if (info.preview_data_url && planPreviewImg) {
+          planPreviewImg.src = info.preview_data_url;
+          planPreviewImg.hidden = false;
+        }
+        if (planFileMeta) {
+          const sheetTxt = Number(info.page_count || 1) > 1 ? ` · ${info.page_count} pages` : '';
+          planFileMeta.textContent = `${String(info.format || 'PLAN').toUpperCase()}${sheetTxt} · ${formatBytes(planFile.size)} · Analyzed`;
+        }
       }
-      if (info.format === 'pdf') {
-        diagramPdfNotice.textContent = `PDF Sheet ${info.selected_page || 1} of ${info.page_count || 1} selected`;
-        diagramPdfNotice.hidden = false;
-      }
-      if (info.image_quality && diagramQualityBadge) {
-        const iq = info.image_quality;
-        diagramQualityBadge.textContent = iq.was_enhanced
-          ? `Image Auto-Enhanced: ${iq.quality_score_before} → ${iq.quality_score_after} (${iq.resolution_px})`
-          : `Image Quality: ${iq.quality_score_after}/100 (${iq.resolution_px})`;
-        diagramQualityBadge.hidden = false;
-      }
-      if (info.detected_address && diagramAddressBanner) {
-        diagramAddressBanner.textContent = `Plan address detected: ${info.detected_address}`;
-        diagramAddressBanner.hidden = false;
+
+      if (info.detected_address) {
+        if (diagramFile && diagramAddressBanner) {
+          diagramAddressBanner.textContent = `Plan address detected: ${info.detected_address}`;
+          diagramAddressBanner.hidden = false;
+        }
         const curLoc = (locationInput.value || '').trim().toLowerCase();
         if (
           useDiagramAddressInput?.checked &&
@@ -1434,6 +1581,10 @@
     } catch {
       // Non-fatal preview enhancement check
     }
+  }
+
+  function inspectUploadedDiagram(file, opts = {}) {
+    return inspectUploadedInputs({ diagramFile: file, planFile: selectedScopeFile, runVision: opts.runVision === true });
   }
 
   function renderOllamaStatus(statusData) {
@@ -3420,14 +3571,50 @@
   }
 
   function syncChatAttachmentBar() {
-    if (!chatAttachmentBar || !chatAttachmentLabel) return;
-    if (pendingChatScopeFile) {
-      chatAttachmentLabel.textContent = `Attached Scope Doc: ${pendingChatScopeFile.name} (${formatBytes(pendingChatScopeFile.size)})`;
-      chatAttachmentBar.hidden = false;
-    } else {
-      chatAttachmentLabel.textContent = '';
+    if (!chatAttachmentBar || !chatAttachmentPills) return;
+    chatAttachmentPills.textContent = '';
+    const activeDiagram = selectedFile;
+    const activePlan = selectedScopeFile || pendingChatScopeFile;
+    if (!activeDiagram && !activePlan) {
       chatAttachmentBar.hidden = true;
+      return;
     }
+
+    if (activeDiagram) {
+      const pill = document.createElement('span');
+      pill.className = 'chat-attach-pill chat-attach-pill-diagram mono';
+      pill.dataset.testid = 'chat-attached-diagram-pill';
+      const lbl = document.createElement('span');
+      lbl.textContent = `Diagram: ${activeDiagram.name} (${formatBytes(activeDiagram.size)})`;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'chat-attach-remove-btn';
+      rm.setAttribute('aria-label', 'Remove Building Diagram');
+      rm.title = 'Remove Building Diagram';
+      rm.textContent = '×';
+      rm.addEventListener('click', () => clearSelectedDiagram());
+      pill.append(lbl, rm);
+      chatAttachmentPills.appendChild(pill);
+    }
+
+    if (activePlan) {
+      const pill = document.createElement('span');
+      pill.className = 'chat-attach-pill chat-attach-pill-plan mono';
+      pill.dataset.testid = 'chat-attached-plan-pill';
+      const lbl = document.createElement('span');
+      lbl.textContent = `Plan: ${activePlan.name} (${formatBytes(activePlan.size)})`;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'chat-attach-remove-btn';
+      rm.setAttribute('aria-label', 'Remove Project Plan');
+      rm.title = 'Remove Project Plan';
+      rm.textContent = '×';
+      rm.addEventListener('click', () => clearSelectedPlan());
+      pill.append(lbl, rm);
+      chatAttachmentPills.appendChild(pill);
+    }
+
+    chatAttachmentBar.hidden = false;
   }
 
   function renderPlanVerdictCardEl(verdict) {
@@ -3503,11 +3690,18 @@
         sp.textContent = `↻ Replace: ${EXISTING_STRUCTURE_LABELS[k] || k}`;
         chips.appendChild(sp);
       }
-      for (const w of workItems.slice(0, 5)) {
+      const maxWorkChips = 8;
+      for (const w of workItems.slice(0, maxWorkChips)) {
         const sp = document.createElement('span');
         sp.className = 'verdict-chip chip-work';
         sp.textContent = `+ ${w}`;
         chips.appendChild(sp);
+      }
+      if (workItems.length > maxWorkChips) {
+        const more = document.createElement('span');
+        more.className = 'verdict-chip';
+        more.textContent = `+${workItems.length - maxWorkChips} more`;
+        chips.appendChild(more);
       }
       card.appendChild(chips);
     }
@@ -3515,39 +3709,53 @@
     const actions = document.createElement('div');
     actions.className = 'chat-verdict-actions';
 
-    const estBtn = document.createElement('button');
-    estBtn.type = 'button';
-    estBtn.className = 'btn btn-primary btn-xs';
-    estBtn.dataset.testid = 'verdict-estimate-plan-btn';
-    estBtn.textContent = 'Estimate This Plan (Lean 4)';
-    estBtn.addEventListener('click', () => {
-      if (estBtn.disabled) return;
-      if (verdict.fileRef) {
-        selectedFile = verdict.fileRef;
-        try {
-          const dt = new DataTransfer();
-          dt.items.add(verdict.fileRef);
-          diagramInput.files = dt.files;
-        } catch { /* ignore */ }
-      }
-      if (verdict.detected_address && locationInput) {
-        locationInput.value = verdict.detected_address;
-        syncLocationChipHighlight();
-      }
-      if (isReno) {
-        setProjectScopeUi('renovation', existing.length ? existing : DEFAULT_RENOVATION_STRUCTURES, { syncCheckboxes: true });
-      } else {
-        setProjectScopeUi('new_build', [], { syncCheckboxes: false });
-      }
-      if (pendingChatScopeFile) {
-        selectedScopeFile = pendingChatScopeFile;
-      }
-      activeVerdictEstimateBtn = estBtn;
-      estBtn.disabled = true;
-      estBtn.textContent = 'Estimating (Lean 4)...';
-      submitEstimate(new Event('submit'));
-    });
-    actions.appendChild(estBtn);
+    const canEstimateNow = Boolean(selectedFile || verdict.has_diagram_visual || (verdict.fileRef && verdict.import_kind !== 'plan'));
+    if (canEstimateNow) {
+      const estBtn = document.createElement('button');
+      estBtn.type = 'button';
+      estBtn.className = 'btn btn-primary btn-xs';
+      estBtn.dataset.testid = 'verdict-estimate-plan-btn';
+      estBtn.textContent = (selectedFile && selectedScopeFile)
+        ? 'Estimate Diagram + Plan (Lean 4)'
+        : 'Estimate This Plan (Lean 4)';
+      estBtn.addEventListener('click', () => {
+        if (estBtn.disabled) return;
+        if (verdict.fileRef && verdict.import_kind !== 'plan') {
+          selectedFile = verdict.fileRef;
+          syncDiagramDropzoneUi(verdict.fileRef);
+        } else if (!selectedFile && verdict.fileRef && verdict.has_diagram_visual) {
+          selectedFile = verdict.fileRef;
+          syncDiagramDropzoneUi(verdict.fileRef);
+        }
+        if (verdict.detected_address && locationInput) {
+          locationInput.value = verdict.detected_address;
+          syncLocationChipHighlight();
+        }
+        if (isReno) {
+          setProjectScopeUi('renovation', existing.length ? existing : DEFAULT_RENOVATION_STRUCTURES, { syncCheckboxes: true });
+        } else {
+          setProjectScopeUi('new_build', [], { syncCheckboxes: false });
+        }
+        if (pendingChatScopeFile && !selectedScopeFile) {
+          selectedScopeFile = pendingChatScopeFile;
+        }
+        activeVerdictEstimateBtn = estBtn;
+        estBtn.disabled = true;
+        estBtn.textContent = 'Estimating (Lean 4)...';
+        submitEstimate(new Event('submit'));
+      });
+      actions.appendChild(estBtn);
+    } else {
+      const addDiagBtn = document.createElement('button');
+      addDiagBtn.type = 'button';
+      addDiagBtn.className = 'btn btn-primary btn-xs';
+      addDiagBtn.dataset.testid = 'verdict-upload-diagram-btn';
+      addDiagBtn.textContent = '+ Import Building Diagram to Estimate';
+      addDiagBtn.addEventListener('click', () => {
+        chatDiagramFileInput?.click();
+      });
+      actions.appendChild(addDiagBtn);
+    }
 
     if (lastEstimateData?.estimate_id && !verdict.already_applied) {
       const applyBtn = document.createElement('button');
@@ -3556,8 +3764,10 @@
       applyBtn.dataset.testid = 'verdict-apply-scope-btn';
       applyBtn.textContent = 'Apply Plan Scope to Active Estimate';
       applyBtn.addEventListener('click', () => {
-        if (verdict.fileRef) {
-          importPlanViaChat(verdict.fileRef, { applyToEstimate: true });
+        if (verdict.fileRef && verdict.import_kind === 'plan') {
+          importPlanDocViaChat(verdict.fileRef, { applyToEstimate: true });
+        } else if (verdict.fileRef) {
+          importDiagramViaChat(verdict.fileRef, { applyToEstimate: true });
         } else {
           applyScopeToCurrentEstimate(
             isReno ? 'renovation' : 'new_build',
@@ -3581,7 +3791,7 @@
 
     if (chatMsgCountTag) {
       chatMsgCountTag.textContent = list.length === 0
-        ? (lastEstimateData ? 'Ready · Drop Plan' : 'Drop Plan to Start')
+        ? (lastEstimateData ? 'Ready · 2 Imports' : 'Import Diagram / Plan')
         : `${list.length} ${list.length === 1 ? 'message' : 'messages'}`;
     }
 
@@ -3594,16 +3804,16 @@
       who.textContent = 'BuilderCost Assistant';
       const badge = document.createElement('span');
       badge.className = 'mono';
-      badge.textContent = 'Plan Inspector + Lean 4';
+      badge.textContent = 'Diagram + Plan Inspector + Lean 4';
       head.append(who, badge);
 
       const txt = document.createElement('div');
       txt.className = 'chat-bubble-text';
       txt.textContent = lastEstimateData
-        ? 'Drop a blueprint/PDF, paste a plan screenshot (Ctrl+V), or type any edit — every change recalculates & verifies in Lean 4:\n'
-          + '• Import plan: click "+ Import Plan" or drag-drop a PDF/PNG to check Renovation vs. New Construction\n'
+        ? 'Import a Building Diagram and/or a separate Project Plan, paste an image (Ctrl+V), or type any edit — every change verifies in Lean 4:\n'
+          + '• 2 Separate Imports: click "+ Import Diagram" (floorplan/elevation) or "+ Import Plan" (project plan / scope doc)\n'
           + '• Direct edits: "Set kitchen cabinets to $18,000", "Remove roofing", "Add a new bathroom", "Set overhead to 12%"'
-        : 'Welcome! Click "+ Import Plan", drag-and-drop any blueprint/PDF here, or paste an image (Ctrl+V) to immediately detect whether your project is a RENOVATION or NEW CONSTRUCTION and generate a full Lean 4–verified estimate in 1 click.';
+        : 'Welcome! Use the 2 separate imports above — "+ Import Diagram" (floorplan/elevation) and "+ Import Plan" (written project plan / permit scope) — or drag-and-drop files here to immediately detect RENOVATION vs. NEW CONSTRUCTION and generate a Lean 4–verified estimate.';
       welcome.append(head, txt);
       chatMessagesLog.appendChild(welcome);
       return;
@@ -3719,27 +3929,31 @@
     chatMessagesLog.scrollTop = chatMessagesLog.scrollHeight;
   }
 
-  async function importPlanViaChat(file, opts = {}) {
+  async function importFileViaChat(file, kind = 'diagram', opts = {}) {
     if (!file || chatInFlight) return;
     setChatCardCollapsed(false);
+    const isPlanKind = kind === 'plan';
     const ext = (file.name.split('.').pop() || '').toLowerCase();
-    const allowed = new Set(['png', 'jpg', 'jpeg', 'webp', 'pdf']);
+    const allowed = isPlanKind
+      ? new Set(['pdf', 'txt', 'md', 'rtf', 'csv', 'json', 'png', 'jpg', 'jpeg', 'webp'])
+      : new Set(['png', 'jpg', 'jpeg', 'webp', 'pdf']);
     if (!allowed.has(ext)) {
-      showFormError('Unsupported plan format. Please import a PNG, JPG, WEBP, or PDF diagram.');
+      showFormError(isPlanKind
+        ? 'Unsupported Project Plan format. Allowed: PDF, TXT, MD, RTF, CSV, PNG, JPG, or WEBP.'
+        : 'Unsupported Building Diagram format. Please import a PNG, JPG, WEBP, or PDF diagram.');
       return;
     }
 
-    // Keep setup dropzone synchronized so 1-click "Estimate This Plan (Lean 4)" works seamlessly
-    selectedFile = file;
-    try {
-      const dt = new DataTransfer();
-      dt.items.add(file);
-      diagramInput.files = dt.files;
-    } catch { /* ignore */ }
-    if (diagramFilename) diagramFilename.textContent = file.name;
-    if (diagramFileinfo) diagramFileinfo.textContent = `${ext.toUpperCase()} · ${formatBytes(file.size)}`;
-    if (dropzonePrompt) dropzonePrompt.hidden = true;
-    if (diagramPreviewWrap) diagramPreviewWrap.hidden = false;
+    // Keep Left Setup Panel (1A Diagram / 1B Project Plan) synchronized seamlessly!
+    if (isPlanKind) {
+      selectedScopeFile = file;
+      pendingChatScopeFile = file;
+      syncPlanDropzoneUi(file);
+    } else {
+      selectedFile = file;
+      syncDiagramDropzoneUi(file);
+    }
+    syncChatAttachmentBar();
 
     const typedMsg = opts.message !== undefined ? String(opts.message || '').trim() : (chatInput?.value || '').trim();
     const msgLower = typedMsg.toLowerCase();
@@ -3749,17 +3963,22 @@
         && /\b(apply|update|switch|convert)\b/.test(msgLower));
 
     chatInFlight = true;
+    if (chatImportDiagramBtn) chatImportDiagramBtn.disabled = true;
     if (chatImportPlanBtn) chatImportPlanBtn.disabled = true;
-    if (chatComposerImportBtn) chatComposerImportBtn.disabled = true;
+    if (chatComposerDiagramBtn) chatComposerDiagramBtn.disabled = true;
+    if (chatComposerPlanBtn) chatComposerPlanBtn.disabled = true;
     if (chatSendBtn) {
       chatSendBtn.disabled = true;
-      chatSendBtn.textContent = 'Reading Plan...';
+      chatSendBtn.textContent = isPlanKind ? 'Reading Plan...' : 'Reading Diagram...';
     }
     if (chatStatusText) {
-      chatStatusText.textContent = `Reading "${file.name}" (sheets, AIA callouts, existing vs. proposed structures)...`;
+      chatStatusText.textContent = isPlanKind
+        ? `Reading Project Plan "${file.name}" (detecting Renovation vs. New Construction & scope items)...`
+        : `Reading Building Diagram "${file.name}" (sheets, AIA callouts, existing vs. proposed layers)...`;
     }
     clearFormError();
 
+    const tagLabel = isPlanKind ? 'Imported Plan' : 'Imported Diagram';
     const optimisticList = [
       ...currentChatHistory,
       {
@@ -3767,7 +3986,7 @@
         estimate_id: lastEstimateData?.estimate_id || null,
         created_at_utc: new Date().toISOString(),
         role: 'user',
-        text: typedMsg ? `[Imported Plan: ${file.name}] ${typedMsg}` : `[Imported Plan: ${file.name}]`,
+        text: typedMsg ? `[${tagLabel}: ${file.name}] ${typedMsg}` : `[${tagLabel}: ${file.name}]`,
         changes_applied: [],
       },
     ];
@@ -3776,10 +3995,15 @@
 
     try {
       const fd = new FormData();
-      fd.append('diagram', file);
-      if (pendingChatScopeFile || selectedScopeFile) {
-        fd.append('scope_file', pendingChatScopeFile || selectedScopeFile);
+      const diagFileToSend = isPlanKind ? selectedFile : file;
+      const planFileToSend = isPlanKind ? file : (selectedScopeFile || pendingChatScopeFile);
+      if (diagFileToSend) {
+        fd.append('diagram', diagFileToSend);
       }
+      if (planFileToSend) {
+        fd.append('plan_file', planFileToSend);
+      }
+      fd.append('import_kind', (diagFileToSend && planFileToSend) ? 'diagram_and_plan' : (isPlanKind ? 'plan' : 'diagram'));
       if (scopeOfWorkInput?.value?.trim()) {
         fd.append('scope_of_work', scopeOfWorkInput.value.trim());
       }
@@ -3812,23 +4036,29 @@
       const res = await fetch('/api/estimate/chat/import-plan', { method: 'POST', body: fd });
       const payload = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(extractErrorMessage(payload, `Plan import failed (HTTP ${res.status})`));
+        throw new Error(extractErrorMessage(payload, `Import failed (HTTP ${res.status})`));
       }
 
       const imp = payload.imported_plan || {};
       const sa = payload.scope_analysis || {};
-      lastImportedChatPlan = { file, payload };
+      lastImportedChatPlan = { file, kind, payload };
 
       // Update Setup preview + address + scope banner
-      if (imp.preview_data_url && diagramPreviewImg) {
-        diagramPreviewImg.src = imp.preview_data_url;
+      if (!isPlanKind || diagFileToSend) {
+        if (imp.preview_data_url && diagramPreviewImg) {
+          diagramPreviewImg.src = imp.preview_data_url;
+        }
+        if (imp.format === 'pdf' && diagramPdfNotice) {
+          diagramPdfNotice.textContent = `PDF Sheet ${imp.selected_page || 1} of ${imp.page_count || 1} selected`;
+          diagramPdfNotice.hidden = false;
+        }
+      } else if (isPlanKind && imp.preview_data_url && planPreviewImg) {
+        planPreviewImg.src = imp.preview_data_url;
+        planPreviewImg.hidden = false;
       }
-      if (imp.format === 'pdf' && diagramPdfNotice) {
-        diagramPdfNotice.textContent = `PDF Sheet ${imp.selected_page || 1} of ${imp.page_count || 1} selected`;
-        diagramPdfNotice.hidden = false;
-      }
+
       if (imp.detected_address) {
-        if (diagramAddressBanner) {
+        if (diagramAddressBanner && diagFileToSend) {
           diagramAddressBanner.textContent = `Plan address detected: ${imp.detected_address}`;
           diagramAddressBanner.hidden = false;
         }
@@ -3885,6 +4115,8 @@
 
       const verdictCard = {
         fileRef: file,
+        import_kind: payload.import_kind || kind,
+        has_diagram_visual: Boolean(payload.has_diagram_visual || diagFileToSend),
         filename: imp.filename || file.name,
         page_count: imp.page_count || 1,
         selected_page: imp.selected_page || 1,
@@ -3911,7 +4143,7 @@
           estimate_id: payload.estimate_id || lastEstimateData?.estimate_id || null,
           created_at_utc: new Date().toISOString(),
           role: 'assistant',
-          text: payload.reply || 'Plan inspected.',
+          text: payload.reply || 'Imported file inspected.',
           changes_applied: payload.changes_applied || [],
           before_grand_total_usd: payload.updated ? payload.before_grand_total_usd : null,
           after_grand_total_usd: payload.updated ? payload.after_grand_total_usd : null,
@@ -3927,12 +4159,12 @@
 
       if (chatStatusText) {
         chatStatusText.textContent = verdictCard.detected_project_scope === 'renovation'
-          ? '✓ Plan read: RENOVATION detected — click "Estimate This Plan (Lean 4)" or apply to active estimate.'
-          : '✓ Plan read: NEW CONSTRUCTION detected — click "Estimate This Plan (Lean 4)" to generate full cost takeoff.';
+          ? '✓ RENOVATION detected — import the companion Diagram/Plan or click Estimate (Lean 4).'
+          : '✓ NEW CONSTRUCTION detected — import the companion Diagram/Plan or click Estimate (Lean 4).';
       }
       updateBreadcrumbs();
     } catch (err) {
-      showFormError(`Plan import error: ${err.message}`);
+      showFormError(`Import error: ${err.message}`);
       renderChatHistory([
         ...optimisticList,
         {
@@ -3940,23 +4172,38 @@
           estimate_id: lastEstimateData?.estimate_id || null,
           created_at_utc: new Date().toISOString(),
           role: 'assistant',
-          text: `Could not read imported plan: ${err.message}`,
+          text: `Could not read imported file: ${err.message}`,
           changes_applied: [],
           engine_used: 'error',
         },
       ]);
       if (chatStatusText) {
-        chatStatusText.textContent = 'Plan import error — verify the file is a valid PNG, JPG, WEBP, or PDF.';
+        chatStatusText.textContent = 'Import error — check that the file format is supported.';
       }
     } finally {
       chatInFlight = false;
+      if (chatImportDiagramBtn) chatImportDiagramBtn.disabled = false;
       if (chatImportPlanBtn) chatImportPlanBtn.disabled = false;
-      if (chatComposerImportBtn) chatComposerImportBtn.disabled = false;
+      if (chatComposerDiagramBtn) chatComposerDiagramBtn.disabled = false;
+      if (chatComposerPlanBtn) chatComposerPlanBtn.disabled = false;
       if (chatSendBtn) {
         chatSendBtn.disabled = false;
         chatSendBtn.textContent = 'Apply Change';
       }
     }
+  }
+
+  function importDiagramViaChat(file, opts = {}) {
+    return importFileViaChat(file, 'diagram', opts);
+  }
+
+  function importPlanDocViaChat(file, opts = {}) {
+    return importFileViaChat(file, 'plan', opts);
+  }
+
+  // Backward-compatible alias
+  function importPlanViaChat(file, opts = {}) {
+    return importFileViaChat(file, 'diagram', opts);
   }
 
   async function loadEstimateChatHistory(estimateId) {
@@ -5780,8 +6027,10 @@
     clearFormError();
 
     const file = selectedFile || diagramInput.files?.[0] || null;
-    if (!file) {
-      showFormError('Please select or drop a building diagram (PNG, JPG, WEBP, or PDF).');
+    const planFile = selectedScopeFile || scopeFileInput?.files?.[0] || null;
+    const planIsVisual = Boolean(planFile && /\.(pdf|png|jpe?g|webp)$/i.test(planFile.name || ''));
+    if (!file && !planIsVisual) {
+      showFormError('Please import a Building Diagram (1A — PNG, JPG, WEBP, or PDF) to run visual takeoff.');
       return;
     }
 
@@ -5794,7 +6043,9 @@
 
     const provider = providerSelect.value || 'ollama';
     const formData = new FormData();
-    formData.append('diagram', file);
+    if (file) {
+      formData.append('diagram', file);
+    }
     formData.append('location', location);
     formData.append('ai_provider', provider);
 
@@ -5840,8 +6091,9 @@
     if (scopeOfWorkInput?.value?.trim()) {
       formData.append('scope_of_work', scopeOfWorkInput.value.trim());
     }
-    if (selectedScopeFile) {
-      formData.append('scope_file', selectedScopeFile);
+    if (planFile) {
+      formData.append('plan_file', planFile);
+      formData.append('scope_file', planFile);
     }
     formData.append('structure_type', structureTypeSelect?.value || 'auto');
     formData.append('rebar_spec', rebarSpecSelect?.value || 'auto');
@@ -6070,6 +6322,48 @@
       const nextCollapsed = !toolsStatusPanel.classList.contains('tools-collapsed');
       toolsCollapsedUserOverride = nextCollapsed;
       setToolsRibbonCollapsed(nextCollapsed);
+    });
+  }
+
+  if (diagramClearBtn) {
+    diagramClearBtn.addEventListener('click', (evt) => {
+      evt.stopPropagation();
+      clearSelectedDiagram();
+    });
+  }
+
+  if (planDropzone && scopeFileInput) {
+    planDropzone.addEventListener('click', (evt) => {
+      if (evt.target !== scopeFileInput) {
+        scopeFileInput.click();
+      }
+    });
+    planDropzone.addEventListener('keydown', (evt) => {
+      if (evt.key === 'Enter' || evt.key === ' ') {
+        evt.preventDefault();
+        scopeFileInput.click();
+      }
+    });
+    planDropzone.addEventListener('dragover', (evt) => {
+      evt.preventDefault();
+      planDropzone.classList.add('drag-over');
+    });
+    planDropzone.addEventListener('dragleave', () => {
+      planDropzone.classList.remove('drag-over');
+    });
+    planDropzone.addEventListener('drop', (evt) => {
+      evt.preventDefault();
+      planDropzone.classList.remove('drag-over');
+      const file = evt.dataTransfer?.files?.[0];
+      if (file) {
+        handleSelectedPlanFile(file);
+      }
+    });
+  }
+
+  if (emptyImportDiagramChatBtn && chatDiagramFileInput) {
+    emptyImportDiagramChatBtn.addEventListener('click', () => {
+      chatDiagramFileInput.click();
     });
   }
 
@@ -6647,33 +6941,21 @@
   if (scopeFileInput) {
     scopeFileInput.addEventListener('change', () => {
       const sf = scopeFileInput.files?.[0] || null;
-      selectedScopeFile = sf;
-      if (scopeFileName) {
-        scopeFileName.textContent = sf ? `Attached Scope: ${sf.name} (${formatBytes(sf.size)})` : '';
-        scopeFileName.hidden = !sf;
-      }
-      if (scopeFileClearBtn) scopeFileClearBtn.hidden = !sf;
-      if (sf && selectedFile) {
-        inspectUploadedDiagram(selectedFile);
+      if (sf) {
+        handleSelectedPlanFile(sf);
       }
     });
   }
   if (scopeFileClearBtn) {
-    scopeFileClearBtn.addEventListener('click', () => {
-      selectedScopeFile = null;
-      if (scopeFileInput) scopeFileInput.value = '';
-      if (scopeFileName) {
-        scopeFileName.textContent = '';
-        scopeFileName.hidden = true;
-      }
-      scopeFileClearBtn.hidden = true;
-      if (selectedFile) inspectUploadedDiagram(selectedFile);
+    scopeFileClearBtn.addEventListener('click', (evt) => {
+      evt.stopPropagation();
+      clearSelectedPlan();
     });
   }
   if (analyzeScopeBtn) {
     analyzeScopeBtn.addEventListener('click', () => {
-      if (selectedFile) {
-        inspectUploadedDiagram(selectedFile, { runVision: true });
+      if (selectedFile || selectedScopeFile) {
+        inspectUploadedInputs({ diagramFile: selectedFile, planFile: selectedScopeFile, runVision: true });
       } else if (scopeOfWorkInput?.value?.trim()) {
         const text = scopeOfWorkInput.value.trim().toLowerCase();
         const isReno = /(renovat|remodel|alteration|existing to remain|existing foundation|existing framing|existing roof|already in place|selective demo)/i.test(text);
@@ -6794,8 +7076,20 @@
     });
   }
 
-  // Always-Accessible Chatbox Plan Import: native file picker, scope doc, drag-drop, & clipboard paste (Ctrl+V)
-  [chatImportPlanBtn, chatComposerImportBtn, chatChipImportPlanBtn].forEach((btn) => {
+  // Always-Accessible Chatbox Dual Imports (1: Building Diagram, 2: Project Plan / Scope) + drag-drop + Ctrl+V paste
+  [chatImportDiagramBtn, chatComposerDiagramBtn, chatChipImportDiagramBtn].forEach((btn) => {
+    if (btn && chatDiagramFileInput) {
+      btn.addEventListener('click', () => chatDiagramFileInput.click());
+    }
+  });
+  if (chatDiagramFileInput) {
+    chatDiagramFileInput.addEventListener('change', () => {
+      const file = chatDiagramFileInput.files?.[0];
+      chatDiagramFileInput.value = '';
+      if (file) importDiagramViaChat(file);
+    });
+  }
+  [chatImportPlanBtn, chatComposerPlanBtn, chatChipImportPlanBtn].forEach((btn) => {
     if (btn && chatPlanFileInput) {
       btn.addEventListener('click', () => chatPlanFileInput.click());
     }
@@ -6804,23 +7098,7 @@
     chatPlanFileInput.addEventListener('change', () => {
       const file = chatPlanFileInput.files?.[0];
       chatPlanFileInput.value = '';
-      if (file) importPlanViaChat(file);
-    });
-  }
-  if (chatAttachScopeBtn && chatScopeFileInput) {
-    chatAttachScopeBtn.addEventListener('click', () => chatScopeFileInput.click());
-  }
-  if (chatScopeFileInput) {
-    chatScopeFileInput.addEventListener('change', () => {
-      pendingChatScopeFile = chatScopeFileInput.files?.[0] || null;
-      syncChatAttachmentBar();
-    });
-  }
-  if (chatAttachmentClearBtn) {
-    chatAttachmentClearBtn.addEventListener('click', () => {
-      pendingChatScopeFile = null;
-      if (chatScopeFileInput) chatScopeFileInput.value = '';
-      syncChatAttachmentBar();
+      if (file) importPlanDocViaChat(file);
     });
   }
   if (estimateChatCard) {
@@ -6837,8 +7115,26 @@
     estimateChatCard.addEventListener('drop', (evt) => {
       evt.preventDefault();
       estimateChatCard.classList.remove('chat-drag-over');
-      const file = evt.dataTransfer?.files?.[0];
-      if (file) importPlanViaChat(file);
+      const files = Array.from(evt.dataTransfer?.files || []);
+      if (!files.length) return;
+      if (files.length >= 2) {
+        const docFile = files.find((f) => /\.(txt|md|rtf|csv|json)$/i.test(f.name)) || files[1];
+        const imgFile = files.find((f) => f !== docFile && /\.(png|jpe?g|webp|pdf)$/i.test(f.name)) || files[0];
+        selectedScopeFile = docFile;
+        pendingChatScopeFile = docFile;
+        syncPlanDropzoneUi(docFile);
+        importDiagramViaChat(imgFile);
+        return;
+      }
+      const file = files[0];
+      const ext = (file.name.split('.').pop() || '').toLowerCase();
+      if (['txt', 'md', 'rtf', 'csv', 'json'].includes(ext)) {
+        importPlanDocViaChat(file);
+      } else if (ext === 'pdf' && selectedFile && /(scope|plan|spec|reno|remodel|sow)/i.test(file.name)) {
+        importPlanDocViaChat(file);
+      } else {
+        importDiagramViaChat(file);
+      }
     });
     estimateChatCard.addEventListener('paste', (evt) => {
       const items = evt.clipboardData?.items;
@@ -6849,8 +7145,8 @@
           if (blob) {
             evt.preventDefault();
             const ext = item.type.includes('jpeg') ? 'jpg' : (item.type.includes('webp') ? 'webp' : 'png');
-            const pastedFile = new File([blob], `pasted-plan-${Date.now()}.${ext}`, { type: item.type });
-            importPlanViaChat(pastedFile);
+            const pastedFile = new File([blob], `pasted-diagram-${Date.now()}.${ext}`, { type: item.type });
+            importDiagramViaChat(pastedFile);
             break;
           }
         }
