@@ -1098,6 +1098,20 @@ fn ui_zero_clipping_expandable_views_and_intuitive_recalc_invariants() {
         ".estimate-chat-card {",
         ".chat-messages-log {",
         ".chat-input-textarea {",
+        ".tools-panel.tools-collapsed .tools-details-body",
+        "details.sidebar-collapsible",
+        ".submit-cta-bar {",
+        ".quick-jump-sticky {",
+        ".chat-verdict-card,",
+        ".chat-diff-card {",
+        ".cat-bar-btn {",
+        ".room-floor-cell {",
+        "html[data-theme=\"obsidian\"] .cat-pill",
+        "html[data-theme=\"obsidian\"] .room-code-pill",
+        "html[data-theme=\"obsidian\"] .recalc-status-banner",
+        "body.has-expanded-card .back-to-top-btn",
+        ".estimate-chat-card.chat-collapsed .chat-card-body",
+        "scroll-margin-top: 68px;",
     ] {
         assert!(
             styles.contains(required_css),
@@ -1147,6 +1161,25 @@ fn ui_zero_clipping_expandable_views_and_intuitive_recalc_invariants() {
         "Price &amp; Quantity Review",
         "Discard Edits",
         "Learn my price edits (RL)",
+        "id=\"open-chat-topbar-btn\"",
+        "id=\"tools-summary-chip\"",
+        "id=\"tools-collapse-btn\"",
+        "id=\"spec-summary-badge\"",
+        "id=\"ai-summary-badge\"",
+        "id=\"estimate-submit-cta-bar\"",
+        "id=\"empty-import-plan-chat-btn\"",
+        "id=\"chat-plan-file-input\"",
+        "id=\"chat-scope-file-input\"",
+        "id=\"chat-import-plan-btn\"",
+        "id=\"chat-attach-scope-btn\"",
+        "id=\"results-quick-jump\"",
+        "id=\"results-benchmark-pill\"",
+        "data-results-reno-preset=\"light\"",
+        "data-results-reno-preset=\"gut\"",
+        "id=\"materials-category-filter-chip\"",
+        "id=\"labor-uncheck-all-btn\"",
+        "id=\"chat-collapse-btn\"",
+        "id=\"global-action-alert\"",
         "Saved · Re-Verify Totals",
     ] {
         assert!(
@@ -1157,6 +1190,18 @@ fn ui_zero_clipping_expandable_views_and_intuitive_recalc_invariants() {
     assert!(
         !html.contains("Save &amp; Regenerate (Lean 4)"),
         "Confusing 'Save & Regenerate (Lean 4)' button text must not appear in index.html"
+    );
+    assert!(
+        !html.contains("DuckDuckGo"),
+        "Stale 'DuckDuckGo' label must not appear in index.html"
+    );
+    assert!(
+        !html.contains("backend/.env"),
+        "Stale 'backend/.env' path must not appear in index.html"
+    );
+    assert!(
+        !html.contains("id=\"estimate-chat-card\" class=\"card card-accent-violet estimate-chat-card\" data-testid=\"estimate-chat-card\" hidden"),
+        "Estimate & Plan Import Chatbox must be visible on initial load (never hidden by default)"
     );
 
     // 3. JS intuitive recalculation wording, expandable view handlers, and report wrappers
@@ -1181,6 +1226,18 @@ fn ui_zero_clipping_expandable_views_and_intuitive_recalc_invariants() {
         "sendEstimateChatMessage",
         "renderScopeAnalysisBanner",
         "clearTimeout(priceAutosaveTimer);",
+        "/api/estimate/chat/import-plan",
+        "importPlanViaChat",
+        "renderPlanVerdictCardEl",
+        "renderBreakableToken",
+        "setActiveCategoryFilter",
+        "hydrateMissingReportCertificate",
+        "updateToolsRibbonSummary",
+        "updateSidebarSummaryBadges",
+        "syncLocationChipHighlight",
+        "syncOverheadInputFromEstimate",
+        "setChatCardCollapsed",
+        "msg.before_grand_total_usd !== null",
     ] {
         assert!(
             app_js.contains(required_js),

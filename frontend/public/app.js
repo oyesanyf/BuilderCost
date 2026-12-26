@@ -14,36 +14,63 @@
   };
 
   const CATEGORY_PALETTE = {
-    foundation: { color: '#2563eb', soft: 'rgba(37, 99, 235, 0.14)' },
-    masonry_concrete: { color: '#0369a1', soft: 'rgba(3, 105, 161, 0.15)' },
-    structural: { color: '#4f46e5', soft: 'rgba(79, 70, 229, 0.14)' },
-    framing: { color: '#d97706', soft: 'rgba(217, 119, 6, 0.15)' },
-    roofing: { color: '#e11d48', soft: 'rgba(225, 29, 72, 0.13)' },
-    ceiling: { color: '#6366f1', soft: 'rgba(99, 102, 241, 0.15)' },
-    exterior: { color: '#0d9488', soft: 'rgba(13, 148, 136, 0.14)' },
-    windows_doors: { color: '#0284c7', soft: 'rgba(2, 132, 199, 0.14)' },
-    mep_electrical: { color: '#ca8a04', soft: 'rgba(202, 138, 4, 0.15)' },
-    electrical: { color: '#ca8a04', soft: 'rgba(202, 138, 4, 0.15)' },
-    mep_plumbing: { color: '#0891b2', soft: 'rgba(8, 145, 178, 0.14)' },
-    plumbing: { color: '#0891b2', soft: 'rgba(8, 145, 178, 0.14)' },
-    mep_hvac: { color: '#7c3aed', soft: 'rgba(124, 58, 237, 0.14)' },
-    hvac: { color: '#7c3aed', soft: 'rgba(124, 58, 237, 0.14)' },
-    interior: { color: '#db2777', soft: 'rgba(219, 39, 119, 0.13)' },
-    interior_finishes: { color: '#db2777', soft: 'rgba(219, 39, 119, 0.14)' },
-    finishes: { color: '#db2777', soft: 'rgba(219, 39, 119, 0.13)' },
-    insulation: { color: '#ea580c', soft: 'rgba(234, 88, 12, 0.14)' },
-    sitework: { color: '#059669', soft: 'rgba(5, 150, 105, 0.14)' },
-    permits_approvals: { color: '#9333ea', soft: 'rgba(147, 51, 234, 0.14)' },
-    debris_waste: { color: '#c2410c', soft: 'rgba(194, 65, 12, 0.14)' },
-    labor: { color: '#f59e0b', soft: 'rgba(245, 158, 11, 0.16)' },
-    other: { color: '#64748b', soft: 'rgba(100, 116, 139, 0.14)' },
+    foundation: { color: '#1d4ed8', darkColor: '#93c5fd', soft: 'rgba(37, 99, 235, 0.13)', darkSoft: 'rgba(59, 130, 246, 0.22)' },
+    masonry_concrete: { color: '#0369a1', darkColor: '#7dd3fc', soft: 'rgba(3, 105, 161, 0.14)', darkSoft: 'rgba(14, 165, 233, 0.22)' },
+    structural: { color: '#4338ca', darkColor: '#a5b4fc', soft: 'rgba(79, 70, 229, 0.13)', darkSoft: 'rgba(99, 102, 241, 0.22)' },
+    framing: { color: '#92400e', darkColor: '#fcd34d', soft: 'rgba(217, 119, 6, 0.12)', darkSoft: 'rgba(245, 158, 11, 0.22)' },
+    roofing: { color: '#be123c', darkColor: '#fda4af', soft: 'rgba(225, 29, 72, 0.13)', darkSoft: 'rgba(244, 63, 94, 0.22)' },
+    ceiling: { color: '#4f46e5', darkColor: '#c7d2fe', soft: 'rgba(99, 102, 241, 0.14)', darkSoft: 'rgba(129, 140, 248, 0.22)' },
+    exterior: { color: '#0f766e', darkColor: '#5eead4', soft: 'rgba(13, 148, 136, 0.14)', darkSoft: 'rgba(20, 184, 166, 0.22)' },
+    windows_doors: { color: '#0369a1', darkColor: '#7dd3fc', soft: 'rgba(2, 132, 199, 0.14)', darkSoft: 'rgba(56, 189, 248, 0.22)' },
+    mep_electrical: { color: '#854d0e', darkColor: '#fde047', soft: 'rgba(202, 138, 4, 0.12)', darkSoft: 'rgba(234, 179, 8, 0.22)' },
+    electrical: { color: '#854d0e', darkColor: '#fde047', soft: 'rgba(202, 138, 4, 0.12)', darkSoft: 'rgba(234, 179, 8, 0.22)' },
+    mep_plumbing: { color: '#0e7490', darkColor: '#67e8f9', soft: 'rgba(8, 145, 178, 0.14)', darkSoft: 'rgba(6, 182, 212, 0.22)' },
+    plumbing: { color: '#0e7490', darkColor: '#67e8f9', soft: 'rgba(8, 145, 178, 0.14)', darkSoft: 'rgba(6, 182, 212, 0.22)' },
+    mep_hvac: { color: '#6d28d9', darkColor: '#c4b5fd', soft: 'rgba(124, 58, 237, 0.14)', darkSoft: 'rgba(139, 92, 246, 0.22)' },
+    hvac: { color: '#6d28d9', darkColor: '#c4b5fd', soft: 'rgba(124, 58, 237, 0.14)', darkSoft: 'rgba(139, 92, 246, 0.22)' },
+    interior: { color: '#be185d', darkColor: '#f9a8d4', soft: 'rgba(219, 39, 119, 0.13)', darkSoft: 'rgba(236, 72, 153, 0.22)' },
+    interior_finishes: { color: '#be185d', darkColor: '#f9a8d4', soft: 'rgba(219, 39, 119, 0.13)', darkSoft: 'rgba(236, 72, 153, 0.22)' },
+    finishes: { color: '#be185d', darkColor: '#f9a8d4', soft: 'rgba(219, 39, 119, 0.13)', darkSoft: 'rgba(236, 72, 153, 0.22)' },
+    insulation: { color: '#9a3412', darkColor: '#fdba74', soft: 'rgba(234, 88, 12, 0.12)', darkSoft: 'rgba(249, 115, 22, 0.22)' },
+    sitework: { color: '#047857', darkColor: '#6ee7b7', soft: 'rgba(5, 150, 105, 0.14)', darkSoft: 'rgba(16, 185, 129, 0.22)' },
+    permits_approvals: { color: '#7e22ce', darkColor: '#d8b4fe', soft: 'rgba(147, 51, 234, 0.14)', darkSoft: 'rgba(168, 85, 247, 0.22)' },
+    debris_waste: { color: '#9a3412', darkColor: '#fdba74', soft: 'rgba(194, 65, 12, 0.12)', darkSoft: 'rgba(249, 115, 22, 0.22)' },
+    labor: { color: '#92400e', darkColor: '#fcd34d', soft: 'rgba(245, 158, 11, 0.13)', darkSoft: 'rgba(245, 158, 11, 0.22)' },
+    other: { color: '#475569', darkColor: '#cbd5e1', soft: 'rgba(100, 116, 139, 0.14)', darkSoft: 'rgba(148, 163, 184, 0.22)' },
   };
-  const FALLBACK_COLORS = ['#2563eb', '#0d9488', '#d97706', '#7c3aed', '#e11d48', '#0284c7', '#059669', '#db2777'];
+  const CATEGORY_LABELS = {
+    foundation: 'Foundation',
+    masonry_concrete: 'Masonry & Concrete',
+    structural: 'Structural',
+    framing: 'Framing',
+    roofing: 'Roofing',
+    ceiling: 'Ceiling',
+    exterior: 'Exterior',
+    windows_doors: 'Windows & Doors',
+    mep_electrical: 'Electrical',
+    electrical: 'Electrical',
+    mep_plumbing: 'Plumbing',
+    plumbing: 'Plumbing',
+    mep_hvac: 'HVAC',
+    hvac: 'HVAC',
+    interior: 'Interior Finishes',
+    interior_finishes: 'Interior Finishes',
+    finishes: 'Finishes',
+    insulation: 'Insulation',
+    sitework: 'Sitework',
+    permits_approvals: 'Permits & Fees',
+    debris_waste: 'Demo & Debris',
+    labor: 'Trade Labor',
+    other: 'Other',
+  };
+  const FALLBACK_COLORS = ['#1d4ed8', '#0f766e', '#b45309', '#6d28d9', '#be123c', '#0369a1', '#047857', '#be185d'];
+  const FALLBACK_DARK_COLORS = ['#93c5fd', '#5eead4', '#fcd34d', '#c4b5fd', '#fda4af', '#7dd3fc', '#6ee7b7', '#f9a8d4'];
 
   // DOM References
   const pillBackend = document.getElementById('pill-backend');
   const pillOllama = document.getElementById('pill-ollama');
   const pillLean = document.getElementById('pill-lean');
+  const openChatTopbarBtn = document.getElementById('open-chat-topbar-btn');
   const clearSessionBtn = document.getElementById('clear-session-btn');
   const clearSessionBarBtn = document.getElementById('clear-session-bar-btn');
   const sessionStatusBadge = document.getElementById('session-status-badge');
@@ -101,12 +128,20 @@
   const themeGridToggle = document.getElementById('theme-grid-toggle');
   const refreshStatusBtn = document.getElementById('refresh-status-btn');
 
+  const toolsStatusPanel = document.getElementById('tools-status-panel');
+  const toolsSummaryChip = document.getElementById('tools-summary-chip');
+  const toolsCollapseBtn = document.getElementById('tools-collapse-btn');
   const toolPillLean4 = document.getElementById('tool-pill-lean4');
   const toolPillOllama = document.getElementById('tool-pill-ollama');
   const toolPillPython = document.getElementById('tool-pill-python');
   const toolPillNode = document.getElementById('tool-pill-node');
   const toolPillSqlite = document.getElementById('tool-pill-sqlite');
   const provisionAllToolsBtn = document.getElementById('provision-all-tools-btn');
+  const materialsSpecCard = document.getElementById('materials-spec-card');
+  const specSummaryBadge = document.getElementById('spec-summary-badge');
+  const aiSummaryBadge = document.getElementById('ai-summary-badge');
+  const emptyImportPlanChatBtn = document.getElementById('empty-import-plan-chat-btn');
+  const emptyUploadPlanBtn = document.getElementById('empty-upload-plan-btn');
 
   // Optional Free & Paid Pricing/Geocoding/FX API Key inputs (strictly blank by default, memory-only, NEVER persisted!)
   const pricingApisActiveTag = document.getElementById('pricing-apis-active-tag');
@@ -174,8 +209,10 @@
 
   const resultsScopeBar = document.getElementById('results-scope-bar');
   const resultsScopePill = document.getElementById('results-scope-pill');
+  const resultsBenchmarkPill = document.getElementById('results-benchmark-pill');
   const resultsScopeSummary = document.getElementById('results-scope-summary');
   const resultsRenovationBtn = document.getElementById('results-renovation-btn');
+  const resultsRenoPresetButtons = document.querySelectorAll('.results-reno-preset-btn[data-results-reno-preset]');
   const resultsNewBuildBtn = document.getElementById('results-new-build-btn');
   const resultsOpenChatBtn = document.getElementById('results-open-chat-btn');
   const summaryProjectScope = document.getElementById('summary-project-scope');
@@ -184,7 +221,18 @@
   const estimateChatCard = document.getElementById('estimate-chat-card');
   const chatEngineTag = document.getElementById('chat-engine-tag');
   const chatMsgCountTag = document.getElementById('chat-msg-count-tag');
+  const chatPlanFileInput = document.getElementById('chat-plan-file-input');
+  const chatScopeFileInput = document.getElementById('chat-scope-file-input');
+  const chatImportPlanBtn = document.getElementById('chat-import-plan-btn');
+  const chatAttachScopeBtn = document.getElementById('chat-attach-scope-btn');
+  const chatComposerImportBtn = document.getElementById('chat-composer-import-btn');
+  const chatChipImportPlanBtn = document.getElementById('chat-chip-import-plan');
+  const chatAttachmentBar = document.getElementById('chat-attachment-bar');
+  const chatAttachmentLabel = document.getElementById('chat-attachment-label');
+  const chatAttachmentClearBtn = document.getElementById('chat-attachment-clear-btn');
   const chatClearBtn = document.getElementById('chat-clear-btn');
+  const chatCollapseBtn = document.getElementById('chat-collapse-btn');
+  const globalActionAlert = document.getElementById('global-action-alert');
   const chatQuickChips = document.querySelectorAll('.chat-quick-chip[data-chat-prompt]');
   const chatMessagesLog = document.getElementById('chat-messages-log');
   const estimateChatForm = document.getElementById('estimate-chat-form');
@@ -294,6 +342,7 @@
 
   const materialsCountTag = document.getElementById('materials-count-tag');
   const materialsSearchInput = document.getElementById('materials-search-input');
+  const materialsCategoryFilterChip = document.getElementById('materials-category-filter-chip');
   const materialFilterPills = document.querySelectorAll('.filter-pill[data-mat-filter]');
   const materialsTbody = document.getElementById('materials-tbody');
   const materialsCheckAll = document.getElementById('materials-check-all');
@@ -301,6 +350,7 @@
   const laborTbody = document.getElementById('labor-tbody');
   const laborCheckAll = document.getElementById('labor-check-all');
   const laborCheckAllBtn = document.getElementById('labor-check-all-btn');
+  const laborUncheckAllBtn = document.getElementById('labor-uncheck-all-btn');
   const reviewAgreementSummary = document.getElementById('review-agreement-summary');
   const agreementsAutosaveBadge = document.getElementById('agreements-autosave-badge');
   const pendingEditsBadge = document.getElementById('pending-edits-badge');
@@ -353,11 +403,14 @@
 
   let selectedFile = null;
   let selectedScopeFile = null;
+  let pendingChatScopeFile = null;
+  let lastImportedChatPlan = null;
   let lastScopeAnalysis = null;
   let elapsedTimer = null;
   let lastEstimateData = null;
   let activeTierKey = 'medium';
   let activeMaterialFilter = 'all';
+  let activeCategoryFilter = null;
   let activeHistoryScope = 'current';
   let currentEstimateRevisions = [];
   let globalSqliteRevisions = [];
@@ -368,6 +421,19 @@
   let currentChatHistory = [];
   let chatInFlight = false;
   let scopeUpdateInFlight = false;
+  let toolsCollapsedUserOverride = null;
+  let layoutUserToggled = false;
+  let activeVerdictEstimateBtn = null;
+
+  function setChatCardCollapsed(collapsed) {
+    if (!estimateChatCard) return;
+    const isCollapsed = Boolean(collapsed);
+    estimateChatCard.classList.toggle('chat-collapsed', isCollapsed);
+    if (chatCollapseBtn) {
+      chatCollapseBtn.setAttribute('aria-expanded', String(!isCollapsed));
+      chatCollapseBtn.textContent = isCollapsed ? 'Open Chat ▾' : 'Hide Chat ▴';
+    }
+  }
   const DEFAULT_RENOVATION_STRUCTURES = [
     'foundation',
     'structural_frame',
@@ -412,6 +478,105 @@
   const SESSION_STORAGE_KEY = 'buildercost_studio_session_v2';
   const HISTORY_STORAGE_KEY = 'buildercost_studio_history_v2';
 
+  function renderBreakableToken(el, rawText) {
+    if (!el) return;
+    el.textContent = '';
+    const str = String(rawText || '');
+    if (!str) return;
+    // Insert safe <wbr> semantic break opportunities after '.' and '_' so technical
+    // identifiers (BuilderCost.validateBundle_sound, waterproof_pkg) never break mid-word.
+    const parts = str.split(/([._])/);
+    for (const part of parts) {
+      if (!part) continue;
+      el.appendChild(document.createTextNode(part));
+      if (part === '.' || part === '_') {
+        el.appendChild(document.createElement('wbr'));
+      }
+    }
+  }
+
+  function syncLocationChipHighlight() {
+    if (!locationInput) return;
+    const val = (locationInput.value || '').trim().toLowerCase();
+    locationChips.forEach((c) => {
+      c.classList.toggle('chip-active', (c.dataset.location || '').toLowerCase() === val);
+    });
+  }
+
+  function syncOverheadInputFromEstimate(data) {
+    if (!overheadPctInput || !data) return;
+    const activeTier = getActiveTierPayload(data);
+    const bps = activeTier?.totals?.overhead_bps ?? data.totals?.overhead_bps;
+    if (Number.isFinite(Number(bps))) {
+      const pct = Number(bps) / 100;
+      overheadPctInput.value = Number.isInteger(pct) ? String(pct) : pct.toFixed(1);
+    }
+  }
+
+  function updateSidebarSummaryBadges() {
+    if (specSummaryBadge) {
+      const specSelects = [
+        structureTypeSelect, rebarSpecSelect, ceilingTypeSelect, roofingTypeSelect,
+        doorsTypeSelect, windowsTypeSelect, plumbingTypeSelect, electricalTypeSelect,
+      ];
+      const customCount = specSelects.filter((el) => el && el.value && el.value !== 'auto').length;
+      const permitVal = permitScopeSelect?.value || 'full_permits';
+      const permitTxt = permitVal === 'none' ? 'No Permits' : (permitVal === 'basic_building_permit' ? 'Basic Permit' : 'Full Permits');
+      const areaTxt = overrideAreaInput?.value?.trim() ? ` · ${overrideAreaInput.value.trim()} ${overrideAreaUnitSelect?.value === 'sq_m' ? 'm²' : 'sf'}` : '';
+      specSummaryBadge.textContent = customCount > 0
+        ? `${customCount} Custom · ${permitTxt}${areaTxt}`
+        : `Auto Spec · ${permitTxt}${areaTxt}`;
+    }
+    if (aiSummaryBadge && providerSelect) {
+      const p = providerSelect.value || 'ollama';
+      if (p === 'ollama') {
+        const rm = (ollamaSelectedReasoning?.textContent || '').trim();
+        const shortM = rm && rm !== '--' && !rm.startsWith('None') ? rm.split(':')[0] : '';
+        aiSummaryBadge.textContent = shortM ? `Local Ollama · ${shortM}` : 'Local Ollama';
+      } else {
+        const labelMap = { gemini: 'Gemini API', openai: 'OpenAI API', anthropic: 'Anthropic API' };
+        aiSummaryBadge.textContent = labelMap[p] || p.toUpperCase();
+      }
+    }
+  }
+
+  function setToolsRibbonCollapsed(collapsed) {
+    if (!toolsStatusPanel) return;
+    toolsStatusPanel.classList.toggle('tools-collapsed', Boolean(collapsed));
+    if (toolsCollapseBtn) {
+      toolsCollapseBtn.setAttribute('aria-expanded', String(!collapsed));
+      toolsCollapseBtn.textContent = collapsed ? 'Show Details ▾' : 'Hide Details ▴';
+    }
+  }
+
+  function updateToolsRibbonSummary() {
+    if (!toolsSummaryChip) return;
+    const pills = [toolPillLean4, toolPillOllama, toolPillPython, toolPillNode, toolPillSqlite].filter(Boolean);
+    let okCount = 0;
+    let warnCount = 0;
+    let errCount = 0;
+    let pendingCount = 0;
+    for (const p of pills) {
+      if (p.classList.contains('status-ok')) okCount += 1;
+      else if (p.classList.contains('status-err')) errCount += 1;
+      else if (p.classList.contains('status-warn')) warnCount += 1;
+      else pendingCount += 1;
+    }
+    const total = pills.length || 5;
+    if (errCount > 0) {
+      setStatusPill(toolsSummaryChip, `Error (${errCount} of ${total})`, 'err', 'One or more required runtimes need attention.');
+      if (toolsCollapsedUserOverride === null) setToolsRibbonCollapsed(false);
+    } else if (warnCount > 0) {
+      setStatusPill(toolsSummaryChip, `Attention (${warnCount} of ${total})`, 'warn', 'Some optional or local tools need setup.');
+      if (toolsCollapsedUserOverride === null) setToolsRibbonCollapsed(false);
+    } else if (okCount === total && pendingCount === 0) {
+      setStatusPill(toolsSummaryChip, `All ${total} Tools Ready`, 'ok', 'Lean 4, Ollama, Rust Backend, Web UI, and SQLite DB are all ready.');
+      if (toolsCollapsedUserOverride === null) setToolsRibbonCollapsed(true);
+    } else {
+      setStatusPill(toolsSummaryChip, `Checking (${okCount}/${total} Ready)...`, 'pending');
+    }
+  }
+
   function updateBreadcrumbs() {
     const hasFile = Boolean(selectedFile || lastEstimateData?.diagram);
     const hasLoc = Boolean((locationInput?.value || '').trim());
@@ -449,6 +614,26 @@
           }
         }
       }
+      const safeCert = data.report_certificate && typeof data.report_certificate === 'object'
+        ? {
+          certificate_id: data.report_certificate.certificate_id || null,
+          verified: Boolean(data.report_certificate.verified),
+          verified_at_utc: data.report_certificate.verified_at_utc || '',
+          report_sha256: data.report_certificate.report_sha256 || '',
+          lean_version: data.report_certificate.lean_version || '4.36.0',
+          theorem_ref: data.report_certificate.theorem_ref || 'BuilderCost.validateBundle_sound',
+          all_tiers_verified: data.report_certificate.all_tiers_verified !== false,
+          tier_ordering_verified: data.report_certificate.tier_ordering_verified !== false,
+          cross_tier_consistency_verified: data.report_certificate.cross_tier_consistency_verified !== false,
+          renovation_scope_verified: data.report_certificate.renovation_scope_verified !== false,
+          fx_conversion_verified: data.report_certificate.fx_conversion_verified !== false,
+          phase_conservation_verified: data.report_certificate.phase_conservation_verified !== false,
+          checked_invariants: Array.isArray(data.report_certificate.checked_invariants)
+            ? data.report_certificate.checked_invariants
+            : [],
+          errors: Array.isArray(data.report_certificate.errors) ? data.report_certificate.errors : [],
+        }
+        : null;
       const allowlisted = {
         estimate_id: data.estimate_id,
         diagram: safeDiagram,
@@ -460,6 +645,7 @@
         totals: data.totals || null,
         pricing_summary: data.pricing_summary || null,
         lean_validation: data.lean_validation || null,
+        report_certificate: safeCert,
         tiers: data.tiers || null,
         build_spec_applied: data.build_spec_applied || null,
         timing: data.timing || null,
@@ -679,10 +865,12 @@
         }
       }
       await refreshRevisionHistory();
+      updateToolsRibbonSummary();
     } catch {
       if (toolPillSqlite) {
         setStatusPill(toolPillSqlite, 'SQLite DB: Offline', 'warn');
       }
+      updateToolsRibbonSummary();
     }
   }
 
@@ -698,6 +886,61 @@
       try { localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(sessionHistory)); } catch { /* ignore */ }
     }
     renderSessionHistoryDropdown();
+  }
+
+  async function hydrateMissingReportCertificate(data) {
+    if (!data?.estimate_id) return;
+    if (data.report_certificate?.certificate_id && data.report_certificate?.report_sha256) return;
+    try {
+      // First try SQLite persisted record (instant, zero re-computation)
+      const dbRes = await fetch(`/api/estimates/${encodeURIComponent(data.estimate_id)}`).catch(() => null);
+      if (dbRes && dbRes.ok) {
+        const dbDoc = await dbRes.json().catch(() => null);
+        if (dbDoc?.report_certificate?.certificate_id && lastEstimateData?.estimate_id === data.estimate_id) {
+          lastEstimateData.report_certificate = dbDoc.report_certificate;
+          if (leanCertId) leanCertId.textContent = dbDoc.report_certificate.certificate_id;
+          if (leanCertHash && dbDoc.report_certificate.report_sha256) {
+            leanCertHash.textContent = `${dbDoc.report_certificate.report_sha256.slice(0, 16)}…`;
+            leanCertHash.title = dbDoc.report_certificate.report_sha256;
+          }
+          renderLeanPanel(getActiveTierPayload(lastEstimateData)?.lean_validation || lastEstimateData.lean_validation, dbDoc.report_certificate);
+          persistSessionState();
+          updateBreadcrumbs();
+          return;
+        }
+      }
+      // Fallback: deterministically re-verify bundle via Lean 4
+      if (data.tiers && data.building_summary && data.location) {
+        const vRes = await fetch('/api/report/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            estimate_id: data.estimate_id,
+            building_summary: data.building_summary,
+            location: data.location,
+            tiers: data.tiers,
+            build_spec_applied: data.build_spec_applied || null,
+            benchmark_comparison: data.benchmark_comparison || null,
+          }),
+        }).catch(() => null);
+        if (vRes && vRes.ok) {
+          const cert = await vRes.json().catch(() => null);
+          if (cert?.certificate_id && lastEstimateData?.estimate_id === data.estimate_id) {
+            lastEstimateData.report_certificate = cert;
+            if (leanCertId) leanCertId.textContent = cert.certificate_id;
+            if (leanCertHash && cert.report_sha256) {
+              leanCertHash.textContent = `${cert.report_sha256.slice(0, 16)}…`;
+              leanCertHash.title = cert.report_sha256;
+            }
+            renderLeanPanel(getActiveTierPayload(lastEstimateData)?.lean_validation || lastEstimateData.lean_validation, cert);
+            persistSessionState();
+            updateBreadcrumbs();
+          }
+        }
+      }
+    } catch {
+      // Non-fatal hydration attempt
+    }
   }
 
   function restoreSessionState() {
@@ -764,20 +1007,25 @@
         if (overrideStoriesInput && s.specs.overrideStories !== undefined) overrideStoriesInput.value = s.specs.overrideStories;
       }
       if (s.lastEstimate && typeof s.lastEstimate === 'object' && s.lastEstimate.estimate_id) {
-        renderEstimateSuccess(s.lastEstimate, { fromSessionRestore: true });
+        renderEstimateSuccess(s.lastEstimate, { fromSessionRestore: true, skipSubFetches: true });
         if (s.activeTierKey && ['low', 'medium', 'high'].includes(s.activeTierKey)) {
           activeTierKey = s.activeTierKey;
           renderTierComparisonBar(s.lastEstimate);
           renderActiveTierView(s.lastEstimate);
         }
+        hydrateMissingReportCertificate(s.lastEstimate);
         if (sessionStatusBadge) {
           sessionStatusBadge.textContent = 'Session Restored';
           sessionStatusBadge.hidden = false;
         }
+      } else {
+        renderChatHistory([]);
       }
     } catch {
-      // Ignore corrupt storage
+      renderChatHistory([]);
     }
+    syncLocationChipHighlight();
+    updateSidebarSummaryBadges();
     updateBreadcrumbs();
   }
 
@@ -795,10 +1043,19 @@
     setResultsExpandedLayout(false, { persist: false });
     selectedFile = null;
     selectedScopeFile = null;
+    pendingChatScopeFile = null;
+    lastImportedChatPlan = null;
     lastScopeAnalysis = null;
     lastEstimateData = null;
+    delete document.documentElement.dataset.hasEstimate;
+    layoutUserToggled = false;
     activeTierKey = 'medium';
     activeMaterialFilter = 'all';
+    activeCategoryFilter = null;
+    if (materialsCategoryFilterChip) materialsCategoryFilterChip.hidden = true;
+    if (chatAttachmentBar) chatAttachmentBar.hidden = true;
+    if (chatScopeFileInput) chatScopeFileInput.value = '';
+    if (chatPlanFileInput) chatPlanFileInput.value = '';
     showingRoomCodesOverlay = true;
     agreedMaterials.clear();
     agreedLabor.clear();
@@ -837,13 +1094,12 @@
     if (geocodePreviewCard) geocodePreviewCard.hidden = true;
 
     if (locationInput) locationInput.value = 'Austin, TX, USA';
-    locationChips.forEach((c) => c.classList.toggle('chip-active', c.dataset.location === 'Austin, TX, USA'));
+    syncLocationChipHighlight();
     if (currencySelect) currencySelect.value = 'AUTO';
     setProjectScopeUi('auto', DEFAULT_RENOVATION_STRUCTURES, { syncCheckboxes: true });
     currentChatHistory = [];
     if (resultsScopeBar) resultsScopeBar.hidden = true;
-    if (estimateChatCard) estimateChatCard.hidden = true;
-    if (chatMessagesLog) chatMessagesLog.textContent = '';
+    if (resultsBenchmarkPill) resultsBenchmarkPill.hidden = true;
     if (chatInput) chatInput.value = '';
     if (overheadPctInput) overheadPctInput.value = '15';
     if (allowLivePricingInput) allowLivePricingInput.checked = true;
@@ -867,15 +1123,15 @@
 
     if (resultsDashboard) resultsDashboard.hidden = true;
     if (resultsScopeBar) resultsScopeBar.hidden = true;
-    if (estimateChatCard) estimateChatCard.hidden = true;
-    currentChatHistory = [];
-    if (chatMessagesLog) chatMessagesLog.textContent = '';
+    setChatCardCollapsed(false);
+    renderChatHistory([]);
     if (emptyState) emptyState.hidden = false;
     if (roomScheduleCard) roomScheduleCard.hidden = true;
     if (benchmarkCard) benchmarkCard.hidden = true;
     if (sessionStatusBadge) sessionStatusBadge.hidden = true;
     if (rlFeedbackMsg) rlFeedbackMsg.hidden = true;
     closeCertifiedReport();
+    updateSidebarSummaryBadges();
     updateBreadcrumbs();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -1015,11 +1271,19 @@
   function showFormError(message) {
     formErrorBanner.textContent = message;
     formErrorBanner.hidden = false;
+    if (globalActionAlert) {
+      globalActionAlert.textContent = message;
+      globalActionAlert.hidden = false;
+    }
   }
 
   function clearFormError() {
     formErrorBanner.textContent = '';
     formErrorBanner.hidden = true;
+    if (globalActionAlert) {
+      globalActionAlert.textContent = '';
+      globalActionAlert.hidden = true;
+    }
   }
 
   function setProviderMode(provider) {
@@ -1042,6 +1306,7 @@
       paidModelInput.placeholder = PROVIDER_MODEL_PLACEHOLDERS[provider] || 'Leave blank for provider default';
       paidBaseUrlInput.placeholder = PROVIDER_BASE_URL_PLACEHOLDERS[provider] || 'Leave blank for official endpoint';
     }
+    updateSidebarSummaryBadges();
   }
 
   function handleSelectedFile(file) {
@@ -1261,6 +1526,7 @@
         ollamaInstalledList.appendChild(li);
       }
     }
+    updateSidebarSummaryBadges();
   }
 
   function renderToolsStatus(toolsData) {
@@ -1327,6 +1593,7 @@
     } else {
       setStatusPill(toolPillNode, 'Web UI Server: Unavailable', 'warn');
     }
+    updateToolsRibbonSummary();
   }
 
   async function refreshSystemStatus() {
@@ -1406,6 +1673,7 @@
         setStatusPill(toolPillOllama, fallbackOllamaLabel, fallbackOllamaState, healthData.ollama_error || fallbackOllamaLabel);
         setStatusPill(toolPillPython, 'Rust Backend: Ready', 'ok');
         setStatusPill(toolPillNode, 'Web UI Server: Ready', 'ok');
+        updateToolsRibbonSummary();
       } else {
         renderToolsStatus(null);
       }
@@ -1637,12 +1905,12 @@
     const theoremRef = (cert && cert.theorem_ref) || lean.theorem_ref || 'BuilderCost.validateBundle_sound';
     leanStatusBadge.textContent = isValid ? 'PASS' : 'FAIL';
     leanStatusBadge.className = `lean-badge ${isValid ? 'lean-pass' : 'lean-fail'}`;
-    kpiLeanTheorem.textContent = theoremRef;
+    renderBreakableToken(kpiLeanTheorem, theoremRef);
 
     leanExitTag.textContent = isValid ? 'VERIFIED' : 'REJECTED';
     leanExitTag.className = `tag mono ${isValid ? 'status-ok' : 'status-err'}`;
     leanVersion.textContent = (cert && cert.lean_version) || lean.lean_version || '4.36.0';
-    leanTheoremRef.textContent = theoremRef;
+    renderBreakableToken(leanTheoremRef, theoremRef);
     leanExitCode.textContent = String(lean.exit_code ?? (isValid ? 0 : 2));
 
     leanInvariantsList.textContent = '';
@@ -1686,14 +1954,44 @@
     for (let i = 0; i < key.length; i += 1) {
       hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
     }
-    const color = FALLBACK_COLORS[hash % FALLBACK_COLORS.length];
-    return { color, soft: `${color}22` };
+    const idx = hash % FALLBACK_COLORS.length;
+    const color = FALLBACK_COLORS[idx];
+    const darkColor = FALLBACK_DARK_COLORS[idx];
+    return { color, darkColor, soft: `${color}20`, darkSoft: `${darkColor}26` };
   }
 
   function formatCategoryLabel(category) {
+    const key = String(category || 'other').toLowerCase().trim().replace(/[\s-]+/g, '_');
+    if (CATEGORY_LABELS[key]) return CATEGORY_LABELS[key];
     return String(category || 'other')
       .replace(/[_-]+/g, ' ')
       .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+
+  function setActiveCategoryFilter(categoryKey) {
+    if (!categoryKey || activeCategoryFilter === categoryKey) {
+      activeCategoryFilter = null;
+    } else {
+      activeCategoryFilter = categoryKey;
+    }
+    if (materialsCategoryFilterChip) {
+      if (activeCategoryFilter) {
+        materialsCategoryFilterChip.textContent = `Division: ${formatCategoryLabel(activeCategoryFilter)} ×`;
+        materialsCategoryFilterChip.hidden = false;
+      } else {
+        materialsCategoryFilterChip.hidden = true;
+      }
+    }
+    if (lastEstimateData) {
+      const activeTier = getActiveTierPayload(lastEstimateData);
+      renderMaterialsTable(Array.isArray(activeTier?.materials) ? activeTier.materials : []);
+      renderCostAnalytics({
+        ...lastEstimateData,
+        totals: activeTier?.totals || lastEstimateData.totals,
+        materials: activeTier?.materials || lastEstimateData.materials,
+        labor: activeTier?.labor || lastEstimateData.labor,
+      });
+    }
   }
 
   function renderCostAnalytics(data) {
@@ -1830,6 +2128,28 @@
       const style = getCategoryStyle(cat);
       const pctOfGrand = ((amount / safeTotal) * 100).toFixed(1);
       const widthPct = Math.max(3, (amount / maxVal) * 100);
+      const isSelectedCat = activeCategoryFilter === cat;
+
+      const barBtn = document.createElement('button');
+      barBtn.type = 'button';
+      barBtn.className = `cat-bar-btn${isSelectedCat ? ' bar-filter-active' : ''}`;
+      barBtn.dataset.barCategory = cat;
+      barBtn.setAttribute('aria-pressed', String(isSelectedCat));
+      barBtn.title = cat === 'labor'
+        ? 'Click to jump to Itemized Trade Labor table'
+        : `Click to filter Itemized Materials by ${formatCategoryLabel(cat)}`;
+      barBtn.addEventListener('click', () => {
+        if (cat === 'labor') {
+          if (laborCard && !laborCard.hidden) {
+            laborCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+          return;
+        }
+        setActiveCategoryFilter(cat);
+        if (materialsCard && !materialsCard.hidden) {
+          materialsCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      });
 
       const barRow = document.createElement('div');
       barRow.className = 'cat-bar-row';
@@ -1860,7 +2180,8 @@
       track.appendChild(fill);
 
       barRow.append(meta, track);
-      categoryBarsContainer.appendChild(barRow);
+      barBtn.appendChild(barRow);
+      categoryBarsContainer.appendChild(barBtn);
     }
 
     costAnalyticsCard.hidden = false;
@@ -2007,12 +2328,13 @@
       const src = item.pricing_source || 'regional_baseline_fallback';
       const isAgreed = agreedMaterials.has(item.id);
       const isEdited = pendingMaterialEdits.has(item.id) || src === 'developer_override';
+      if (activeCategoryFilter && String(item.category || 'other').toLowerCase() !== activeCategoryFilter) return false;
       if (activeMaterialFilter === 'live' && src !== 'live_api' && src !== 'live_web') return false;
       if (activeMaterialFilter === 'fallback' && (src === 'live_api' || src === 'live_web')) return false;
       if (activeMaterialFilter === 'unagreed' && isAgreed) return false;
       if (activeMaterialFilter === 'edited' && !isEdited) return false;
       if (query) {
-        const hay = `${item.name || ''} ${item.specification || ''} ${item.category || ''}`.toLowerCase();
+        const hay = `${item.name || ''} ${item.specification || ''} ${item.category || ''} ${formatCategoryLabel(item.category)}`.toLowerCase();
         if (!hay.includes(query)) return false;
       }
       return true;
@@ -2080,19 +2402,22 @@
         nameTd.appendChild(specDiv);
       }
 
-      // Col 3: Category pill
+      // Col 3: Category pill (theme-aware WCAG AA contrast + clean human-readable label)
       const catTd = document.createElement('td');
       const catStyle = getCategoryStyle(item.category);
       const catPill = document.createElement('span');
-      catPill.className = 'cat-pill mono';
-      catPill.style.background = catStyle.soft;
-      catPill.style.color = catStyle.color;
-      catPill.style.borderColor = `${catStyle.color}44`;
+      catPill.className = 'cat-pill';
+      catPill.style.setProperty('--cat-bg', catStyle.soft);
+      catPill.style.setProperty('--cat-fg', catStyle.color);
+      catPill.style.setProperty('--cat-bd', `${catStyle.color}44`);
+      catPill.style.setProperty('--cat-bg-dark', catStyle.darkSoft || 'rgba(148, 163, 184, 0.2)');
+      catPill.style.setProperty('--cat-fg-dark', catStyle.darkColor || '#e2e8f0');
+      catPill.style.setProperty('--cat-bd-dark', `${catStyle.darkColor || '#94a3b8'}55`);
       const catDot = document.createElement('span');
       catDot.className = 'cat-dot';
       catDot.style.background = catStyle.color;
       const catTxt = document.createElement('span');
-      catTxt.textContent = item.category || '--';
+      catTxt.textContent = formatCategoryLabel(item.category || 'other');
       catPill.append(catDot, catTxt);
       catTd.appendChild(catPill);
 
@@ -2112,7 +2437,7 @@
       qtyInput.dataset.testid = `mat-qty-${item.id}`;
       const unitSpan = document.createElement('span');
       unitSpan.className = 'inline-edit-unit';
-      unitSpan.textContent = item.unit || '';
+      renderBreakableToken(unitSpan, item.unit || '');
       qtyWrap.append(qtyInput, unitSpan);
       qtyTd.appendChild(qtyWrap);
 
@@ -2940,6 +3265,33 @@
     }
   }
 
+  function updateResultsBenchmarkPill(bc) {
+    if (!resultsBenchmarkPill) return;
+    if (!bc || typeof bc !== 'object') {
+      resultsBenchmarkPill.hidden = true;
+      return;
+    }
+    const variance = Number(bc.variance_vs_mid_pct ?? 0);
+    const sign = variance >= 0 ? '+' : '';
+    const regionFull = String(bc.region_label || 'Regional Benchmark').trim();
+    resultsBenchmarkPill.textContent = bc.in_benchmark_range
+      ? `Benchmark: Aligned (${sign}${variance}%)`
+      : `Benchmark: ${sign}${variance}% vs Mid`;
+    resultsBenchmarkPill.title = `${regionFull} — ${resultsBenchmarkPill.textContent}`;
+    resultsBenchmarkPill.className = `tag mono ${bc.in_benchmark_range ? 'tag-emerald' : 'tag-amber'}`;
+    resultsBenchmarkPill.hidden = false;
+  }
+
+  function detectActiveRenoPresetKey(existingList) {
+    if (!Array.isArray(existingList) || existingList.length === 0) return null;
+    const set = new Set(existingList);
+    const matches = (arr) => arr.length === set.size && arr.every((k) => set.has(k));
+    if (matches(RENO_PRESETS.light)) return 'light';
+    if (matches(RENO_PRESETS.major)) return 'major';
+    if (matches(RENO_PRESETS.gut)) return 'gut';
+    return 'custom';
+  }
+
   function renderResultsScopeBar(data) {
     if (!resultsScopeBar) return;
     if (!data || !data.estimate_id) {
@@ -2951,6 +3303,7 @@
     const existingList = isReno
       ? (Array.isArray(spec.existing_structures) && spec.existing_structures.length ? spec.existing_structures : DEFAULT_RENOVATION_STRUCTURES)
       : [];
+    const activePreset = isReno ? detectActiveRenoPresetKey(existingList) : null;
 
     resultsScopeBar.hidden = false;
     if (resultsScopePill) {
@@ -2959,6 +3312,7 @@
         : 'NEW CONSTRUCTION';
       resultsScopePill.className = `tag mono ${isReno ? 'tag-teal' : 'tag-blue'}`;
     }
+    updateResultsBenchmarkPill(data.benchmark_comparison || null);
     if (resultsScopeSummary) {
       resultsScopeSummary.textContent = formatProjectScopeSummary(spec);
     }
@@ -2979,9 +3333,18 @@
         summaryScopeOfWork.textContent = 'Derived from architectural plan';
       }
     }
+    // Always keep Renovate button & depth presets visible so users can immediately see and switch renovation depths
     if (resultsRenovationBtn) {
-      resultsRenovationBtn.hidden = isReno;
+      resultsRenovationBtn.hidden = false;
+      resultsRenovationBtn.classList.toggle('preset-active', activePreset === 'major' || activePreset === 'custom');
+      resultsRenovationBtn.setAttribute('aria-pressed', String(isReno));
     }
+    resultsRenoPresetButtons.forEach((btn) => {
+      const pKey = btn.dataset.resultsRenoPreset || '';
+      const isAct = isReno && activePreset === pKey;
+      btn.classList.toggle('preset-active', isAct);
+      btn.setAttribute('aria-pressed', String(isAct));
+    });
     if (resultsNewBuildBtn) {
       resultsNewBuildBtn.hidden = !isReno;
     }
@@ -2999,7 +3362,7 @@
       : [];
 
     const origLabel = triggerBtn ? triggerBtn.textContent : '';
-    const btns = [resultsRenovationBtn, resultsNewBuildBtn, applyScopeLiveBtn].filter(Boolean);
+    const btns = [resultsRenovationBtn, ...Array.from(resultsRenoPresetButtons), resultsNewBuildBtn, applyScopeLiveBtn].filter(Boolean);
     btns.forEach((b) => { b.disabled = true; });
     if (triggerBtn) triggerBtn.textContent = normScope === 'renovation' ? 'Applying Renovation...' : 'Switching to New Build...';
     clearFormError();
@@ -3043,6 +3406,7 @@
         benchmark_comparison: payload.benchmark_comparison || lastEstimateData.benchmark_comparison,
       };
       setProjectScopeUi(normScope, payload.existing_structures || finalExisting, { syncCheckboxes: true });
+      syncOverheadInputFromEstimate(lastEstimateData);
       renderResultsScopeBar(lastEstimateData);
       renderTierComparisonBar(lastEstimateData);
       renderActiveTierView(lastEstimateData);
@@ -3078,6 +3442,160 @@
     }
   }
 
+  function syncChatAttachmentBar() {
+    if (!chatAttachmentBar || !chatAttachmentLabel) return;
+    if (pendingChatScopeFile) {
+      chatAttachmentLabel.textContent = `Attached Scope Doc: ${pendingChatScopeFile.name} (${formatBytes(pendingChatScopeFile.size)})`;
+      chatAttachmentBar.hidden = false;
+    } else {
+      chatAttachmentLabel.textContent = '';
+      chatAttachmentBar.hidden = true;
+    }
+  }
+
+  function renderPlanVerdictCardEl(verdict) {
+    const card = document.createElement('div');
+    card.className = 'chat-verdict-card';
+    card.dataset.testid = 'chat-verdict-card';
+
+    const top = document.createElement('div');
+    top.className = 'chat-verdict-top';
+    if (verdict.preview_data_url) {
+      const thumb = document.createElement('img');
+      thumb.className = 'chat-verdict-thumb';
+      thumb.src = verdict.preview_data_url;
+      thumb.alt = `Preview of ${verdict.filename || 'imported plan'}`;
+      top.appendChild(thumb);
+    }
+
+    const meta = document.createElement('div');
+    meta.className = 'chat-verdict-meta';
+
+    const badges = document.createElement('div');
+    badges.className = 'chat-verdict-badges';
+    const isReno = verdict.detected_project_scope === 'renovation';
+    const scopeBadge = document.createElement('span');
+    scopeBadge.className = `chat-verdict-badge ${isReno ? 'verdict-renovation' : 'verdict-new-build'}`;
+    scopeBadge.textContent = `${isReno ? 'RENOVATION' : 'NEW CONSTRUCTION'} · ${String(verdict.scope_confidence || 'medium').toUpperCase()}`;
+    badges.appendChild(scopeBadge);
+
+    const fileMeta = document.createElement('span');
+    fileMeta.className = 'mono muted';
+    fileMeta.style.fontSize = '11px';
+    const sheetTxt = Number(verdict.page_count || 1) > 1
+      ? `Sheet ${verdict.selected_page || 1} of ${verdict.page_count}`
+      : '1 sheet';
+    fileMeta.textContent = `${verdict.filename || 'plan'} · ${sheetTxt}`;
+    badges.appendChild(fileMeta);
+    meta.appendChild(badges);
+
+    if (verdict.detected_address) {
+      const addrLine = document.createElement('div');
+      addrLine.className = 'mono';
+      addrLine.style.fontSize = '11.5px';
+      addrLine.textContent = `Address detected: ${verdict.detected_address}`;
+      meta.appendChild(addrLine);
+    }
+
+    if (verdict.plan_layer_summary) {
+      const sumLine = document.createElement('div');
+      sumLine.className = 'muted';
+      sumLine.style.fontSize = '11.5px';
+      sumLine.textContent = verdict.plan_layer_summary;
+      meta.appendChild(sumLine);
+    }
+
+    top.appendChild(meta);
+    card.appendChild(top);
+
+    const existing = Array.isArray(verdict.detected_existing_structures) ? verdict.detected_existing_structures : [];
+    const replaces = Array.isArray(verdict.explicit_replace_structures) ? verdict.explicit_replace_structures : [];
+    const workItems = Array.isArray(verdict.detected_work_items) ? verdict.detected_work_items : [];
+    if (existing.length || replaces.length || workItems.length) {
+      const chips = document.createElement('div');
+      chips.className = 'chat-verdict-chips';
+      for (const k of existing) {
+        const sp = document.createElement('span');
+        sp.className = 'verdict-chip chip-retain';
+        sp.textContent = `✓ Retain: ${EXISTING_STRUCTURE_LABELS[k] || k}`;
+        chips.appendChild(sp);
+      }
+      for (const k of replaces) {
+        const sp = document.createElement('span');
+        sp.className = 'verdict-chip chip-replace';
+        sp.textContent = `↻ Replace: ${EXISTING_STRUCTURE_LABELS[k] || k}`;
+        chips.appendChild(sp);
+      }
+      for (const w of workItems.slice(0, 5)) {
+        const sp = document.createElement('span');
+        sp.className = 'verdict-chip chip-work';
+        sp.textContent = `+ ${w}`;
+        chips.appendChild(sp);
+      }
+      card.appendChild(chips);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'chat-verdict-actions';
+
+    const estBtn = document.createElement('button');
+    estBtn.type = 'button';
+    estBtn.className = 'btn btn-primary btn-xs';
+    estBtn.dataset.testid = 'verdict-estimate-plan-btn';
+    estBtn.textContent = 'Estimate This Plan (Lean 4)';
+    estBtn.addEventListener('click', () => {
+      if (estBtn.disabled) return;
+      if (verdict.fileRef) {
+        selectedFile = verdict.fileRef;
+        try {
+          const dt = new DataTransfer();
+          dt.items.add(verdict.fileRef);
+          diagramInput.files = dt.files;
+        } catch { /* ignore */ }
+      }
+      if (verdict.detected_address && locationInput) {
+        locationInput.value = verdict.detected_address;
+        syncLocationChipHighlight();
+      }
+      if (isReno) {
+        setProjectScopeUi('renovation', existing.length ? existing : DEFAULT_RENOVATION_STRUCTURES, { syncCheckboxes: true });
+      } else {
+        setProjectScopeUi('new_build', [], { syncCheckboxes: false });
+      }
+      if (pendingChatScopeFile) {
+        selectedScopeFile = pendingChatScopeFile;
+      }
+      activeVerdictEstimateBtn = estBtn;
+      estBtn.disabled = true;
+      estBtn.textContent = 'Estimating (Lean 4)...';
+      submitEstimate(new Event('submit'));
+    });
+    actions.appendChild(estBtn);
+
+    if (lastEstimateData?.estimate_id && !verdict.already_applied) {
+      const applyBtn = document.createElement('button');
+      applyBtn.type = 'button';
+      applyBtn.className = 'btn btn-accent-teal btn-xs';
+      applyBtn.dataset.testid = 'verdict-apply-scope-btn';
+      applyBtn.textContent = 'Apply Plan Scope to Active Estimate';
+      applyBtn.addEventListener('click', () => {
+        if (verdict.fileRef) {
+          importPlanViaChat(verdict.fileRef, { applyToEstimate: true });
+        } else {
+          applyScopeToCurrentEstimate(
+            isReno ? 'renovation' : 'new_build',
+            isReno ? (existing.length ? existing : DEFAULT_RENOVATION_STRUCTURES) : [],
+            applyBtn
+          );
+        }
+      });
+      actions.appendChild(applyBtn);
+    }
+
+    card.appendChild(actions);
+    return card;
+  }
+
   function renderChatHistory(messages) {
     if (!chatMessagesLog) return;
     const list = Array.isArray(messages) ? messages : [];
@@ -3086,7 +3604,7 @@
 
     if (chatMsgCountTag) {
       chatMsgCountTag.textContent = list.length === 0
-        ? 'Ready'
+        ? (lastEstimateData ? 'Ready · Drop Plan' : 'Drop Plan to Start')
         : `${list.length} ${list.length === 1 ? 'message' : 'messages'}`;
     }
 
@@ -3099,23 +3617,23 @@
       who.textContent = 'BuilderCost Assistant';
       const badge = document.createElement('span');
       badge.className = 'mono';
-      badge.textContent = 'Lean 4 Verified Edits';
+      badge.textContent = 'Plan Inspector + Lean 4';
       head.append(who, badge);
 
       const txt = document.createElement('div');
       txt.className = 'chat-bubble-text';
-      txt.textContent =
-        'Tell me any edit to update this estimate live — I know your Plan, Scope of Work, and every line item:\n'
-        + '• Direct costs: "Set kitchen cabinets total to $18,000", "Set drywall price to $16", "Target grand total $280k"\n'
-        + '• Remove items: "Remove foundation, framing, and roofing" or "Remove excavation labor"\n'
-        + '• Add new stuff: "Add a new bathroom", "Add 300 sqft composite deck", "Add 15 recessed lights at $125"\n'
-        + '• Scope & edits: "Switch to renovation mode", "Keep existing roof", "Change location to Miami, FL", "Set overhead to 12%"';
+      txt.textContent = lastEstimateData
+        ? 'Drop a blueprint/PDF, paste a plan screenshot (Ctrl+V), or type any edit — every change recalculates & verifies in Lean 4:\n'
+          + '• Import plan: click "+ Import Plan" or drag-drop a PDF/PNG to check Renovation vs. New Construction\n'
+          + '• Direct edits: "Set kitchen cabinets to $18,000", "Remove roofing", "Add a new bathroom", "Set overhead to 12%"'
+        : 'Welcome! Click "+ Import Plan", drag-and-drop any blueprint/PDF here, or paste an image (Ctrl+V) to immediately detect whether your project is a RENOVATION or NEW CONSTRUCTION and generate a full Lean 4–verified estimate in 1 click.';
       welcome.append(head, txt);
       chatMessagesLog.appendChild(welcome);
       return;
     }
 
     const loc = lastEstimateData?.location || {};
+    const sqft = Number(lastEstimateData?.building_summary?.conditioned_sqft || 0);
     for (const msg of list) {
       const isUser = msg.role === 'user';
       const bubble = document.createElement('div');
@@ -3140,6 +3658,11 @@
       textEl.textContent = msg.text || '';
       bubble.append(head, textEl);
 
+      // Generative UI Plan Verdict Card
+      if (!isUser && msg.verdict_card) {
+        bubble.appendChild(renderPlanVerdictCardEl(msg.verdict_card));
+      }
+
       const changes = Array.isArray(msg.changes_applied) ? msg.changes_applied : [];
       if (!isUser && changes.length > 0) {
         const chipsWrap = document.createElement('div');
@@ -3153,21 +3676,50 @@
         bubble.appendChild(chipsWrap);
       }
 
-      if (!isUser && Number.isFinite(Number(msg.before_grand_total_usd)) && Number.isFinite(Number(msg.after_grand_total_usd))) {
+      // Generative UI Cost-Impact Diff Card (only when actual numeric before/after totals exist)
+      const hasBeforeAfter = msg.before_grand_total_usd !== null
+        && msg.before_grand_total_usd !== undefined
+        && msg.after_grand_total_usd !== null
+        && msg.after_grand_total_usd !== undefined
+        && Number.isFinite(Number(msg.before_grand_total_usd))
+        && Number.isFinite(Number(msg.after_grand_total_usd));
+      if (!isUser && hasBeforeAfter) {
         const beforeUsd = Number(msg.before_grand_total_usd);
         const afterUsd = Number(msg.after_grand_total_usd);
         const delta = afterUsd - beforeUsd;
         const pct = beforeUsd > 0.01 ? (delta / beforeUsd) * 100 : 0;
 
-        const footer = document.createElement('div');
-        footer.className = 'chat-bubble-footer mono';
+        const diffCard = document.createElement('div');
+        diffCard.className = 'chat-diff-card';
+        diffCard.dataset.testid = 'chat-diff-card';
+
+        const diffGrid = document.createElement('div');
+        diffGrid.className = 'chat-diff-grid mono';
+
+        const metrics = document.createElement('div');
+        metrics.className = 'chat-diff-metrics';
 
         const deltaEl = document.createElement('span');
         deltaEl.className = `chat-delta-pill ${delta < -0.01 ? 'delta-down' : (delta > 0.01 ? 'delta-up' : '')}`;
         const pctTxt = `${delta >= 0 ? '+' : ''}${pct.toFixed(1)}%`;
+        const psfTxt = sqft > 0 ? ` · ${formatDisplayMoney(afterUsd / sqft, loc)}/sf` : '';
         const revTxt = msg.revision_number ? ` · Rev #${msg.revision_number}` : '';
-        deltaEl.textContent = `${formatDisplayMoney(beforeUsd, loc)} → ${formatDisplayMoney(afterUsd, loc)} (${pctTxt})${revTxt}`;
-        footer.appendChild(deltaEl);
+        deltaEl.textContent = `${formatDisplayMoney(beforeUsd, loc)} → ${formatDisplayMoney(afterUsd, loc)} (${pctTxt})${psfTxt}${revTxt}`;
+        metrics.appendChild(deltaEl);
+
+        if (msg.benchmark_badge) {
+          const benchTag = document.createElement('span');
+          benchTag.className = `tag mono ${msg.benchmark_in_range ? 'tag-emerald' : 'tag-amber'}`;
+          benchTag.textContent = msg.benchmark_badge;
+          metrics.appendChild(benchTag);
+        }
+
+        const certTag = document.createElement('span');
+        certTag.className = 'tag tag-emerald mono';
+        certTag.textContent = msg.certificate_id ? `Lean 4 PASS (${msg.certificate_id})` : 'Lean 4 PASS';
+        metrics.appendChild(certTag);
+
+        diffGrid.appendChild(metrics);
 
         if (msg.previous_revision_number && lastEstimateData?.estimate_id) {
           const undoBtn = document.createElement('button');
@@ -3178,15 +3730,256 @@
           undoBtn.addEventListener('click', () => {
             restoreRevisionFromSqlite(lastEstimateData.estimate_id, msg.previous_revision_number, undoBtn);
           });
-          footer.appendChild(undoBtn);
+          diffGrid.appendChild(undoBtn);
         }
-        bubble.appendChild(footer);
+        diffCard.appendChild(diffGrid);
+        bubble.appendChild(diffCard);
       }
 
       chatMessagesLog.appendChild(bubble);
     }
 
     chatMessagesLog.scrollTop = chatMessagesLog.scrollHeight;
+  }
+
+  async function importPlanViaChat(file, opts = {}) {
+    if (!file || chatInFlight) return;
+    setChatCardCollapsed(false);
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    const allowed = new Set(['png', 'jpg', 'jpeg', 'webp', 'pdf']);
+    if (!allowed.has(ext)) {
+      showFormError('Unsupported plan format. Please import a PNG, JPG, WEBP, or PDF diagram.');
+      return;
+    }
+
+    // Keep setup dropzone synchronized so 1-click "Estimate This Plan (Lean 4)" works seamlessly
+    selectedFile = file;
+    try {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      diagramInput.files = dt.files;
+    } catch { /* ignore */ }
+    if (diagramFilename) diagramFilename.textContent = file.name;
+    if (diagramFileinfo) diagramFileinfo.textContent = `${ext.toUpperCase()} · ${formatBytes(file.size)}`;
+    if (dropzonePrompt) dropzonePrompt.hidden = true;
+    if (diagramPreviewWrap) diagramPreviewWrap.hidden = false;
+
+    const typedMsg = opts.message !== undefined ? String(opts.message || '').trim() : (chatInput?.value || '').trim();
+    const msgLower = typedMsg.toLowerCase();
+    const wantsApply = opts.applyToEstimate === true
+      || (opts.applyToEstimate !== false
+        && Boolean(lastEstimateData?.tiers)
+        && /\b(apply|update|switch|convert)\b/.test(msgLower));
+
+    chatInFlight = true;
+    if (chatImportPlanBtn) chatImportPlanBtn.disabled = true;
+    if (chatComposerImportBtn) chatComposerImportBtn.disabled = true;
+    if (chatSendBtn) {
+      chatSendBtn.disabled = true;
+      chatSendBtn.textContent = 'Reading Plan...';
+    }
+    if (chatStatusText) {
+      chatStatusText.textContent = `Reading "${file.name}" (sheets, AIA callouts, existing vs. proposed structures)...`;
+    }
+    clearFormError();
+
+    const optimisticList = [
+      ...currentChatHistory,
+      {
+        message_id: Date.now(),
+        estimate_id: lastEstimateData?.estimate_id || null,
+        created_at_utc: new Date().toISOString(),
+        role: 'user',
+        text: typedMsg ? `[Imported Plan: ${file.name}] ${typedMsg}` : `[Imported Plan: ${file.name}]`,
+        changes_applied: [],
+      },
+    ];
+    renderChatHistory(optimisticList);
+    if (chatInput && opts.message === undefined) chatInput.value = '';
+
+    try {
+      const fd = new FormData();
+      fd.append('diagram', file);
+      if (pendingChatScopeFile || selectedScopeFile) {
+        fd.append('scope_file', pendingChatScopeFile || selectedScopeFile);
+      }
+      if (scopeOfWorkInput?.value?.trim()) {
+        fd.append('scope_of_work', scopeOfWorkInput.value.trim());
+      }
+      if (typedMsg) {
+        fd.append('message', typedMsg);
+      }
+      fd.append('run_vision', 'true');
+      fd.append('apply_to_estimate', wantsApply ? 'true' : 'false');
+
+      if (lastEstimateData?.tiers) {
+        fd.append('estimate_id', lastEstimateData.estimate_id || '');
+        fd.append('active_tier', activeTierKey);
+        fd.append('current_estimate_json', JSON.stringify({
+          building_summary: lastEstimateData.building_summary,
+          location: lastEstimateData.location,
+          tiers: lastEstimateData.tiers,
+          build_spec_applied: lastEstimateData.build_spec_applied || null,
+          room_schedule: lastEstimateData.diagram?.room_schedule || [],
+        }));
+      }
+
+      const provider = providerSelect?.value || 'ollama';
+      fd.append('ai_provider', provider);
+      if (provider !== 'ollama') {
+        fd.append('ai_api_key', paidApiKeyInput?.value?.trim() || '');
+        fd.append('ai_model', paidModelInput?.value?.trim() || '');
+        fd.append('ai_base_url', paidBaseUrlInput?.value?.trim() || '');
+      }
+
+      const res = await fetch('/api/estimate/chat/import-plan', { method: 'POST', body: fd });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(extractErrorMessage(payload, `Plan import failed (HTTP ${res.status})`));
+      }
+
+      const imp = payload.imported_plan || {};
+      const sa = payload.scope_analysis || {};
+      lastImportedChatPlan = { file, payload };
+
+      // Update Setup preview + address + scope banner
+      if (imp.preview_data_url && diagramPreviewImg) {
+        diagramPreviewImg.src = imp.preview_data_url;
+      }
+      if (imp.format === 'pdf' && diagramPdfNotice) {
+        diagramPdfNotice.textContent = `PDF Sheet ${imp.selected_page || 1} of ${imp.page_count || 1} selected`;
+        diagramPdfNotice.hidden = false;
+      }
+      if (imp.detected_address) {
+        if (diagramAddressBanner) {
+          diagramAddressBanner.textContent = `Plan address detected: ${imp.detected_address}`;
+          diagramAddressBanner.hidden = false;
+        }
+        const curLoc = (locationInput?.value || '').trim().toLowerCase();
+        if (useDiagramAddressInput?.checked && (!curLoc || curLoc === 'austin, tx, usa')) {
+          locationInput.value = imp.detected_address;
+          syncLocationChipHighlight();
+        }
+      }
+      if (sa && typeof sa === 'object') {
+        renderScopeAnalysisBanner(sa);
+      }
+
+      // If server applied scope to active estimate, update dashboard live!
+      if (payload.updated && payload.tiers) {
+        pendingMaterialEdits.clear();
+        pendingLaborEdits.clear();
+        if (payload.active_tier && ['low', 'medium', 'high'].includes(payload.active_tier)) {
+          activeTierKey = payload.active_tier;
+        }
+        lastEstimateData = {
+          ...lastEstimateData,
+          build_spec_applied: payload.build_spec_applied || lastEstimateData.build_spec_applied,
+          building_summary: payload.building_summary || lastEstimateData.building_summary,
+          location: payload.location || lastEstimateData.location,
+          tiers: payload.tiers,
+          materials: payload.materials,
+          labor: payload.labor,
+          totals: payload.totals,
+          lean_validation: payload.lean_validation,
+          report_certificate: payload.report_certificate,
+          benchmark_comparison: payload.benchmark_comparison || lastEstimateData.benchmark_comparison,
+        };
+        if (lastEstimateData.build_spec_applied) {
+          setProjectScopeUi(
+            lastEstimateData.build_spec_applied.project_scope || 'new_build',
+            lastEstimateData.build_spec_applied.existing_structures || [],
+            { syncCheckboxes: true }
+          );
+        }
+        syncOverheadInputFromEstimate(lastEstimateData);
+        renderResultsScopeBar(lastEstimateData);
+        renderTierComparisonBar(lastEstimateData);
+        renderActiveTierView(lastEstimateData);
+        renderBenchmarkPanel(lastEstimateData);
+        if (leanCertId) leanCertId.textContent = payload.report_certificate?.certificate_id || '--';
+        if (leanCertHash && payload.report_certificate?.report_sha256) {
+          leanCertHash.textContent = `${payload.report_certificate.report_sha256.slice(0, 16)}…`;
+          leanCertHash.title = payload.report_certificate.report_sha256;
+        }
+        persistSessionState();
+        refreshPersistenceStatus();
+      }
+
+      const verdictCard = {
+        fileRef: file,
+        filename: imp.filename || file.name,
+        page_count: imp.page_count || 1,
+        selected_page: imp.selected_page || 1,
+        preview_data_url: imp.preview_data_url || '',
+        detected_address: imp.detected_address || null,
+        detected_project_scope: payload.detected_project_scope || sa.detected_project_scope || 'new_build',
+        scope_confidence: payload.scope_confidence || sa.scope_confidence || 'medium',
+        detected_existing_structures: payload.detected_existing_structures || sa.detected_existing_structures || [],
+        explicit_replace_structures: payload.explicit_replace_structures || sa.explicit_replace_structures || [],
+        detected_work_items: payload.detected_work_items || sa.detected_work_items || [],
+        plan_layer_summary: sa.plan_layer_summary || '',
+        already_applied: Boolean(payload.updated),
+      };
+
+      const bc = payload.benchmark_comparison || lastEstimateData?.benchmark_comparison || null;
+      const benchBadge = bc
+        ? `Benchmark ${bc.in_benchmark_range ? 'Aligned' : ''} (${bc.variance_vs_mid_pct >= 0 ? '+' : ''}${bc.variance_vs_mid_pct}%)`.trim()
+        : null;
+
+      renderChatHistory([
+        ...optimisticList,
+        {
+          message_id: Date.now() + 1,
+          estimate_id: payload.estimate_id || lastEstimateData?.estimate_id || null,
+          created_at_utc: new Date().toISOString(),
+          role: 'assistant',
+          text: payload.reply || 'Plan inspected.',
+          changes_applied: payload.changes_applied || [],
+          before_grand_total_usd: payload.updated ? payload.before_grand_total_usd : null,
+          after_grand_total_usd: payload.updated ? payload.after_grand_total_usd : null,
+          revision_number: payload.revision_number || null,
+          previous_revision_number: payload.previous_revision_number || null,
+          certificate_id: payload.report_certificate?.certificate_id || null,
+          benchmark_badge: payload.updated ? benchBadge : null,
+          benchmark_in_range: Boolean(bc?.in_benchmark_range),
+          engine_used: payload.engine_used || 'plan_import_inspector',
+          verdict_card: verdictCard,
+        },
+      ]);
+
+      if (chatStatusText) {
+        chatStatusText.textContent = verdictCard.detected_project_scope === 'renovation'
+          ? '✓ Plan read: RENOVATION detected — click "Estimate This Plan (Lean 4)" or apply to active estimate.'
+          : '✓ Plan read: NEW CONSTRUCTION detected — click "Estimate This Plan (Lean 4)" to generate full cost takeoff.';
+      }
+      updateBreadcrumbs();
+    } catch (err) {
+      showFormError(`Plan import error: ${err.message}`);
+      renderChatHistory([
+        ...optimisticList,
+        {
+          message_id: Date.now() + 1,
+          estimate_id: lastEstimateData?.estimate_id || null,
+          created_at_utc: new Date().toISOString(),
+          role: 'assistant',
+          text: `Could not read imported plan: ${err.message}`,
+          changes_applied: [],
+          engine_used: 'error',
+        },
+      ]);
+      if (chatStatusText) {
+        chatStatusText.textContent = 'Plan import error — verify the file is a valid PNG, JPG, WEBP, or PDF.';
+      }
+    } finally {
+      chatInFlight = false;
+      if (chatImportPlanBtn) chatImportPlanBtn.disabled = false;
+      if (chatComposerImportBtn) chatComposerImportBtn.disabled = false;
+      if (chatSendBtn) {
+        chatSendBtn.disabled = false;
+        chatSendBtn.textContent = 'Apply Change';
+      }
+    }
   }
 
   async function loadEstimateChatHistory(estimateId) {
@@ -3208,10 +4001,34 @@
   }
 
   async function sendEstimateChatMessage(rawText) {
-    if (!lastEstimateData || !lastEstimateData.tiers || chatInFlight) return;
+    if (chatInFlight) return;
+    setChatCardCollapsed(false);
     const message = String(rawText || '').trim();
     if (!message) {
       chatInput?.focus();
+      return;
+    }
+    if (!lastEstimateData || !lastEstimateData.tiers) {
+      const preList = [
+        ...currentChatHistory,
+        {
+          message_id: Date.now(),
+          created_at_utc: new Date().toISOString(),
+          role: 'user',
+          text: message,
+          changes_applied: [],
+        },
+        {
+          message_id: Date.now() + 1,
+          created_at_utc: new Date().toISOString(),
+          role: 'assistant',
+          text: 'No active estimate is open yet — click "+ Import Plan" above (or drag-and-drop a blueprint PDF/PNG here) to inspect Renovation vs. New Construction and run a full Lean 4–verified estimate right from chat.',
+          changes_applied: [],
+          engine_used: 'plan_import_inspector',
+        },
+      ];
+      renderChatHistory(preList);
+      if (chatInput) chatInput.value = '';
       return;
     }
 
@@ -3303,6 +4120,11 @@
         if (spec) {
           setProjectScopeUi(spec.project_scope || 'new_build', spec.existing_structures || [], { syncCheckboxes: true });
         }
+        syncOverheadInputFromEstimate(lastEstimateData);
+        if (lastEstimateData.location?.display_name && locationInput) {
+          locationInput.value = lastEstimateData.location.display_name;
+          syncLocationChipHighlight();
+        }
         renderResultsScopeBar(lastEstimateData);
         renderTierComparisonBar(lastEstimateData);
         renderActiveTierView(lastEstimateData);
@@ -3347,8 +4169,23 @@
           : `${payload.engine_used.toUpperCase()} + Lean 4`;
       }
 
+      const bcChat = payload.benchmark_comparison || lastEstimateData.benchmark_comparison || null;
+      const benchBadgeChat = bcChat
+        ? `Benchmark ${bcChat.in_benchmark_range ? 'Aligned' : ''} (${bcChat.variance_vs_mid_pct >= 0 ? '+' : ''}${bcChat.variance_vs_mid_pct}%)`.trim()
+        : null;
+
       if (Array.isArray(payload.chat_history) && payload.chat_history.length > 0) {
-        renderChatHistory(payload.chat_history);
+        const enriched = payload.chat_history.map((m, idx) => (
+          idx === payload.chat_history.length - 1 && m.role === 'assistant' && payload.updated
+            ? {
+              ...m,
+              certificate_id: payload.report_certificate?.certificate_id || null,
+              benchmark_badge: benchBadgeChat,
+              benchmark_in_range: Boolean(bcChat?.in_benchmark_range),
+            }
+            : m
+        ));
+        renderChatHistory(enriched);
       } else {
         renderChatHistory([
           ...optimisticList,
@@ -3363,6 +4200,9 @@
             after_grand_total_usd: payload.updated ? payload.after_grand_total_usd : null,
             revision_number: payload.revision_number || null,
             previous_revision_number: payload.previous_revision_number || null,
+            certificate_id: payload.report_certificate?.certificate_id || null,
+            benchmark_badge: payload.updated ? benchBadgeChat : null,
+            benchmark_in_range: Boolean(bcChat?.in_benchmark_range),
             engine_used: payload.engine_used || 'deterministic_engine',
           },
         ]);
@@ -3400,19 +4240,23 @@
   }
 
   async function clearEstimateChat() {
-    if (!lastEstimateData?.estimate_id) return;
-    try {
-      await fetch(`/api/estimates/${encodeURIComponent(lastEstimateData.estimate_id)}/chat`, {
-        method: 'DELETE',
-      });
-    } catch {
-      // Non-fatal
+    if (lastEstimateData?.estimate_id) {
+      try {
+        await fetch(`/api/estimates/${encodeURIComponent(lastEstimateData.estimate_id)}/chat`, {
+          method: 'DELETE',
+        });
+      } catch {
+        // Non-fatal
+      }
     }
     currentChatHistory = [];
+    lastImportedChatPlan = null;
     if (lastEstimateData) lastEstimateData.chat_history = [];
     renderChatHistory([]);
     if (chatStatusText) {
-      chatStatusText.textContent = 'Chat cleared · SQLite estimate revisions are untouched.';
+      chatStatusText.textContent = lastEstimateData?.estimate_id
+        ? 'Chat cleared · SQLite estimate revisions are untouched.'
+        : 'Chat cleared · Drop or import any plan to begin.';
     }
   }
 
@@ -3477,9 +4321,14 @@
       collapseExpandedCard();
     }
     lastEstimateData = null;
+    delete document.documentElement.dataset.hasEstimate;
+    layoutUserToggled = false;
+    setResultsExpandedLayout(false, { persist: false });
     currentEstimateRevisions = [];
     activeTierKey = 'medium';
     activeMaterialFilter = 'all';
+    activeCategoryFilter = null;
+    if (materialsCategoryFilterChip) materialsCategoryFilterChip.hidden = true;
     agreedMaterials.clear();
     agreedLabor.clear();
     pendingMaterialEdits.clear();
@@ -3494,9 +4343,10 @@
     }
     if (resultsDashboard) resultsDashboard.hidden = true;
     if (resultsScopeBar) resultsScopeBar.hidden = true;
-    if (estimateChatCard) estimateChatCard.hidden = true;
+    if (resultsBenchmarkPill) resultsBenchmarkPill.hidden = true;
     currentChatHistory = [];
-    if (chatMessagesLog) chatMessagesLog.textContent = '';
+    setChatCardCollapsed(false);
+    renderChatHistory([]);
     if (emptyState) emptyState.hidden = false;
     if (roomScheduleCard) roomScheduleCard.hidden = true;
     if (benchmarkCard) benchmarkCard.hidden = true;
@@ -4008,8 +4858,14 @@
 
   function renderEstimateSuccess(data, opts = {}) {
     lastEstimateData = data;
+    document.documentElement.dataset.hasEstimate = 'true';
     if (!opts.fromSessionRestore) {
       activeTierKey = 'medium';
+    }
+    // On laptop viewports (<= 1280px), automatically focus the results workspace once an estimate is active
+    // so results + chatbox start immediately above the fold without 2,500px of setup scrolling.
+    if (window.innerWidth <= 1280 && !layoutUserToggled) {
+      setResultsExpandedLayout(true, { persist: false });
     }
     agreedMaterials.clear();
     agreedLabor.clear();
@@ -4032,6 +4888,8 @@
     pendingLaborEdits.clear();
     if (recalcStatusBanner) recalcStatusBanner.hidden = true;
     activeMaterialFilter = 'all';
+    activeCategoryFilter = null;
+    if (materialsCategoryFilterChip) materialsCategoryFilterChip.hidden = true;
     if (materialsSearchInput) materialsSearchInput.value = '';
     materialFilterPills.forEach((p) => p.classList.toggle('active', p.dataset.matFilter === 'all'));
 
@@ -4040,7 +4898,12 @@
     summaryPanels.hidden = false;
     materialsCard.hidden = false;
     laborCard.hidden = false;
-    if (estimateChatCard) estimateChatCard.hidden = false;
+    if (estimateChatCard) {
+      estimateChatCard.hidden = false;
+      // Dock chat into a compact 1-row bar when an estimate is active so Tiers & KPIs start above the fold
+      // on laptops (1280x800, 1024x768) and desktops (1440x900), while staying 1 click away.
+      setChatCardCollapsed(true);
+    }
     if (data.build_spec_applied && data.build_spec_applied.project_scope) {
       setProjectScopeUi(
         data.build_spec_applied.project_scope,
@@ -4087,9 +4950,17 @@
       }
     }
 
+    // Sync sidebar location & overhead input with the loaded estimate and clear stale preset highlights
+    const resolvedLocText = data.location?.display_name || data.location?.query || '';
+    if (resolvedLocText && locationInput) {
+      locationInput.value = resolvedLocText;
+    }
+    syncLocationChipHighlight();
+    syncOverheadInputFromEstimate(data);
+
     renderRoomSchedulePanel(data);
     renderBenchmarkPanel(data);
-    renderRLPanel(data);
+    renderRLPanel(data, { skipStatusFetch: Boolean(opts.skipSubFetches) });
 
     // Building & AI Provider Summary
     const b = data.building_summary || {};
@@ -4156,7 +5027,9 @@
       pushSessionHistory(data);
       persistSessionState();
     }
-    refreshRevisionHistory();
+    if (!opts.skipSubFetches) {
+      refreshRevisionHistory();
+    }
     updateBreadcrumbs();
   }
 
@@ -4201,7 +5074,7 @@
       nameTd.textContent = r.name;
 
       const floorTd = document.createElement('td');
-      floorTd.className = 'mono';
+      floorTd.className = 'mono room-floor-cell';
       floorTd.textContent = `Floor ${r.floor_level || 1}`;
 
       const zoneTd = document.createElement('td');
@@ -4238,6 +5111,7 @@
         : `Variance ${bc.variance_vs_mid_pct >= 0 ? '+' : ''}${bc.variance_vs_mid_pct}%`;
       benchmarkAlignmentTag.className = `tag mono ${bc.in_benchmark_range ? 'tag-emerald' : 'tag-amber'}`;
     }
+    updateResultsBenchmarkPill(bc);
     if (benchmarkRangeSummary) {
       benchmarkRangeSummary.textContent = `Hard Benchmark: ${formatDisplayMoney(bc.hard_cost_low_psf, loc)}–${formatDisplayMoney(bc.hard_cost_high_psf, loc)}/sf · All-In Band: ${formatDisplayMoney(bc.benchmark_total_low_usd, loc)} – ${formatDisplayMoney(bc.benchmark_total_high_usd, loc)}`;
     }
@@ -4301,7 +5175,7 @@
     }
   }
 
-  function renderRLPanel(data) {
+  function renderRLPanel(data, opts = {}) {
     const step = data.rl_step;
     if (step) {
       if (rlEpisodesTag) rlEpisodesTag.textContent = `${step.total_episodes} episodes`;
@@ -4329,7 +5203,9 @@
         rlMaterialSelect.appendChild(opt);
       }
     }
-    refreshRLStatus();
+    if (!opts.skipStatusFetch) {
+      refreshRLStatus();
+    }
   }
 
   async function refreshRLStatus() {
@@ -4851,7 +5727,9 @@
           if (leanCertId) leanCertId.textContent = proofStamp.certificate_id || '--';
           if (leanCertHash && proofStamp.report_sha256) {
             leanCertHash.textContent = `${proofStamp.report_sha256.slice(0, 16)}…`;
+            leanCertHash.title = proofStamp.report_sha256;
           }
+          persistSessionState();
         }
       }
     } catch {
@@ -4889,11 +5767,17 @@
       ? 'Reading architectural plan in diagram first (existing vs. proposed layers), reconciling Scope of Work, pricing & verifying in Lean 4...'
       : `Reading diagram plan first with ${provider}, reconciling Scope of Work, pricing & verifying in Lean 4...`;
     loadingElapsed.textContent = 'Elapsed: 0s';
+    if (chatStatusText) {
+      chatStatusText.textContent = 'Running Lean 4-verified estimation pipeline... Elapsed: 0s';
+    }
 
     if (elapsedTimer) clearInterval(elapsedTimer);
     elapsedTimer = setInterval(() => {
       const secs = Math.floor((Date.now() - startMs) / 1000);
       loadingElapsed.textContent = `Elapsed: ${secs}s`;
+      if (chatStatusText) {
+        chatStatusText.textContent = `Running Lean 4-verified estimation pipeline... Elapsed: ${secs}s`;
+      }
     }, 1000);
   }
 
@@ -4904,6 +5788,11 @@
     }
     loadingIndicator.hidden = true;
     estimateSubmitBtn.disabled = false;
+    if (activeVerdictEstimateBtn) {
+      activeVerdictEstimateBtn.disabled = false;
+      activeVerdictEstimateBtn.textContent = 'Estimate This Plan (Lean 4)';
+      activeVerdictEstimateBtn = null;
+    }
   }
 
   async function submitEstimate(evt) {
@@ -5139,6 +6028,9 @@
       collapseExpandedCard();
     }
     expandedCardEl = targetCard;
+    if (cardId === 'estimate-chat-card') {
+      setChatCardCollapsed(false);
+    }
     targetCard.classList.add('card-expanded');
     targetCard.scrollTop = 0;
     const btn = targetCard.querySelector('.card-expand-btn');
@@ -5164,13 +6056,55 @@
 
   if (expandResultsBtn) {
     expandResultsBtn.addEventListener('click', () => {
+      layoutUserToggled = true;
       setResultsExpandedLayout(document.documentElement.dataset.layout !== 'expanded');
     });
   }
 
   if (expandResultsInlineBtn) {
     expandResultsInlineBtn.addEventListener('click', () => {
+      layoutUserToggled = true;
       setResultsExpandedLayout(document.documentElement.dataset.layout !== 'expanded');
+    });
+  }
+
+  if (openChatTopbarBtn && estimateChatCard) {
+    openChatTopbarBtn.addEventListener('click', () => {
+      estimateChatCard.hidden = false;
+      setChatCardCollapsed(false);
+      estimateChatCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      chatInput?.focus();
+    });
+  }
+
+  if (chatCollapseBtn && estimateChatCard) {
+    chatCollapseBtn.addEventListener('click', () => {
+      const willCollapse = !estimateChatCard.classList.contains('chat-collapsed');
+      setChatCardCollapsed(willCollapse);
+      if (!willCollapse) chatInput?.focus();
+    });
+  }
+
+  if (toolsCollapseBtn && toolsStatusPanel) {
+    toolsCollapseBtn.addEventListener('click', () => {
+      const nextCollapsed = !toolsStatusPanel.classList.contains('tools-collapsed');
+      toolsCollapsedUserOverride = nextCollapsed;
+      setToolsRibbonCollapsed(nextCollapsed);
+    });
+  }
+
+  if (emptyImportPlanChatBtn && chatPlanFileInput) {
+    emptyImportPlanChatBtn.addEventListener('click', () => {
+      chatPlanFileInput.click();
+    });
+  }
+
+  if (emptyUploadPlanBtn && diagramInput) {
+    emptyUploadPlanBtn.addEventListener('click', () => {
+      if (document.documentElement.dataset.layout === 'expanded') {
+        setResultsExpandedLayout(false, { persist: false });
+      }
+      diagramInput.click();
     });
   }
 
@@ -5380,10 +6314,24 @@
       autosaveAgreements();
     });
   }
+  if (materialsCategoryFilterChip) {
+    materialsCategoryFilterChip.addEventListener('click', () => {
+      setActiveCategoryFilter(null);
+    });
+  }
+
   if (laborCheckAllBtn) {
     laborCheckAllBtn.addEventListener('click', () => {
       const labs = getActiveTierPayload(lastEstimateData)?.labor || [];
       labs.forEach((l) => agreedLabor.add(l.id));
+      renderLaborTable(labs);
+      autosaveAgreements();
+    });
+  }
+  if (laborUncheckAllBtn) {
+    laborUncheckAllBtn.addEventListener('click', () => {
+      agreedLabor.clear();
+      const labs = getActiveTierPayload(lastEstimateData)?.labor || [];
       renderLaborTable(labs);
       autosaveAgreements();
     });
@@ -5660,9 +6608,13 @@
         return;
       }
       if (['card-upload', 'card-location', 'materials-spec-card'].includes(tgt) && document.documentElement.dataset.layout === 'expanded') {
+        layoutUserToggled = true;
         setResultsExpandedLayout(false);
       }
       const el = tgt ? document.getElementById(tgt) : null;
+      if (tgt === 'materials-spec-card' && materialsSpecCard) {
+        materialsSpecCard.open = true;
+      }
       if (el && !el.hidden) {
         el.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
@@ -5671,7 +6623,11 @@
 
   quickJumpButtons.forEach((btn) => {
     btn.addEventListener('click', () => {
-      const el = document.getElementById(btn.dataset.jump || '');
+      const targetId = btn.dataset.jump || '';
+      if (targetId === 'estimate-chat-card') {
+        setChatCardCollapsed(false);
+      }
+      const el = document.getElementById(targetId);
       if (el && !el.hidden) {
         el.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
@@ -5697,6 +6653,7 @@
     if (!el) return;
     el.addEventListener('change', () => {
       persistSessionState();
+      updateSidebarSummaryBadges();
       updateBreadcrumbs();
     });
   });
@@ -5836,6 +6793,13 @@
       applyScopeToCurrentEstimate('renovation', DEFAULT_RENOVATION_STRUCTURES, resultsRenovationBtn);
     });
   }
+  resultsRenoPresetButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const pKey = btn.dataset.resultsRenoPreset || 'major';
+      const presetList = RENO_PRESETS[pKey] || DEFAULT_RENOVATION_STRUCTURES;
+      applyScopeToCurrentEstimate('renovation', presetList, btn);
+    });
+  });
   if (resultsNewBuildBtn) {
     resultsNewBuildBtn.addEventListener('click', () => {
       applyScopeToCurrentEstimate('new_build', [], resultsNewBuildBtn);
@@ -5844,8 +6808,73 @@
   if (resultsOpenChatBtn && estimateChatCard) {
     resultsOpenChatBtn.addEventListener('click', () => {
       estimateChatCard.hidden = false;
+      setChatCardCollapsed(false);
       estimateChatCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
       chatInput?.focus();
+    });
+  }
+
+  // Always-Accessible Chatbox Plan Import: native file picker, scope doc, drag-drop, & clipboard paste (Ctrl+V)
+  [chatImportPlanBtn, chatComposerImportBtn, chatChipImportPlanBtn].forEach((btn) => {
+    if (btn && chatPlanFileInput) {
+      btn.addEventListener('click', () => chatPlanFileInput.click());
+    }
+  });
+  if (chatPlanFileInput) {
+    chatPlanFileInput.addEventListener('change', () => {
+      const file = chatPlanFileInput.files?.[0];
+      chatPlanFileInput.value = '';
+      if (file) importPlanViaChat(file);
+    });
+  }
+  if (chatAttachScopeBtn && chatScopeFileInput) {
+    chatAttachScopeBtn.addEventListener('click', () => chatScopeFileInput.click());
+  }
+  if (chatScopeFileInput) {
+    chatScopeFileInput.addEventListener('change', () => {
+      pendingChatScopeFile = chatScopeFileInput.files?.[0] || null;
+      syncChatAttachmentBar();
+    });
+  }
+  if (chatAttachmentClearBtn) {
+    chatAttachmentClearBtn.addEventListener('click', () => {
+      pendingChatScopeFile = null;
+      if (chatScopeFileInput) chatScopeFileInput.value = '';
+      syncChatAttachmentBar();
+    });
+  }
+  if (estimateChatCard) {
+    estimateChatCard.addEventListener('dragover', (evt) => {
+      evt.preventDefault();
+      setChatCardCollapsed(false);
+      estimateChatCard.classList.add('chat-drag-over');
+    });
+    estimateChatCard.addEventListener('dragleave', (evt) => {
+      if (!estimateChatCard.contains(evt.relatedTarget)) {
+        estimateChatCard.classList.remove('chat-drag-over');
+      }
+    });
+    estimateChatCard.addEventListener('drop', (evt) => {
+      evt.preventDefault();
+      estimateChatCard.classList.remove('chat-drag-over');
+      const file = evt.dataTransfer?.files?.[0];
+      if (file) importPlanViaChat(file);
+    });
+    estimateChatCard.addEventListener('paste', (evt) => {
+      const items = evt.clipboardData?.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) {
+            evt.preventDefault();
+            const ext = item.type.includes('jpeg') ? 'jpg' : (item.type.includes('webp') ? 'webp' : 'png');
+            const pastedFile = new File([blob], `pasted-plan-${Date.now()}.${ext}`, { type: item.type });
+            importPlanViaChat(pastedFile);
+            break;
+          }
+        }
+      }
     });
   }
   chatQuickChips.forEach((chip) => {

@@ -62,6 +62,7 @@ pub struct LoadedDiagram {
     pub vision_base64: String,
     pub preview_data_url: String,
     pub pdf_text: String,
+    pub full_plan_text: String,
     pub width: u32,
     pub height: u32,
     pub selected_page: usize,
@@ -512,6 +513,7 @@ pub fn analyze_plan_and_scope_of_work(
         ("remodeling", "Remodeling"),
         ("remodel", "Remodel"),
         ("interior alteration", "Interior alteration"),
+        ("proposed alteration", "Proposed alteration"),
         ("tenant improvement", "Tenant improvement"),
         ("build-out", "Interior build-out"),
         ("retrofit", "Retrofit"),
@@ -519,12 +521,27 @@ pub fn analyze_plan_and_scope_of_work(
         ("refurbish", "Refurbishment"),
         ("modernization", "Modernization"),
         ("existing to remain", "Existing to remain"),
+        ("e.t.r.", "E.T.R. (Existing To Remain) callout"),
         ("to remain in place", "Structures to remain in place"),
         ("already in place", "Structures already in place"),
         ("selective demolition", "Selective demolition"),
         ("selective demo", "Selective demolition"),
         ("demolition plan", "Demolition plan sheet"),
         ("demo plan", "Demolition plan sheet"),
+        ("demolition notes", "Demolition notes"),
+        ("demo notes", "Demolition notes"),
+        ("remove existing", "Remove existing elements note"),
+        ("existing floor plan", "Existing floor plan sheet"),
+        ("existing conditions", "Existing conditions sheet"),
+        ("existing elevation", "Existing elevation sheet"),
+        ("as-built", "As-built drawing"),
+        ("as built", "As-built drawing"),
+        ("match existing", "Match existing construction note"),
+        ("tie into existing", "Tie into existing structure note"),
+        ("connect to existing", "Connect to existing structure note"),
+        ("patch and blend", "Patch-and-blend renovation note"),
+        ("patch & blend", "Patch-and-blend renovation note"),
+        ("patch and match", "Patch-and-match renovation note"),
         ("existing residence", "Existing residence"),
         ("existing building", "Existing building"),
         ("existing structure", "Existing structure"),
@@ -576,6 +593,21 @@ pub fn analyze_plan_and_scope_of_work(
         if combined.contains(term) {
             reno_score += 1;
         }
+    }
+    // AIA / CAD paired Existing (E) vs. New (N) layer notation on architectural drawings
+    let has_aia_existing = combined.contains("(e)")
+        || combined.contains("(ex)")
+        || combined.contains("exist. ")
+        || combined.contains("ex. wall")
+        || combined.contains("ex. roof")
+        || combined.contains("ex. slab");
+    let has_aia_new = combined.contains("(n)")
+        || combined.contains("proposed")
+        || combined.contains("new wall")
+        || combined.contains("new partition");
+    if has_aia_existing && has_aia_new {
+        reno_score += 3;
+        push_cue("Detected AIA Existing (E) vs. New (N) renovation layer callouts on plan".to_string());
     }
     for &(term, label) in strong_new_build_terms {
         if combined.contains(term) {
@@ -989,6 +1021,40 @@ pub fn analyze_plan_and_scope_of_work(
     }
 }
 
+/// Extract safe architectural scope hints from a plan filename (e.g. `kitchen_remodel_plan.png`
+/// or `existing_house_renovation.pdf`) so even offline raster diagrams surface clear renovation cues.
+pub fn extract_filename_scope_hint(filename: &str) -> String {
+    let stem = Path::new(filename)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .replace(['_', '-', '.'], " ");
+    let cleaned = collapse_whitespace(&stem);
+    let low = cleaned.to_ascii_lowercase();
+    let has_scope_signal = [
+        "renovat",
+        "remodel",
+        "alteration",
+        "retrofit",
+        "rehab",
+        "demolition",
+        "demo ",
+        " demo",
+        "existing",
+        "as built",
+        "tenant improvement",
+        "new build",
+        "new construction",
+    ]
+    .iter()
+    .any(|k| low.contains(k));
+    if has_scope_signal {
+        format!("[Plan Filename] {cleaned}")
+    } else {
+        String::new()
+    }
+}
+
 /// Re-run joint Plan + Scope of Work analysis on a `LoadedDiagram` after incorporating
 /// user-provided Scope of Work text/document and/or Stage 1 AI Vision notes.
 pub fn reanalyze_loaded_diagram_with_scope(
@@ -1001,12 +1067,24 @@ pub fn reanalyze_loaded_diagram_with_scope(
         .as_ref()
         .map(|s| s.plan_notes_excerpt.as_str())
         .unwrap_or("");
-    let plan_blob = if !loaded.pdf_text.is_empty() {
+    let base_plan = if !loaded.full_plan_text.is_empty() {
+        loaded.full_plan_text.as_str()
+    } else if !loaded.pdf_text.is_empty() {
         loaded.pdf_text.as_str()
     } else {
         existing_plan
     };
-    let analysis = analyze_plan_and_scope_of_work(plan_blob, user_scope_text, vision_notes);
+    let fname_hint = extract_filename_scope_hint(&loaded.filename);
+    let combined_plan = if !fname_hint.is_empty() && !base_plan.contains(&fname_hint) {
+        if base_plan.is_empty() {
+            fname_hint
+        } else {
+            format!("{fname_hint}\n{base_plan}")
+        }
+    } else {
+        base_plan.to_string()
+    };
+    let analysis = analyze_plan_and_scope_of_work(&combined_plan, user_scope_text, vision_notes);
     loaded.scope_analysis = Some(analysis.clone());
     analysis
 }
@@ -1556,6 +1634,7 @@ pub fn load_diagram_bytes(filename: &str, data: &[u8]) -> Result<LoadedDiagram, 
     }
 
     let mut pdf_text = String::new();
+    let mut full_plan_text = String::new();
     let mut detected_address: Option<String> = None;
     let mut permit_specs: Option<PermitSpecsDetected> = None;
     let mut scope_analysis: Option<ScopeOfWorkAnalysis> = None;
@@ -1613,6 +1692,7 @@ pub fn load_diagram_bytes(filename: &str, data: &[u8]) -> Result<LoadedDiagram, 
             .map(|(_, t)| t.as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        full_plan_text = all_sheets_joined.chars().take(200_000).collect();
         permit_specs = Some(extract_permit_specs_from_text(&all_sheets_joined));
         if !all_sheets_joined.trim().is_empty() {
             scope_analysis = Some(analyze_plan_and_scope_of_work(&all_sheets_joined, "", ""));
@@ -1774,6 +1854,21 @@ pub fn load_diagram_bytes(filename: &str, data: &[u8]) -> Result<LoadedDiagram, 
     let fast_vision_base64 = BASE64_STD.encode(&fast_vision_png);
     let preview_data_url = format!("data:image/png;base64,{}", BASE64_STD.encode(&preview_png));
 
+    let fname_hint = extract_filename_scope_hint(&safe_name);
+    if !fname_hint.is_empty() {
+        let plan_src = if !full_plan_text.is_empty() {
+            full_plan_text.as_str()
+        } else {
+            pdf_text.as_str()
+        };
+        let combined_plan = if plan_src.is_empty() {
+            fname_hint
+        } else {
+            format!("{fname_hint}\n{plan_src}")
+        };
+        scope_analysis = Some(analyze_plan_and_scope_of_work(&combined_plan, "", ""));
+    }
+
     Ok(LoadedDiagram {
         filename: safe_name,
         format: expected_fmt.to_string(),
@@ -1782,6 +1877,7 @@ pub fn load_diagram_bytes(filename: &str, data: &[u8]) -> Result<LoadedDiagram, 
         vision_base64,
         preview_data_url,
         pdf_text,
+        full_plan_text,
         width: vision_img.width(),
         height: vision_img.height(),
         selected_page,
@@ -1910,5 +2006,57 @@ mod tests {
         assert!(rtf.contains("Interior Remodel") && rtf.contains("Keep existing roof"));
 
         assert!(extract_scope_document_text("bad.exe", b"MZ").is_err());
+    }
+
+    #[test]
+    fn aia_cad_callouts_and_plan_filename_detect_renovation() {
+        // AIA (E) / (N) + E.T.R. callouts on an architectural plan trigger Renovation detection
+        let cad_notes = "SHEET A101 — EXISTING FLOOR PLAN & PROPOSED LAYOUT\n(E) FOUNDATION AND EXTERIOR WALLS E.T.R.\n(N) KITCHEN ISLAND & PARTITION WALLS. MATCH EXISTING TRIM.";
+        let a = analyze_plan_and_scope_of_work(cad_notes, "", "");
+        assert_eq!(a.detected_project_scope, "renovation");
+        assert_eq!(a.scope_confidence, "high");
+        assert!(a.detected_scope_cues.iter().any(|c| c.contains("AIA Existing (E) vs. New (N)")));
+
+        // Raster PNG filename hint surfaces renovation scope immediately on import
+        let sample_png = std::fs::read(fixture_path("sample_house_2story.png")).unwrap();
+        let loaded_reno = load_diagram_bytes("kitchen_renovation_existing_shell.png", &sample_png).unwrap();
+        let sa = loaded_reno.scope_analysis.expect("filename renovation scope analysis");
+        assert_eq!(sa.detected_project_scope, "renovation");
+        assert!(!sa.detected_existing_structures.is_empty());
+
+        // Plain new-build filename does not trigger false renovation
+        let loaded_new = load_diagram_bytes("new_single_family_residence.png", &sample_png).unwrap();
+        assert!(
+            loaded_new
+                .scope_analysis
+                .as_ref()
+                .is_none_or(|s| s.detected_project_scope == "new_build")
+        );
+    }
+
+    #[test]
+    fn reanalyze_preserves_multipage_full_plan_text_beyond_6000_char_pdf_excerpt() {
+        let sample_png = std::fs::read(fixture_path("sample_house_2story.png")).unwrap();
+        let mut loaded = load_diagram_bytes("permit_set_multipage.png", &sample_png).unwrap();
+        // Simulate a 10-page PDF where pages 1-6 are generic cover/code notes (>7,000 chars)
+        // so `pdf_text` (truncated to 6,000 chars) omits late-page renovation callouts,
+        // while `full_plan_text` preserves all pages.
+        let filler = "GENERAL STRUCTURAL NOTES AND CODE COMPLIANCE TABLE. ".repeat(160); // ~8,320 chars
+        let late_sheet = "\nSHEET A107 DEMOLITION & INTERIOR ALTERATION PLAN\nEXISTING FOUNDATION AND STRUCTURAL FRAMING TO REMAIN.\nEXISTING ROOF AND EXTERIOR BRICK TO REMAIN.";
+        loaded.pdf_text = filler.chars().take(6000).collect();
+        loaded.full_plan_text = format!("{filler}{late_sheet}");
+
+        let reanalyzed = reanalyze_loaded_diagram_with_scope(&mut loaded, "", "");
+        assert_eq!(reanalyzed.detected_project_scope, "renovation");
+        assert!(
+            reanalyzed
+                .detected_existing_structures
+                .contains(&"foundation".to_string())
+        );
+        assert!(
+            reanalyzed
+                .detected_existing_structures
+                .contains(&"structural_frame".to_string())
+        );
     }
 }

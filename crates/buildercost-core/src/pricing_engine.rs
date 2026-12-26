@@ -127,19 +127,37 @@ const RETAILER_DOMAINS: &[(&str, &str)] = &[
     ("structville.com", "Structville"),
     ("jiji.ng", "Jiji Building Materials"),
     ("dangotecement.com", "Dangote Cement"),
-    ("homeadvisor.com", "HomeAdvisor"),
     ("dumpsters.com", "Dumpsters.com"),
     ("budgetdumpster.com", "Budget Dumpster"),
-    ("homeguide.com", "HomeGuide"),
-    ("fixr.com", "Fixr"),
-    ("angi.com", "Angi"),
-    ("modernize.com", "Modernize"),
-    ("forbes.com", "Forbes Home"),
     ("rsmeans.com", "RSMeans"),
     ("framing-calculator.com", "Framing Calculator (Retail Index)"),
     ("concretecalculator.pro", "ConcreteCalculator.pro"),
     ("concretecalculate.com", "ConcreteCalculate"),
     ("theroofingbrief.com", "The Roofing Brief"),
+];
+
+/// Installed-cost lead-gen / homeowner guide blogs whose prices bundle contractor labor & markup.
+/// Excluded from material-only unit pricing so trade labor is never double-counted.
+const INSTALLED_COST_BLOG_DOMAINS: &[&str] = &[
+    "homeadvisor.com",
+    "homeguide.com",
+    "fixr.com",
+    "angi.com",
+    "angieslist.com",
+    "modernize.com",
+    "forbes.com",
+    "bobvila.com",
+    "thisoldhouse.com",
+    "thumbtack.com",
+    "improvenet.com",
+    "remodelingcalculator.org",
+    "costhelper.com",
+    "bankrate.com",
+    "nerdwallet.com",
+    "architecturaldigest.com",
+    "thespruce.com",
+    "todayshomeowner.com",
+    "checkatrade.com",
 ];
 
 /// Category baseline: (default_unit_cents, bls_series_id, baseline_ppi_index)
@@ -165,6 +183,8 @@ fn category_baseline(category: &str) -> (i64, &'static str, f64) {
 }
 
 const UNIT_KEYWORD_BASELINES: &[(&[&str], i64)] = &[
+    (&["partition_sqft"], 350),
+    (&["patch_blend_sqft"], 320),
     (&["framing_sqft"], 1450),
     (&["sitework_sqft"], 1250),
     (&["brick_veneer_sqft"], 1750),
@@ -222,9 +242,26 @@ pub fn baseline_cents_for_component(comp: &ExtractedComponentSpec) -> (i64, &'st
     let unit_lower = comp.unit.to_lowercase().trim().to_string();
     let haystack = format!("{} {} {}", comp.name, comp.unit, comp.specification).to_lowercase();
 
+    // Dedicated realistic renovation unit rates (material-only) for selective interior
+    // partition framing and patch-and-blend tie-in finishes so they never inherit full-shell rates.
+    if unit_lower == "patch_blend_sqft"
+        || haystack.contains("patch-and-blend")
+        || haystack.contains("patch and blend")
+    {
+        return (320, "WPU137", 335.0);
+    }
+    if unit_lower == "partition_sqft"
+        || haystack.contains("interior non-structural partition")
+        || (comp.category == "framing" && haystack.contains("partition framing"))
+    {
+        return (350, "WPU0811", 310.0);
+    }
+
     if matches!(
         unit_lower.as_str(),
-        "framing_sqft"
+        "partition_sqft"
+            | "patch_blend_sqft"
+            | "framing_sqft"
             | "sitework_sqft"
             | "brick_veneer_sqft"
             | "exterior_sqft"
@@ -362,12 +399,12 @@ fn human_unit_phrase(unit: &str) -> String {
     let u = unit.to_lowercase().trim().replace('_', " ");
     match u.as_str() {
         "cu yd" | "cy" => "cubic yard".into(),
-        "sq ft" | "sqft" | "sf" | "framing sqft" | "sitework sqft" | "brick veneer sqft"
-        | "exterior sqft" | "interior sqft" | "millwork sqft" | "elec sqft"
-        | "sprinkler sqft" => "square foot".into(),
+        "sq ft" | "sqft" | "sf" | "framing sqft" | "partition sqft" | "patch blend sqft"
+        | "sitework sqft" | "brick veneer sqft" | "exterior sqft" | "interior sqft"
+        | "millwork sqft" | "elec sqft" | "sprinkler sqft" => "square foot".into(),
         "waterproof pkg" => "basement system".into(),
         "fixture assembly" => "plumbing fixture".into(),
-        "hvac ton" => "ton installed".into(),
+        "hvac ton" => "ton unit".into(),
         "roof square" | "square" => "roofing square".into(),
         "permit pkg" | "permit" => "building permit fee".into(),
         "utility tap pkg" => "water sewer tap fee".into(),
@@ -1535,15 +1572,118 @@ fn median_i64(sorted: &[i64]) -> i64 {
     }
 }
 
+fn is_installed_cost_blog_url(url_str: &str) -> bool {
+    let host = Url::parse(url_str)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_default()
+        .to_lowercase();
+    let clean_host = host.strip_prefix("www.").unwrap_or(&host);
+    INSTALLED_COST_BLOG_DOMAINS
+        .iter()
+        .any(|d| clean_host == *d || clean_host.ends_with(&format!(".{d}")))
+}
+
+fn is_installed_or_unit_mismatch_context(
+    local_ctx_low: &str,
+    category: &str,
+    unit: &str,
+) -> bool {
+    let allow_installed_service = matches!(category, "permits_approvals" | "debris_waste");
+    if !allow_installed_service {
+        let installed_markers = [
+            "installed",
+            "including labor",
+            "with labor",
+            "labor and material",
+            "labor & material",
+            "professional installation",
+            "average total cost",
+            "whole house",
+            "total project cost",
+            "turnkey",
+        ];
+        if installed_markers.iter().any(|k| local_ctx_low.contains(k)) {
+            return true;
+        }
+    }
+
+    let u = unit.trim().to_ascii_lowercase();
+    let is_per_sqft_unit = u.contains("sqft") || u == "sq_ft" || u == "sf";
+    if is_per_sqft_unit {
+        let mismatch_units = [
+            "per roofing square",
+            "per ton",
+            "per cubic yard",
+            "per cu yd",
+            "per pallet",
+            "per truckload",
+            "per project",
+            "per room",
+            "total cost",
+        ];
+        if mismatch_units.iter().any(|k| local_ctx_low.contains(k)) {
+            return true;
+        }
+        // Reject roofing-square quotes ("per square" = 100 sq ft) without rejecting
+        // valid "per square foot" / "per square feet" / "per square meter" quotes.
+        let mut search_from = 0usize;
+        while let Some(rel) = local_ctx_low[search_from..].find("per square") {
+            let after_idx = search_from + rel + "per square".len();
+            let rest = local_ctx_low[after_idx..].trim_start();
+            let is_area_unit_phrase = rest.starts_with("foot")
+                || rest.starts_with("feet")
+                || rest.starts_with("ft")
+                || rest.starts_with("meter")
+                || rest.starts_with("metre")
+                || rest.starts_with("yard")
+                || rest.starts_with("yd")
+                || rest.starts_with("m ")
+                || rest == "m";
+            if !is_area_unit_phrase {
+                return true;
+            }
+            search_from = after_idx;
+        }
+    } else if matches!(u.as_str(), "cu_yd" | "cy" | "yd3") {
+        if local_ctx_low.contains("per sq ft")
+            || local_ctx_low.contains("per square foot")
+            || local_ctx_low.contains("/sq ft")
+            || local_ctx_low.contains("per bag")
+        {
+            return true;
+        }
+    } else if u == "roof_square"
+        && (local_ctx_low.contains("per sq ft")
+            || local_ctx_low.contains("per square foot")
+            || local_ctx_low.contains("/sq ft")
+            || local_ctx_low.contains("per bundle"))
+    {
+        return true;
+    }
+
+    false
+}
+
 pub fn extract_retailer_quotes_from_snippets(
     snippets: &[HashMap<String, String>],
     baseline_cents: i64,
 ) -> Vec<RetailerQuote> {
+    extract_retailer_quotes_from_snippets_for_component(snippets, baseline_cents, "", "")
+}
+
+pub fn extract_retailer_quotes_from_snippets_for_component(
+    snippets: &[HashMap<String, String>],
+    baseline_cents: i64,
+    category: &str,
+    unit: &str,
+) -> Vec<RetailerQuote> {
     static PRICE_RE: OnceLock<Regex> = OnceLock::new();
     let price_re = PRICE_RE.get_or_init(|| Regex::new(r"\$\s*([0-9]{1,5}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)").unwrap());
 
-    let low_bound = ((baseline_cents as f64) * 0.25).round_ties_even().max(50.0) as i64;
-    let high_bound = ((baseline_cents as f64) * 4.5).round_ties_even().max((low_bound + 200) as f64) as i64;
+    let low_bound = ((baseline_cents as f64) * 0.45).round_ties_even().max(50.0) as i64;
+    let high_bound = ((baseline_cents as f64) * 2.25).round_ties_even().max((low_bound + 200) as f64) as i64;
+    let allow_blog_guides = matches!(category, "permits_approvals" | "debris_waste");
 
     let mut raw_hits: Vec<(i64, String, String, String)> = Vec::new();
     let mut seen_keys: HashSet<(i64, String)> = HashSet::new();
@@ -1553,18 +1693,33 @@ pub fn extract_retailer_quotes_from_snippets(
         if is_ad_url(url) {
             continue;
         }
+        if !allow_blog_guides && is_installed_cost_blog_url(url) {
+            continue;
+        }
         let title = entry.get("title").map(String::as_str).unwrap_or("");
         let snippet = entry.get("snippet").map(String::as_str).unwrap_or("");
         let retailer = label_retailer(url);
         let blob = format!("{title} {snippet}");
+        let blob_low = blob.to_ascii_lowercase();
 
         for caps in price_re.captures_iter(&blob) {
+            let Some(full_match) = caps.get(0) else {
+                continue;
+            };
             let raw_num = caps[1].replace(',', "");
             let Ok(usd_val) = raw_num.parse::<f64>() else {
                 continue;
             };
             let cents = (usd_val * 100.0).round_ties_even() as i64;
             if cents < low_bound || cents > high_bound {
+                continue;
+            }
+            let ctx_start = blob_low
+                .floor_char_boundary(full_match.start().saturating_sub(45));
+            let ctx_end = blob_low
+                .ceil_char_boundary((full_match.end() + 45).min(blob_low.len()));
+            let local_ctx = &blob_low[ctx_start..ctx_end];
+            if is_installed_or_unit_mismatch_context(local_ctx, category, unit) {
                 continue;
             }
             if seen_keys.insert((cents, retailer.clone())) {
@@ -1610,6 +1765,26 @@ pub fn extract_retailer_quotes_from_snippets(
         .collect()
 }
 
+fn percentile_i64(sorted: &[i64], pct: f64) -> i64 {
+    let n = sorted.len();
+    if n == 0 {
+        return 0;
+    }
+    if n == 1 {
+        return sorted[0];
+    }
+    let pos = pct.clamp(0.0, 1.0) * ((n - 1) as f64);
+    let lo_idx = pos.floor() as usize;
+    let hi_idx = pos.ceil() as usize;
+    if lo_idx == hi_idx {
+        sorted[lo_idx]
+    } else {
+        let frac = pos - (lo_idx as f64);
+        let interp = (sorted[lo_idx] as f64) * (1.0 - frac) + (sorted[hi_idx] as f64) * frac;
+        interp.round_ties_even() as i64
+    }
+}
+
 pub fn compute_tier_cents_from_quotes(quotes: &[RetailerQuote], category: &str) -> (i64, i64, i64) {
     let mut prices: Vec<i64> = quotes
         .iter()
@@ -1618,10 +1793,19 @@ pub fn compute_tier_cents_from_quotes(quotes: &[RetailerQuote], category: &str) 
     prices.sort_unstable();
     let (low_f, high_f) = category_tier_spreads(category);
 
-    let (mut low, med, mut high) = if prices.len() >= 3 {
+    let (mut low, med, mut high) = if prices.len() >= 5 {
+        // Use trimmed 20th/80th percentiles instead of raw untrimmed min/max when 5+ quotes
+        // exist so extreme outliers never blow out Economy (Low) or Premium (High) tiers.
+        let m = median_i64(&prices);
+        let p20 = percentile_i64(&prices, 0.20);
+        let p80 = percentile_i64(&prices, 0.80);
+        let lo = p20.min(((m as f64) * 0.94).round_ties_even() as i64);
+        let hi = p80.max(((m as f64) * 1.08).round_ties_even() as i64);
+        (lo, m, hi)
+    } else if prices.len() >= 3 {
         let m = median_i64(&prices);
         let lo = prices[0].min(((m as f64) * 0.94).round_ties_even() as i64);
-        let hi = prices[prices.len() - 1].max(((m as f64) * 1.08).round_ties_even() as i64);
+        let hi = (*prices.last().unwrap_or(&m)).max(((m as f64) * 1.08).round_ties_even() as i64);
         (lo, m, hi)
     } else if prices.len() == 2 {
         let lo = prices[0];
@@ -1635,10 +1819,23 @@ pub fn compute_tier_cents_from_quotes(quotes: &[RetailerQuote], category: &str) 
         (lo, m, hi)
     };
 
-    if low == med {
+    // Guardrail clamps relative to median using calibrated category spreads so a noisy web
+    // snippet can never inflate High tier beyond realistic architectural-grade bounds, while
+    // preserving legitimate small-sample retailer low/high spreads (e.g. economy vs. premium cedar).
+    let (low_guard_mult, high_guard_mult) = if prices.len() >= 5 {
+        (0.80, 1.18)
+    } else {
+        (0.78, 1.25)
+    };
+    let min_allowed_low = ((med as f64) * (low_f * low_guard_mult)).round_ties_even().max(1.0) as i64;
+    let max_allowed_high = ((med as f64) * (high_f * high_guard_mult)).round_ties_even().max(med as f64) as i64;
+    low = low.max(min_allowed_low);
+    high = high.min(max_allowed_high);
+
+    if low >= med {
         low = ((med as f64) * low_f).round_ties_even().max(1.0) as i64;
     }
-    if high == med {
+    if high <= med {
         high = ((med as f64) * high_f).round_ties_even().max(med as f64) as i64;
     }
     (low.min(med), med, high.max(med))
@@ -1899,8 +2096,8 @@ async fn synthesize_tier_prices_with_ai(
         ) else {
             continue;
         };
-        let lo_bound = ((baseline as f64) * 0.25).round_ties_even().max(50.0) as i64;
-        let hi_bound = ((baseline as f64) * 4.5).round_ties_even().max((lo_bound + 200) as f64) as i64;
+        let lo_bound = ((baseline as f64) * 0.45).round_ties_even().max(50.0) as i64;
+        let hi_bound = ((baseline as f64) * 2.25).round_ties_even().max((lo_bound + 200) as f64) as i64;
         let mut lo_c = (lo_f * 100.0).round_ties_even() as i64;
         let med_c = (med_f * 100.0).round_ties_even() as i64;
         let mut hi_c = (hi_f * 100.0).round_ties_even() as i64;
@@ -2050,7 +2247,12 @@ pub async fn price_components_and_labor(
                         stage_deadline,
                     )
                     .await;
-                    let quotes = extract_retailer_quotes_from_snippets(&snippets, baseline_c);
+                    let quotes = extract_retailer_quotes_from_snippets_for_component(
+                        &snippets,
+                        baseline_c,
+                        &comp_c.category,
+                        &comp_c.unit,
+                    );
                     (idx, None, snippets, quotes, err)
                 });
             }
@@ -2414,6 +2616,79 @@ mod tests {
 
         let (lo, med, hi) = compute_tier_cents_from_quotes(&quotes, "foundation");
         assert!(lo <= med && med <= hi);
+    }
+
+    #[test]
+    fn quote_extraction_rejects_installed_blogs_unit_mismatches_and_trims_high_outliers() {
+        let mut blog = HashMap::new();
+        blog.insert("url".into(), "https://www.homeadvisor.com/cost/insulation".into());
+        blog.insert("title".into(), "Insulation Cost".into());
+        blog.insert("snippet".into(), "Homeowners spend $4.80 per sq ft".into());
+
+        let mut installed_ctx = HashMap::new();
+        installed_ctx.insert("url".into(), "https://www.homedepot.com/c/ab/insulation".into());
+        installed_ctx.insert("title".into(), "Insulation Guide".into());
+        installed_ctx.insert("snippet".into(), "Average $4.50 per sq ft installed with labor".into());
+
+        let mut mismatch_unit = HashMap::new();
+        mismatch_unit.insert("url".into(), "https://www.lowes.com/pd/insulation".into());
+        mismatch_unit.insert("title".into(), "Insulation Bulk".into());
+        mismatch_unit.insert("snippet".into(), "Bulk price $4.20 per pallet".into());
+
+        let mut clean_retail = HashMap::new();
+        clean_retail.insert("url".into(), "https://www.homedepot.com/p/r30-batts".into());
+        clean_retail.insert("title".into(), "Owens Corning R-30 Batts".into());
+        clean_retail.insert("snippet".into(), "Material retail price $2.35 per square foot".into());
+
+        let mut roofing_sq_mismatch = HashMap::new();
+        roofing_sq_mismatch.insert("url".into(), "https://www.menards.com/p/roof-bundle".into());
+        roofing_sq_mismatch.insert("title".into(), "Bulk Roofing Square".into());
+        roofing_sq_mismatch.insert("snippet".into(), "Material price $4.10 per square (100 sq ft bundle)".into());
+
+        let quotes = extract_retailer_quotes_from_snippets_for_component(
+            &[blog, installed_ctx, mismatch_unit, roofing_sq_mismatch, clean_retail],
+            240,
+            "insulation",
+            "sq_ft",
+        );
+        assert_eq!(quotes.len(), 1);
+        assert_eq!(quotes[0].retailer, "Home Depot");
+        assert!((quotes[0].price_usd - 2.35).abs() < 0.01);
+
+        // Trimmed percentiles + spread guardrail clamp extreme High quote
+        let noisy_quotes: Vec<RetailerQuote> = [2.10, 2.30, 2.40, 2.55, 5.20]
+            .into_iter()
+            .map(|p| RetailerQuote {
+                retailer: "Retailer".into(),
+                title: "Item".into(),
+                price_usd: p,
+                url: None,
+                tier: TierKey::Medium,
+            })
+            .collect();
+        let (lo, med, hi) = compute_tier_cents_from_quotes(&noisy_quotes, "insulation");
+        assert!(lo <= med && med <= hi);
+        assert_eq!(med, 240);
+        // Must NOT jump to the raw $5.20 outlier (520 cents); clamped near category spread (~1.38*1.12 = 1.54x -> <= 375c)
+        assert!(hi <= 380, "High tier should be trimmed/clamped, got {hi}");
+
+        // Dedicated renovation unit baselines for partition framing & patch-and-blend finishes
+        assert_eq!(
+            resolve_static_baseline_cents(
+                "Interior Non-Structural Partition Framing & Structural Patching",
+                "framing",
+                "partition_sqft"
+            ),
+            350
+        );
+        assert_eq!(
+            resolve_static_baseline_cents(
+                "Renovation Offset: Patch-and-Blend Finishes",
+                "interior_finishes",
+                "patch_blend_sqft"
+            ),
+            320
+        );
     }
 
     #[tokio::test]

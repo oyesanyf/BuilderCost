@@ -2638,6 +2638,15 @@ pub async fn apply_chat_ops_to_estimate(
                         "Renovation Offset Rule: Raised unforeseen-condition contingency to 18.00% (15–20% renovation standard)"
                             .to_string(),
                     );
+                } else if norm_scope != "renovation"
+                    && !was_new_build
+                    && !has_explicit_overhead_op
+                    && overhead_bps == RENOVATION_OFFSET_CONTINGENCY_BPS
+                {
+                    overhead_bps = 1500;
+                    changes.push(
+                        "Restored baseline GC overhead to 15.00% for New Construction".to_string(),
+                    );
                 }
                 updated = true;
             }
@@ -2647,7 +2656,8 @@ pub async fn apply_chat_ops_to_estimate(
             } => {
                 let norm_key = structure_key.trim().to_ascii_lowercase();
                 if EXISTING_STRUCTURE_KEYS.contains(&norm_key.as_str()) {
-                    let mut list = if spec.project_scope == "renovation" {
+                    let was_renovation = spec.project_scope == "renovation";
+                    let mut list = if was_renovation {
                         normalize_existing_structures("renovation", &spec.existing_structures)
                     } else {
                         Vec::new()
@@ -2682,6 +2692,20 @@ pub async fn apply_chat_ops_to_estimate(
                     mats = next_mats;
                     labs = next_labs;
                     spec = next_spec;
+                    let has_explicit_overhead_op = ops
+                        .iter()
+                        .any(|o| matches!(o, ChatPatchOp::SetOverheadPct { .. }));
+                    if next_scope == "new_build"
+                        && was_renovation
+                        && !has_explicit_overhead_op
+                        && overhead_bps == RENOVATION_OFFSET_CONTINGENCY_BPS
+                    {
+                        overhead_bps = 1500;
+                        changes.push(
+                            "Restored baseline GC overhead to 15.00% for New Construction"
+                                .to_string(),
+                        );
+                    }
                     changes.push(format!(
                         "{}: {}",
                         existing_structure_label(&norm_key),
@@ -3396,7 +3420,7 @@ pub async fn apply_chat_ops_to_estimate(
 
     // Reconcile Renovation Scope exclusions against final material categories so Lean 4's
     // renovation_scope_zero_leakage theorem holds truthfully whenever a user explicitly adds
-    // new work in a previously excluded category (e.g., adding roofing or windows via chat).
+    // new work in a previously excluded category (e.g., adding roofing, sitework, or masonry via chat).
     if spec.project_scope == "renovation" {
         let present_cats: HashSet<&str> = mats.iter().map(|m| m.category.as_str()).collect();
         spec.existing_structures.retain(|k| match k.as_str() {
@@ -3404,8 +3428,19 @@ pub async fn apply_chat_ops_to_estimate(
             "roof_structure" => !present_cats.contains("roofing"),
             "exterior_shell" => !present_cats.contains("exterior"),
             "windows_doors" => !present_cats.contains("windows_doors"),
+            "site_utilities" => !present_cats.contains("sitework"),
             _ => true,
         });
+        if present_cats.contains("masonry_concrete")
+            && spec.existing_structures.iter().any(|k| k == "foundation")
+            && spec
+                .existing_structures
+                .iter()
+                .any(|k| k == "structural_frame")
+        {
+            spec.existing_structures
+                .retain(|k| k != "structural_frame");
+        }
         if spec.existing_structures.is_empty() {
             spec.project_scope = "new_build".to_string();
         }
