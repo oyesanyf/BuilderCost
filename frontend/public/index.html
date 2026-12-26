@@ -32,24 +32,27 @@
         </div>
       </div>
 
-      <div class="status-cluster" aria-label="System readiness">
+      <div class="status-cluster" aria-label="System readiness and studio controls">
         <span id="pill-backend" class="status-pill status-pending">Backend: Checking...</span>
         <span id="pill-ollama" class="status-pill status-pending">Ollama: Checking...</span>
         <span id="pill-lean" class="status-pill status-pending">Lean 4: Checking...</span>
-        <button id="clear-session-btn" type="button" class="btn btn-topbar btn-sm" data-testid="clear-session-btn" title="Clear current diagram, estimate & session to start fresh">
+        <button id="open-chat-topbar-btn" type="button" class="btn btn-topbar-accent btn-sm" data-testid="open-chat-topbar-btn" title="Jump to AI Estimate Chatbox &amp; Plan Importer (drag-and-drop or browse PDF/PNG/JPG/WEBP to detect Renovation vs. New Construction)">
+          AI Chat &amp; Import Plan
+        </button>
+        <button id="clear-session-btn" type="button" class="btn btn-topbar btn-sm" data-testid="clear-session-btn" title="Clear current diagram, estimate &amp; session to start fresh">
           New / Clear
         </button>
         <button id="simple-mode-btn" type="button" class="btn btn-topbar btn-sm" title="Toggle clean Simple View vs. Full Controls" aria-pressed="false">
           <span id="simple-mode-label">Simple View</span>
         </button>
-        <button id="expand-results-btn" type="button" class="btn btn-topbar btn-sm" data-testid="expand-results-btn" title="Hide the left setup sidebar so estimate views expand to full width" aria-pressed="false">
+        <button id="expand-results-btn" type="button" class="btn btn-topbar btn-sm" data-testid="expand-results-btn" title="Hide or show the left setup sidebar so estimate views expand to full width" aria-pressed="false">
           <span id="expand-results-label">⤢ Expand Results</span>
         </button>
         <button id="theme-toggle-btn" type="button" class="btn btn-topbar btn-sm" title="Quick switch light / dark mode" aria-pressed="false">
           <span id="theme-toggle-label">Midnight Mode</span>
         </button>
         <button id="theme-settings-btn" type="button" class="btn btn-topbar btn-sm" data-testid="theme-settings-btn" title="Customize page theme, accent color, density &amp; text scale" aria-expanded="false">
-          Theme Settings
+          Theme
         </button>
         <button id="api-settings-btn" type="button" class="btn btn-topbar btn-sm" data-testid="api-settings-btn" title="Configure free and optional paid API keys for live pricing, wages, geocoding &amp; FX" aria-expanded="false">
           <span id="api-settings-btn-label">API Keys</span>
@@ -104,16 +107,16 @@
         <div class="theme-group">
           <span class="theme-group-label">Layout Density &amp; Text Size</span>
           <div class="density-row">
-            <select id="theme-density-select" aria-label="Layout density">
+            <select id="theme-density-select" name="theme_density" aria-label="Layout density">
               <option value="comfortable" selected>Comfortable Spacing</option>
               <option value="compact">Compact Estimator Grid</option>
             </select>
-            <select id="theme-font-select" aria-label="Text size">
+            <select id="theme-font-select" name="theme_font" aria-label="Text size">
               <option value="normal" selected>Standard Text (100%)</option>
               <option value="large">Large Text (108%)</option>
             </select>
             <label class="checkbox-label">
-              <input id="theme-grid-toggle" type="checkbox" checked />
+              <input id="theme-grid-toggle" name="theme_grid" type="checkbox" checked />
               <span>Blueprint Grid</span>
             </label>
           </div>
@@ -139,7 +142,7 @@
         <span class="free-source-chip">✓ Local Ollama AI</span>
         <span class="free-source-chip">✓ FRED Public CSV (Wages &amp; PPI)</span>
         <span class="free-source-chip">✓ US BLS v1 (25/day)</span>
-        <span class="free-source-chip">✓ DuckDuckGo Retail Search</span>
+        <span class="free-source-chip">✓ Live Web Retail Search (Bing RSS)</span>
         <span class="free-source-chip">✓ OSM Nominatim / Photon / Open-Meteo</span>
         <span class="free-source-chip">✓ Open ER-API FX</span>
         <span class="free-source-chip">✓ SQLite Local Cache</span>
@@ -303,7 +306,7 @@
             </div>
 
             <p class="security-note" style="margin-top:6px;">
-              Tip: Cloud Vision AI keys (Gemini, OpenAI, Anthropic) can also be set in <strong>Step 4: AI Provider</strong>, or saved locally in your gitignored <code>backend/.env</code> for automatic loading on startup.
+              Tip: Cloud Vision AI keys (Gemini, OpenAI, Anthropic) can also be set in <strong>Step 4: AI Provider</strong>, or saved locally in your gitignored local <code>.env</code> file for automatic loading on startup.
             </p>
           </div>
         </div>
@@ -327,40 +330,52 @@
         <span id="session-status-badge" class="session-badge mono" data-testid="session-status-badge" hidden>Session Restored</span>
         <button id="save-estimate-btn" type="button" class="btn btn-secondary btn-sm" data-testid="save-estimate-btn" title="All prices and checkmarks are saved to SQLite. Click to force-save now." hidden>✓ Saved</button>
         <button id="history-drawer-btn" type="button" class="btn btn-secondary btn-sm" data-testid="history-drawer-btn" title="Browse and restore estimate revision history persisted in SQLite (buildercost.db)">SQLite History</button>
-        <select id="recent-sessions-select" class="session-select" data-testid="recent-sessions-select" aria-label="Switch saved estimate from SQLite history" hidden>
+        <select id="recent-sessions-select" name="recent_sessions" class="session-select" data-testid="recent-sessions-select" aria-label="Switch saved estimate from SQLite history" hidden>
           <option value="">Saved Estimates (SQLite)...</option>
         </select>
         <button id="delete-saved-estimate-btn" type="button" class="btn btn-danger-ghost btn-sm" data-testid="delete-saved-estimate-btn" title="Permanently delete currently loaded estimate from SQLite" hidden>Delete Saved</button>
-        <button id="clear-session-bar-btn" type="button" class="btn btn-ghost btn-sm" title="Clear session and start a new estimate">Reset Form</button>
       </div>
     </nav>
 
-    <!-- Runtime & Tool Auto-Provisioning Ribbon -->
+    <!-- Runtime & Tool Auto-Provisioning Ribbon (Auto-Collapses When All Ready) -->
     <section id="tools-status-panel" class="tools-panel card" data-testid="tools-status-panel" aria-label="Tool and runtime auto-provisioning">
-      <div class="tools-panel-row">
-        <div class="tools-panel-title">
+      <div class="tools-panel-compact-bar">
+        <div class="tools-compact-left">
           <span class="tools-heading">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
               <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>
             </svg>
             Runtime &amp; Tool Readiness
           </span>
-          <div class="tools-pills">
-            <span id="tool-pill-lean4" class="status-pill status-pending">Lean 4 Validator: Checking...</span>
-            <span id="tool-pill-ollama" class="status-pill status-pending">Ollama Service &amp; Models: Checking...</span>
-            <span id="tool-pill-python" class="status-pill status-pending">Rust Backend: Checking...</span>
-            <span id="tool-pill-node" class="status-pill status-pending">Web UI Server: Checking...</span>
-            <span id="tool-pill-sqlite" class="status-pill status-pending" data-testid="tool-pill-sqlite">SQLite Persistence: Checking...</span>
-          </div>
+          <span id="tools-summary-chip" class="status-pill status-pending" data-testid="tools-summary-chip">Checking 5 runtimes...</span>
         </div>
-        <button
-          id="provision-all-tools-btn"
-          type="button"
-          class="btn btn-accent-teal btn-sm"
-          data-testid="provision-all-tools-btn"
-        >Auto-Provision All Tools</button>
+        <div class="tools-compact-actions">
+          <button
+            id="provision-all-tools-btn"
+            type="button"
+            class="btn btn-accent-teal btn-xs"
+            data-testid="provision-all-tools-btn"
+          >Auto-Provision All Tools</button>
+          <button
+            id="tools-collapse-btn"
+            type="button"
+            class="btn btn-ghost btn-xs"
+            data-testid="tools-collapse-btn"
+            aria-expanded="true"
+            aria-controls="tools-details-body"
+          >Hide Details ▴</button>
+        </div>
       </div>
-      <div id="tools-provision-feedback" class="inline-note" hidden></div>
+      <div id="tools-details-body" class="tools-details-body">
+        <div class="tools-pills">
+          <span id="tool-pill-lean4" class="status-pill status-pending">Lean 4 Validator: Checking...</span>
+          <span id="tool-pill-ollama" class="status-pill status-pending">Ollama Service &amp; Models: Checking...</span>
+          <span id="tool-pill-python" class="status-pill status-pending">Rust Backend: Checking...</span>
+          <span id="tool-pill-node" class="status-pill status-pending">Web UI Server: Checking...</span>
+          <span id="tool-pill-sqlite" class="status-pill status-pending" data-testid="tool-pill-sqlite">SQLite Persistence: Checking...</span>
+        </div>
+        <div id="tools-provision-feedback" class="inline-note" hidden></div>
+      </div>
     </section>
 
     <main class="workspace-grid">
@@ -586,6 +601,7 @@
                 <label for="overhead-pct-input">GC Overhead &amp; Contingency (%)</label>
                 <input
                   id="overhead-pct-input"
+                  name="overhead_pct"
                   type="number"
                   min="0"
                   max="50"
@@ -595,26 +611,30 @@
               </div>
               <div class="field-group checkbox-field">
                 <label class="checkbox-label">
-                  <input id="allow-live-pricing-input" type="checkbox" checked />
+                  <input id="allow-live-pricing-input" name="allow_live_pricing" type="checkbox" checked />
                   <span>Query live online pricing (BLS + Web)</span>
                 </label>
                 <label class="checkbox-label">
-                  <input id="use-diagram-address-input" type="checkbox" checked />
+                  <input id="use-diagram-address-input" name="use_diagram_address" type="checkbox" checked />
                   <span>Auto-use residential address found on plan</span>
                 </label>
               </div>
             </div>
           </div>
 
-          <!-- 3. Building Systems, Materials, Permits & Debris -->
-          <div id="materials-spec-card" class="card card-accent-amber advanced-panel">
-            <div class="card-header">
+          <!-- 3. Building Systems, Materials, Permits & Debris (Collapsible Accordion) -->
+          <details id="materials-spec-card" class="card card-accent-amber sidebar-collapsible advanced-panel" data-testid="materials-spec-card">
+            <summary class="card-header card-summary-toggle">
               <div class="card-title-group">
                 <span class="step-badge step-amber" aria-hidden="true">03</span>
                 <h2>3. Materials, Systems &amp; Permits</h2>
               </div>
-              <span class="tag tag-amber">Cement · Rebar · POP · Permits</span>
-            </div>
+              <div class="summary-toggle-right">
+                <span id="spec-summary-badge" class="tag tag-amber mono" data-testid="spec-summary-badge">Auto Spec · Full Permits</span>
+                <span class="collapsible-chevron" aria-hidden="true">▾</span>
+              </div>
+            </summary>
+            <div class="collapsible-body">
 
             <div class="spec-grid">
               <div class="field-group">
@@ -755,17 +775,22 @@
                 />
               </div>
             </div>
-          </div>
+            </div>
+          </details>
 
-          <!-- 4. AI Provider Settings -->
-          <div id="ai-provider-card" class="card card-accent-violet advanced-panel">
-            <div class="card-header">
+          <!-- 4. AI Provider Settings (Collapsible Accordion) -->
+          <details id="ai-provider-card" class="card card-accent-violet sidebar-collapsible advanced-panel" data-testid="ai-provider-card">
+            <summary class="card-header card-summary-toggle">
               <div class="card-title-group">
                 <span class="step-badge step-violet" aria-hidden="true">04</span>
                 <h2>4. AI Provider</h2>
               </div>
-              <span class="tag tag-violet">Local Default · Paid Optional</span>
-            </div>
+              <div class="summary-toggle-right">
+                <span id="ai-summary-badge" class="tag tag-violet mono" data-testid="ai-summary-badge">Local Ollama</span>
+                <span class="collapsible-chevron" aria-hidden="true">▾</span>
+              </div>
+            </summary>
+            <div class="collapsible-body">
 
             <div class="field-group">
               <label for="provider-select">Extraction Provider</label>
@@ -816,11 +841,12 @@
               <div class="pull-row">
                 <input
                   id="ollama-pull-input"
+                  name="ollama_pull_model"
                   type="text"
-                  placeholder="Optional model tag to pull (e.g. qwen2.5:7b)"
+                  placeholder="Model tag (e.g. qwen2.5:7b)"
                   autocomplete="off"
                 />
-                <select id="ollama-pull-role" aria-label="Target role for pulled model">
+                <select id="ollama-pull-role" name="ollama_pull_role" aria-label="Target role for pulled model">
                   <option value="reasoning">Reasoning</option>
                   <option value="search">Search / Pricing</option>
                   <option value="vision">Vision</option>
@@ -829,7 +855,7 @@
               </div>
 
               <label class="checkbox-label">
-                <input id="auto-pull-ollama-input" type="checkbox" checked />
+                <input id="auto-pull-ollama-input" name="auto_pull_ollama" type="checkbox" checked />
                 <span>Auto-pull missing required models during estimation</span>
               </label>
 
@@ -881,44 +907,52 @@
                 />
               </div>
             </div>
-          </div>
+            </div>
+          </details>
 
-          <!-- 5. Quick Shortcut to API Keys Settings Drawer -->
-          <div id="pricing-apis-card" class="card card-accent-teal advanced-panel" data-testid="pricing-apis-card">
-            <div class="card-header">
+          <!-- 5. Quick Shortcut to API Keys Settings Drawer (Collapsible Accordion) -->
+          <details id="pricing-apis-card" class="card card-accent-teal sidebar-collapsible advanced-panel" data-testid="pricing-apis-card">
+            <summary class="card-header card-summary-toggle">
               <div class="card-title-group">
                 <span class="step-badge step-teal" aria-hidden="true">05</span>
                 <h2>5. Live Pricing &amp; Data APIs</h2>
               </div>
-              <span id="pricing-apis-active-tag" class="tag tag-teal mono" data-testid="pricing-apis-active-tag">Free Mode · 0 Keys</span>
+              <div class="summary-toggle-right">
+                <span id="pricing-apis-active-tag" class="tag tag-teal mono" data-testid="pricing-apis-active-tag">Free Mode · 0 Keys</span>
+                <span class="collapsible-chevron" aria-hidden="true">▾</span>
+              </div>
+            </summary>
+            <div class="collapsible-body">
+              <p class="muted" style="font-size:12px;margin:0 0 10px 0;">
+                Free FRED, BLS, Live Web Retail Search, OSM &amp; SQLite caching are active out of the box. Add optional free or paid API keys in Settings to boost live Home Depot, wage, geocoding &amp; FX coverage.
+              </p>
+              <button id="open-api-settings-card-btn" type="button" class="btn btn-secondary btn-sm btn-block" data-testid="open-api-settings-card-btn">
+                Open API Keys Settings (13 Free &amp; Paid APIs)
+              </button>
             </div>
-            <p class="muted" style="font-size:12px;margin:0 0 10px 0;">
-              Free FRED, BLS, DuckDuckGo, OSM &amp; SQLite caching are active out of the box. Add optional free or paid API keys in Settings to boost live Home Depot, wage, geocoding &amp; FX coverage.
-            </p>
-            <button id="open-api-settings-card-btn" type="button" class="btn btn-secondary btn-sm btn-block" data-testid="open-api-settings-card-btn">
-              Open API Keys Settings (13 Free &amp; Paid APIs)
-            </button>
-          </div>
+          </details>
 
           <div id="form-error-banner" class="alert alert-error" role="alert" hidden></div>
 
-          <button
-            id="estimate-submit-btn"
-            type="submit"
-            class="btn btn-primary btn-block"
-            data-testid="estimate-submit-btn"
-          >
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-              <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
-            </svg>
-            <span>Estimate Build Cost</span>
-          </button>
+          <div id="estimate-submit-cta-bar" class="submit-cta-bar" data-testid="estimate-submit-cta-bar">
+            <button
+              id="estimate-submit-btn"
+              type="submit"
+              class="btn btn-primary btn-block"
+              data-testid="estimate-submit-btn"
+            >
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                <path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+              </svg>
+              <span>Estimate Build Cost</span>
+            </button>
 
-          <div id="loading-indicator" class="loading-box" hidden>
-            <div class="spinner" aria-hidden="true"></div>
-            <div>
-              <div id="loading-stage" class="loading-title">Analyzing diagram and estimating costs...</div>
-              <div id="loading-elapsed" class="muted mono">Elapsed: 0s</div>
+            <div id="loading-indicator" class="loading-box" hidden>
+              <div class="spinner" aria-hidden="true"></div>
+              <div>
+                <div id="loading-stage" class="loading-title">Analyzing diagram and estimating costs...</div>
+                <div id="loading-elapsed" class="muted mono">Elapsed: 0s</div>
+              </div>
             </div>
           </div>
         </form>
@@ -926,6 +960,7 @@
 
       <!-- Right Column: Results Dashboard -->
       <section class="results-column" aria-label="Cost estimation results">
+        <div id="global-action-alert" class="alert alert-error" role="alert" data-testid="global-action-alert" hidden></div>
         <div id="empty-state" class="card empty-state">
           <div class="empty-hero-badge">Structural Estimating Pipeline</div>
           <div class="empty-grid-icon" aria-hidden="true">
@@ -938,10 +973,16 @@
           </div>
           <h2>Ready for Structural Cost Analysis</h2>
           <p>
-            Upload a building diagram (PNG, JPG, WEBP, or PDF), choose a US or international property location,
-            and run <strong>Estimate Build Cost</strong>. Every component extraction and cost calculation is formally
-            checked by Lean 4 before results are accepted.
+            Upload a building diagram (PNG, JPG, WEBP, or PDF) on the left or <strong>drop it straight into the AI Plan Chatbox below</strong> to immediately check whether it is a <strong>Renovation</strong> or <strong>New Construction</strong> and run a Lean 4–verified estimate.
           </p>
+          <div id="empty-state-actions" class="empty-state-actions">
+            <button id="empty-import-plan-chat-btn" type="button" class="btn btn-primary btn-sm" data-testid="empty-import-plan-chat-btn">
+              + Import Plan in Chat (Detect Renovation)
+            </button>
+            <button id="empty-upload-plan-btn" type="button" class="btn btn-secondary btn-sm" data-testid="empty-upload-plan-btn">
+              Browse Plan in Setup
+            </button>
+          </div>
 
           <div class="pipeline-steps-grid" aria-hidden="true">
             <div class="pipeline-step p-blue">
@@ -967,22 +1008,132 @@
           </div>
         </div>
 
+        <!-- Always-Accessible AI Plan Import & Estimate Change Chatbox (Available Before & After Estimation) -->
+        <div id="estimate-chat-card" class="card card-accent-violet estimate-chat-card" data-testid="estimate-chat-card">
+          <div id="chat-drop-overlay" class="chat-drop-overlay" aria-hidden="true">
+            Drop architectural plan (PDF, PNG, JPG, WEBP) to inspect Renovation vs. New Construction
+          </div>
+          <div class="card-header table-header-wrap">
+            <div class="card-title-group">
+              <h3>Plan Import &amp; Estimate Change Chatbox</h3>
+              <span id="chat-engine-tag" class="tag tag-violet mono" data-testid="chat-engine-tag">Live AI + Lean 4</span>
+              <span id="chat-msg-count-tag" class="tag tag-blue mono" data-testid="chat-msg-count-tag">Ready · Drop Plan</span>
+            </div>
+            <div class="action-toolbar">
+              <input
+                id="chat-plan-file-input"
+                name="chat_diagram"
+                type="file"
+                accept=".png,.jpg,.jpeg,.webp,.pdf"
+                data-testid="chat-plan-file-input"
+                class="sr-only"
+              />
+              <input
+                id="chat-scope-file-input"
+                name="chat_scope_file"
+                type="file"
+                accept=".pdf,.txt,.md,.rtf,.csv"
+                data-testid="chat-scope-file-input"
+                class="sr-only"
+              />
+              <button id="chat-import-plan-btn" type="button" class="btn btn-accent-teal btn-sm" data-testid="chat-import-plan-btn" title="Import an architectural plan (PDF, PNG, JPG, WEBP) directly in chat to detect Renovation vs. New Construction">
+                + Import Plan
+              </button>
+              <button id="chat-attach-scope-btn" type="button" class="btn btn-secondary btn-sm" data-testid="chat-attach-scope-btn" title="Optionally attach a written Scope of Work file (PDF, TXT, MD, RTF) alongside your plan">
+                + Scope Doc
+              </button>
+              <button id="chat-clear-btn" type="button" class="btn btn-ghost btn-sm" data-testid="chat-clear-btn" title="Clear chat transcript (does not delete SQLite revisions)">Clear Chat</button>
+              <button id="chat-collapse-btn" type="button" class="btn btn-ghost btn-sm" data-testid="chat-collapse-btn" aria-expanded="true" aria-controls="chat-card-body" title="Collapse or expand the chat conversation panel">Hide Chat ▴</button>
+              <button type="button" class="btn btn-ghost btn-sm card-expand-btn" data-expand-card="estimate-chat-card" data-testid="expand-chat-btn" aria-expanded="false" title="Expand Plan Import &amp; Estimate Change Chatbox to full screen">⤢ Expand</button>
+            </div>
+          </div>
+          <div id="chat-card-body" class="chat-card-body">
+          <p class="price-review-hint" style="margin-bottom:8px;">
+            Import or drop any floorplan/PDF (or paste an image with <kbd>Ctrl+V</kbd>) to detect <strong>Renovation vs. New Construction</strong> immediately, or type any cost edit (add/remove items, set prices, change location/scope/overhead). Every edit re-verifies in Lean 4 with 1-click Undo.
+          </p>
+          <div id="chat-attachment-bar" class="chat-attachment-bar" data-testid="chat-attachment-bar" hidden>
+            <span id="chat-attachment-label" class="mono"></span>
+            <button id="chat-attachment-clear-btn" type="button" class="btn btn-ghost btn-xs" data-testid="chat-attachment-clear-btn">Remove</button>
+          </div>
+          <div class="chat-quick-chips" role="group" aria-label="Quick estimate change prompts">
+            <button type="button" class="chat-quick-chip chat-chip-import" id="chat-chip-import-plan" data-testid="chat-chip-import-plan">+ Import Plan (Detect Renovation)</button>
+            <button type="button" class="chat-quick-chip chat-chip-reno" data-chat-prompt="Switch to renovation mode, major structures are already in place" data-testid="chat-chip-renovation">Renovation (Major Structures)</button>
+            <button type="button" class="chat-quick-chip" data-chat-prompt="Switch to new build" data-testid="chat-chip-new-build">New Build</button>
+            <button type="button" class="chat-quick-chip" data-chat-prompt="Remove roofing" data-testid="chat-chip-remove-roof">Remove Roofing</button>
+            <button type="button" class="chat-quick-chip" data-chat-prompt="Set overhead to 10%" data-testid="chat-chip-overhead">Overhead 10%</button>
+            <button type="button" class="chat-quick-chip" data-chat-prompt="Reduce all material prices by 10%" data-testid="chat-chip-discount">-10% Materials</button>
+            <button type="button" class="chat-quick-chip" data-chat-prompt="Add a new bathroom" data-testid="chat-chip-add-bath">+ Add Bathroom</button>
+            <button type="button" class="chat-quick-chip" data-chat-prompt="Add 300 sqft composite deck" data-testid="chat-chip-add-deck">+ Add 300sf Deck</button>
+            <button type="button" class="chat-quick-chip" data-chat-prompt="What does the plan and scope of work say?" data-testid="chat-chip-inspect-scope">Inspect Plan &amp; Scope</button>
+          </div>
+          <div id="chat-messages-log" class="chat-messages-log" data-testid="chat-messages-log" role="log" aria-live="polite" aria-label="Plan import and estimate change conversation"></div>
+          <form id="estimate-chat-form" class="chat-input-form" data-testid="estimate-chat-form" novalidate>
+            <label for="chat-input" class="sr-only">Describe a change or ask about an imported plan</label>
+            <textarea
+              id="chat-input"
+              name="chat_message"
+              class="chat-input-textarea"
+              data-testid="chat-input"
+              rows="2"
+              maxlength="4000"
+              placeholder="Drop a plan PDF/PNG here, paste an image (Ctrl+V), or type any edit (e.g. 'set kitchen cabinets to $18,000', 'switch to renovation', 'add a new bathroom', 'change location to Miami, FL')..."
+            ></textarea>
+            <div class="chat-input-actions">
+              <span id="chat-status-text" class="chat-status-text muted mono" data-testid="chat-status-text">Enter to send · Shift+Enter for new line · Drop or Ctrl+V plan image</span>
+              <div class="chat-composer-btns">
+                <button id="chat-composer-import-btn" type="button" class="btn btn-secondary btn-sm" data-testid="chat-composer-import-btn" title="Select a blueprint PDF, PNG, JPG, or WEBP file to inspect and estimate">+ Import Plan</button>
+                <button id="chat-send-btn" type="submit" class="btn btn-primary btn-sm" data-testid="chat-send-btn">Apply Change</button>
+              </div>
+            </div>
+          </form>
+          </div>
+        </div>
+
         <div id="results-dashboard" class="results-stack" hidden>
-          <!-- Project Scope Banner & 1-Click Renovation Toggle -->
+          <!-- Sticky Quick-Jump Results Navigation Bar -->
+          <nav id="results-quick-jump" class="quick-jump-sticky card" data-testid="results-quick-jump" aria-label="Results section navigation">
+            <div class="quick-jump-row" aria-label="Quick section jump">
+              <span class="muted">Jump to:</span>
+              <button type="button" class="jump-pill" data-jump="estimate-chat-card">Chat &amp; Plan Import</button>
+              <button type="button" class="jump-pill" data-jump="tier-comparison-bar">Tiers</button>
+              <button type="button" class="jump-pill" data-jump="cost-analytics-card">Charts</button>
+              <button type="button" class="jump-pill" data-jump="room-schedule-card">Room Codes</button>
+              <button type="button" class="jump-pill" data-jump="benchmark-card">5-Phase Benchmark</button>
+              <button type="button" class="jump-pill" data-jump="materials-card">Materials</button>
+              <button type="button" class="jump-pill" data-jump="labor-card">Labor</button>
+              <button type="button" class="jump-pill" data-jump="rl-card">Continuous RL</button>
+              <button type="button" class="jump-pill" data-jump="lean-details-panel">Lean 4 Proof</button>
+              <button type="button" class="jump-pill" data-jump="history-card">SQLite History</button>
+              <button id="expand-results-inline-btn" type="button" class="jump-pill jump-pill-expand" data-testid="expand-results-inline-btn" aria-pressed="false" title="Hide or show the left setup panel to view all results at full width">⤢ Expand Full Width</button>
+            </div>
+          </nav>
+
+          <!-- Project Scope Banner, Benchmark Alignment Pill & Always-Visible Renovation Presets -->
           <div id="results-scope-bar" class="results-scope-bar card" data-testid="results-scope-bar" hidden>
             <div class="results-scope-info">
-              <span id="results-scope-pill" class="tag tag-blue mono" data-testid="results-scope-pill">NEW CONSTRUCTION</span>
+              <div class="results-scope-badges">
+                <span id="results-scope-pill" class="tag tag-blue mono" data-testid="results-scope-pill">NEW CONSTRUCTION</span>
+                <span id="results-benchmark-pill" class="tag tag-emerald mono" data-testid="results-benchmark-pill" hidden>Benchmark: --</span>
+              </div>
               <span id="results-scope-summary" class="results-scope-summary" data-testid="results-scope-summary">Full ground-up construction (all major structural systems included).</span>
             </div>
             <div class="results-scope-actions">
-              <button id="results-renovation-btn" type="button" class="btn btn-accent-teal btn-sm" data-testid="results-renovation-btn" title="Assume major structures (foundation, structural frame, roof structure, exterior shell &amp; site utilities) are already in place and recalculate">
-                Renovation: Major Structures In Place
-              </button>
+              <div class="results-scope-presets" role="group" aria-label="1-click renovation depth presets">
+                <button id="results-renovation-btn" type="button" class="btn btn-accent-teal btn-sm" data-testid="results-renovation-btn" title="Switch to or keep Renovation Mode (Major Structures In Place) and recalculate">
+                  Renovate (Major Structures)
+                </button>
+                <button type="button" class="btn btn-ghost btn-xs results-reno-preset-btn" data-results-reno-preset="light" data-testid="results-reno-preset-light" title="Light Remodel: retains all 8 structural, window &amp; core MEP trunk systems">
+                  Light Remodel
+                </button>
+                <button type="button" class="btn btn-ghost btn-xs results-reno-preset-btn" data-results-reno-preset="gut" data-testid="results-reno-preset-gut" title="Structural Gut: retains foundation, structural frame &amp; site taps only">
+                  Structural Gut
+                </button>
+              </div>
               <button id="results-new-build-btn" type="button" class="btn btn-secondary btn-sm" data-testid="results-new-build-btn" hidden>
-                Switch to New Construction
+                New Construction
               </button>
               <button id="results-open-chat-btn" type="button" class="btn btn-ghost btn-sm" data-testid="results-open-chat-btn">
-                Modify via Chat
+                Chat &amp; Import
               </button>
             </div>
           </div>
@@ -1064,7 +1215,7 @@
                 <span class="kpi-dot dot-violet" aria-hidden="true"></span>
               </div>
               <strong id="kpi-overhead-usd" class="kpi-value mono">$0.00</strong>
-              <span id="kpi-overhead-pct" class="kpi-sub mono">10.00%</span>
+              <span id="kpi-overhead-pct" class="kpi-sub mono">15.00%</span>
             </div>
             <div class="kpi-card kpi-lean">
               <div class="kpi-head">
@@ -1094,18 +1245,6 @@
                 <button type="button" class="btn btn-ghost btn-sm card-expand-btn" data-expand-card="cost-analytics-card" data-testid="expand-cost-analytics-btn" aria-expanded="false" title="Expand Cost Distribution to full screen">⤢ Expand</button>
               </div>
             </div>
-            <div class="quick-jump-row" aria-label="Quick section jump">
-              <span class="muted">Jump to:</span>
-              <button type="button" class="jump-pill" data-jump="estimate-chat-card">Change Chat</button>
-              <button type="button" class="jump-pill" data-jump="room-schedule-card">Room Codes</button>
-              <button type="button" class="jump-pill" data-jump="benchmark-card">5-Phase Benchmark</button>
-              <button type="button" class="jump-pill" data-jump="materials-card">Itemized Materials</button>
-              <button type="button" class="jump-pill" data-jump="labor-card">Trade Labor</button>
-              <button type="button" class="jump-pill" data-jump="rl-card">Continuous RL</button>
-              <button type="button" class="jump-pill" data-jump="lean-details-panel">Lean 4 Proof</button>
-              <button type="button" class="jump-pill" data-jump="history-card">SQLite History</button>
-              <button id="expand-results-inline-btn" type="button" class="jump-pill jump-pill-expand" data-testid="expand-results-inline-btn" aria-pressed="false" title="Hide the left setup panel to view all results at full width">⤢ Expand Full Width</button>
-            </div>
             <div class="analytics-grid">
               <div class="donut-panel">
                 <div id="cost-donut-container" class="donut-container" aria-label="Material, labor, and overhead split chart"></div>
@@ -1113,57 +1252,12 @@
               </div>
               <div class="bars-panel">
                 <div class="bars-panel-header">
-                  <span class="subhead">Cost Share by Division &amp; Trade</span>
+                  <span class="subhead">Cost Share by Division &amp; Trade <span class="muted" style="font-weight:400;text-transform:none;">(click bar to filter table)</span></span>
                   <span id="bars-total-label" class="mono muted"></span>
                 </div>
                 <div id="category-bars-container" class="category-bars"></div>
               </div>
             </div>
-          </div>
-
-          <!-- Interactive Estimate Change Chatbox (Live Lean 4 & SQLite Updates) -->
-          <div id="estimate-chat-card" class="card card-accent-violet estimate-chat-card" data-testid="estimate-chat-card" hidden>
-            <div class="card-header table-header-wrap">
-              <div class="card-title-group">
-                <h3>Estimate Change Chatbox</h3>
-                <span id="chat-engine-tag" class="tag tag-violet mono" data-testid="chat-engine-tag">Live AI + Lean 4</span>
-                <span id="chat-msg-count-tag" class="tag tag-blue mono" data-testid="chat-msg-count-tag">Ready</span>
-              </div>
-              <div class="action-toolbar">
-                <button id="chat-clear-btn" type="button" class="btn btn-ghost btn-sm" data-testid="chat-clear-btn" title="Clear chat transcript for this estimate (does not delete SQLite revisions)">Clear Chat</button>
-                <button type="button" class="btn btn-ghost btn-sm card-expand-btn" data-expand-card="estimate-chat-card" data-testid="expand-chat-btn" aria-expanded="false" title="Expand Estimate Change Chatbox to full screen">⤢ Expand</button>
-              </div>
-            </div>
-            <p class="price-review-hint" style="margin-bottom:10px;">
-              Direct any cost update, remove single or multiple items, edit any quantity/price/spec/rate/location/area/overhead/scope, add new rooms or custom items, or ask about the Plan &amp; Scope of Work. Every edit recalculates, re-verifies in Lean 4, and saves a SQLite revision with 1-click Undo.
-            </p>
-            <div class="chat-quick-chips" role="group" aria-label="Quick estimate change prompts">
-              <button type="button" class="chat-quick-chip chat-chip-reno" data-chat-prompt="Switch to renovation mode, major structures are already in place" data-testid="chat-chip-renovation">Renovation (Major Structures In Place)</button>
-              <button type="button" class="chat-quick-chip" data-chat-prompt="Switch to new build" data-testid="chat-chip-new-build">Switch to New Build</button>
-              <button type="button" class="chat-quick-chip" data-chat-prompt="Remove roofing" data-testid="chat-chip-remove-roof">Remove Roofing</button>
-              <button type="button" class="chat-quick-chip" data-chat-prompt="Set overhead to 10%" data-testid="chat-chip-overhead">Overhead 10%</button>
-              <button type="button" class="chat-quick-chip" data-chat-prompt="Reduce all material prices by 10%" data-testid="chat-chip-discount">-10% Materials</button>
-              <button type="button" class="chat-quick-chip" data-chat-prompt="Add a new bathroom" data-testid="chat-chip-add-bath">+ Add New Bathroom</button>
-              <button type="button" class="chat-quick-chip" data-chat-prompt="Add 300 sqft composite deck" data-testid="chat-chip-add-deck">+ Add 300sf Deck</button>
-              <button type="button" class="chat-quick-chip" data-chat-prompt="Add selective demolition $4500" data-testid="chat-chip-demo">+ Add Demolition $4,500</button>
-              <button type="button" class="chat-quick-chip" data-chat-prompt="What does the plan and scope of work say?" data-testid="chat-chip-inspect-scope">Inspect Plan &amp; Scope</button>
-            </div>
-            <div id="chat-messages-log" class="chat-messages-log" data-testid="chat-messages-log" role="log" aria-live="polite" aria-label="Estimate change conversation"></div>
-            <form id="estimate-chat-form" class="chat-input-form" data-testid="estimate-chat-form" novalidate>
-              <label for="chat-input" class="sr-only">Describe a change to apply to this estimate</label>
-              <textarea
-                id="chat-input"
-                class="chat-input-textarea"
-                data-testid="chat-input"
-                rows="2"
-                maxlength="4000"
-                placeholder="Type any edit (e.g. 'set kitchen cabinets total to $18,000', 'remove foundation, framing, and roof', 'add a new bathroom', 'add 20 recessed lights at $125', 'target grand total $280k', 'change location to Miami, FL', 'scope of work: ...')..."
-              ></textarea>
-              <div class="chat-input-actions">
-                <span id="chat-status-text" class="chat-status-text muted mono" data-testid="chat-status-text">Enter to apply · Shift+Enter for new line</span>
-                <button id="chat-send-btn" type="submit" class="btn btn-primary btn-sm" data-testid="chat-send-btn">Apply Change</button>
-              </div>
-            </form>
           </div>
 
           <!-- Architectural Room-Coded Plan & Schedule -->
@@ -1280,11 +1374,20 @@
               <div class="table-controls">
                 <input
                   id="materials-search-input"
+                  name="materials_search"
                   type="text"
                   class="table-search-input"
                   placeholder="Filter components..."
                   aria-label="Filter itemized materials"
                 />
+                <button
+                  id="materials-category-filter-chip"
+                  type="button"
+                  class="filter-pill filter-pill-category"
+                  data-testid="materials-category-filter-chip"
+                  title="Click to clear active division filter"
+                  hidden
+                ></button>
                 <div class="filter-pills" role="group" aria-label="Filter by pricing source">
                   <button type="button" class="filter-pill active" data-mat-filter="all">All</button>
                   <button type="button" class="filter-pill" data-mat-filter="live">Live</button>
@@ -1312,7 +1415,7 @@
                 <button id="uncheck-all-agreed-btn" type="button" class="btn btn-ghost btn-sm" data-testid="uncheck-all-agreed-btn">Uncheck All</button>
                 <button id="reset-price-edits-btn" type="button" class="btn btn-ghost btn-sm" data-testid="reset-price-edits-btn" hidden>Discard Edits</button>
                 <label class="review-rl-toggle" title="Remember your edited unit prices to calibrate future local estimates">
-                  <input id="recalc-teach-rl-checkbox" type="checkbox" checked />
+                  <input id="recalc-teach-rl-checkbox" name="recalc_teach_rl" type="checkbox" checked />
                   <span>Learn my price edits (RL)</span>
                 </label>
                 <button id="regenerate-estimate-btn" type="button" class="btn btn-secondary btn-sm" data-testid="regenerate-estimate-btn" title="All prices &amp; checkmarks are saved to SQLite. Click anytime to re-verify totals in Lean 4 (does not re-run AI).">✓ Saved · Re-Verify Totals</button>
@@ -1326,7 +1429,7 @@
                   <tr>
                     <th class="agree-col">
                       <label class="agree-hdr-label" title="Check or uncheck all material items">
-                        <input id="materials-check-all" type="checkbox" data-testid="materials-check-all" />
+                        <input id="materials-check-all" name="materials_check_all" type="checkbox" data-testid="materials-check-all" />
                         <span>Agree</span>
                       </label>
                     </th>
@@ -1353,6 +1456,7 @@
               </div>
               <div class="action-toolbar">
                 <button id="labor-check-all-btn" type="button" class="btn btn-ghost btn-sm" data-testid="labor-check-all-btn">Check All Trades</button>
+                <button id="labor-uncheck-all-btn" type="button" class="btn btn-ghost btn-sm" data-testid="labor-uncheck-all-btn">Uncheck All Trades</button>
                 <button id="regenerate-estimate-labor-btn" type="button" class="btn btn-secondary btn-sm" data-testid="regenerate-estimate-labor-btn" title="All labor rates &amp; checkmarks are saved to SQLite. Click anytime to re-verify totals in Lean 4.">✓ Saved · Re-Verify Totals</button>
                 <button type="button" class="btn btn-ghost btn-sm card-expand-btn" data-expand-card="labor-card" data-testid="expand-labor-btn" aria-expanded="false" title="Expand Itemized Labor table to full screen">⤢ Expand</button>
               </div>
@@ -1363,7 +1467,7 @@
                   <tr>
                     <th class="agree-col">
                       <label class="agree-hdr-label" title="Check or uncheck all labor trades">
-                        <input id="labor-check-all" type="checkbox" data-testid="labor-check-all" />
+                        <input id="labor-check-all" name="labor_check_all" type="checkbox" data-testid="labor-check-all" />
                         <span>Agree</span>
                       </label>
                     </th>
@@ -1408,11 +1512,11 @@
                 <button id="rl-thumbs-down-btn" type="button" class="btn btn-ghost btn-sm" data-testid="rl-thumbs-down-btn">Needs Tuning (-Reward)</button>
               </div>
               <div class="rl-teach-grid">
-                <select id="rl-material-select" aria-label="Select material to calibrate">
+                <select id="rl-material-select" name="rl_material" aria-label="Select material to calibrate">
                   <option value="">Optional: select material line to calibrate actual unit price...</option>
                 </select>
-                <input id="rl-actual-price-input" type="number" min="0.01" step="0.01" placeholder="Actual unit USD (e.g. 14.25)" />
-                <input id="rl-extraction-note-input" type="text" placeholder="Optional: extraction lesson (e.g. include detached garage roof)" />
+                <input id="rl-actual-price-input" name="rl_actual_price" type="number" min="0.01" step="0.01" placeholder="Actual unit USD (e.g. 14.25)" />
+                <input id="rl-extraction-note-input" name="rl_extraction_note" type="text" placeholder="Optional: extraction lesson (e.g. include detached garage roof)" />
                 <button id="rl-train-btn" type="button" class="btn btn-accent-teal btn-sm" data-testid="rl-train-btn">Train RL Now</button>
               </div>
               <div id="rl-feedback-msg" class="inline-note" data-testid="rl-feedback-msg" hidden></div>

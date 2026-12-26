@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use chrono::Utc;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use crate::config::Settings;
 use crate::estimator::{fx_to_micros, round_micros, to_milli};
@@ -320,10 +319,7 @@ pub async fn verify_full_estimate_with_lean(
         && bundle_res.errors.is_empty();
 
     let digest = compute_report_sha256(estimate_id, building_summary, location, &lean_inputs);
-    let cert_id = format!(
-        "L4-{}",
-        hex::encode(Uuid::new_v4().as_bytes())[..12].to_ascii_uppercase()
-    );
+    let cert_id = format!("L4-{}", digest[..12].to_ascii_uppercase());
 
     let lean_version = if bundle_res.lean_version.is_empty() {
         "4.36.0".to_string()
@@ -485,6 +481,7 @@ mod tests {
         assert!(cert1.tier_ordering_verified);
         assert_eq!(cert1.report_sha256.len(), 64);
         assert_eq!(cert1.report_sha256, cert2.report_sha256);
+        assert_eq!(cert1.certificate_id, cert2.certificate_id);
         assert!(cert1.certificate_id.starts_with("L4-"));
         assert_eq!(cert1.certificate_id.len(), 15);
         assert!(cert1.certificate_id[3..].chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase()));

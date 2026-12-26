@@ -892,6 +892,68 @@ pub fn reconcile_labor_trades(
     reconciled
 }
 
+fn scope_explicitly_requests_sprinkler(scope_text: &str) -> bool {
+    let low = scope_text.to_ascii_lowercase();
+    if low.contains("no sprinkler")
+        || low.contains("without sprinkler")
+        || low.contains("exclude sprinkler")
+        || low.contains("omit sprinkler")
+    {
+        return false;
+    }
+    low.contains("nfpa 13d")
+        || low.contains("nfpa-13d")
+        || low.contains("fire sprinkler")
+        || low.contains("automatic sprinkler")
+        || low.contains("retrofit sprinkler")
+        || low.contains("new sprinkler")
+        || low.contains("install sprinkler")
+        || low.contains("add sprinkler")
+}
+
+fn is_fire_sprinkler_material(name_low: &str, unit_low: &str) -> bool {
+    unit_low == "sprinkler_sqft"
+        || name_low.contains("nfpa 13d")
+        || name_low.contains("nfpa-13d")
+        || name_low.contains("fire sprinkler")
+}
+
+fn is_fire_sprinkler_labor(trade_low: &str) -> bool {
+    trade_low.contains("sprinkler") || trade_low.contains("nfpa 13d")
+}
+
+fn reconcile_existing_structures_for_lean_categories(
+    resolved: &mut BuildSpecOptions,
+    categories: &HashSet<&str>,
+) {
+    if resolved.project_scope != "renovation" {
+        return;
+    }
+    let has_masonry = categories.contains("masonry_concrete");
+    resolved.existing_structures.retain(|k| match k.as_str() {
+        "foundation" => !categories.contains("foundation"),
+        "roof_structure" => !categories.contains("roofing"),
+        "exterior_shell" => !categories.contains("exterior"),
+        "windows_doors" => !categories.contains("windows_doors"),
+        "site_utilities" => !categories.contains("sitework"),
+        _ => true,
+    });
+    if has_masonry
+        && resolved.existing_structures.iter().any(|k| k == "foundation")
+        && resolved
+            .existing_structures
+            .iter()
+            .any(|k| k == "structural_frame")
+    {
+        resolved
+            .existing_structures
+            .retain(|k| k != "structural_frame");
+    }
+    if resolved.existing_structures.is_empty() {
+        resolved.project_scope = "new_build".to_string();
+    }
+}
+
 pub fn apply_build_spec_to_extraction(
     data: &ExtractedDiagramData,
     spec: Option<&BuildSpecOptions>,
@@ -991,13 +1053,32 @@ pub fn apply_build_spec_to_extraction_with_scope(
         }
     }
 
-    let resolved = resolve_build_spec(&effective_spec, location);
+    let mut resolved = resolve_build_spec(&effective_spec, location);
     let cond = summary.conditioned_sqft;
     let foot = summary.footprint_sqft;
     let stories = summary.stories;
 
-    let include_sprinkler =
-        mandatory_fire_sprinkler || permit_specs.is_some_and(|p| p.has_fire_sprinkler_nfpa13d);
+    let explicit_sow_text = format!(
+        "{}\n{}",
+        resolved.scope_of_work,
+        scope_analysis
+            .map(|sa| sa.user_scope_of_work_text.as_str())
+            .unwrap_or("")
+    );
+    let reno_retains_shell = resolved.project_scope == "renovation"
+        && resolved.existing_structures.iter().any(|k| {
+            matches!(
+                k.as_str(),
+                "foundation" | "structural_frame" | "mep_roughin"
+            )
+        });
+    let include_sprinkler = if reno_retains_shell {
+        scope_explicitly_requests_sprinkler(&explicit_sow_text)
+    } else {
+        mandatory_fire_sprinkler
+            || permit_specs.is_some_and(|p| p.has_fire_sprinkler_nfpa13d)
+            || scope_explicitly_requests_sprinkler(&explicit_sow_text)
+    };
     let has_brick_front = permit_specs.is_some_and(|p| p.has_brick_veneer);
 
     let mut comps = data.components.clone();
@@ -1249,6 +1330,10 @@ pub fn apply_build_spec_to_extraction_with_scope(
     );
     apply_scope_of_work_special_items(&scope_blob, cond, &mut final_comps, &mut final_labor);
 
+    // Keep Renovation existing_structures mathematically consistent with final categories for Lean 4
+    let final_cats: HashSet<&str> = final_comps.iter().map(|c| c.category.as_str()).collect();
+    reconcile_existing_structures_for_lean_categories(&mut resolved, &final_cats);
+
     (
         ExtractedDiagramData {
             building_summary: summary,
@@ -1412,8 +1497,32 @@ fn is_foundation_material(category: &str, name_low: &str) -> bool {
                 || name_low.contains("drain stone")))
 }
 
+fn is_core_whole_house_mep_material(category: &str, unit_low: &str) -> bool {
+    (category == "plumbing" && unit_low == "fixture_assembly")
+        || (category == "electrical" && unit_low == "elec_sqft")
+        || (category == "hvac" && unit_low == "hvac_ton")
+}
+
+fn ceiling_share_for_item(name_low: &str, ceiling_line_count: usize) -> f64 {
+    if ceiling_line_count <= 1 {
+        return 1.0;
+    }
+    if name_low.contains("pop") || name_low.contains("plaster of paris") {
+        0.55
+    } else if name_low.contains("suspended") {
+        0.45
+    } else {
+        1.0 / (ceiling_line_count as f64)
+    }
+}
+
 fn is_structural_frame_material(category: &str, name_low: &str) -> bool {
-    if name_low.contains("interior non-structural partition") || name_low.contains("deck") {
+    if name_low.contains("interior non-structural partition")
+        || name_low.contains("deck")
+        || name_low.contains("structural lvl")
+        || name_low.contains("header beam")
+        || name_low.contains("per scope")
+    {
         return false;
     }
     category == "framing"
@@ -1475,7 +1584,12 @@ pub fn apply_renovation_filter_to_extraction(
     let has_vertical = existing.contains("vertical_hardscape");
     let has_openings = existing.contains("windows_doors");
     let has_mep = existing.contains("mep_roughin");
+    let keep_sprinkler = scope_explicitly_requests_sprinkler(&resolved.scope_of_work);
 
+    let ceiling_line_count = comps
+        .iter()
+        .filter(|c| c.category == "ceiling" && c.unit.eq_ignore_ascii_case("sq_ft"))
+        .count();
     let mut out_comps: Vec<ExtractedComponentSpec> = Vec::with_capacity(comps.len() + 4);
     let mut dropped_structural_frame = false;
     let mut suppressed_any = false;
@@ -1486,6 +1600,10 @@ pub fn apply_renovation_filter_to_extraction(
         let unit_low = c.unit.to_ascii_lowercase();
 
         if has_foundation && is_foundation_material(cat, &name_low) {
+            suppressed_any = true;
+            continue;
+        }
+        if has_foundation && has_frame && cat == "masonry_concrete" {
             suppressed_any = true;
             continue;
         }
@@ -1514,14 +1632,23 @@ pub fn apply_renovation_filter_to_extraction(
             suppressed_any = true;
             continue;
         }
+        if (has_foundation || has_frame || has_mep)
+            && !keep_sprinkler
+            && is_fire_sprinkler_material(&name_low, &unit_low)
+        {
+            suppressed_any = true;
+            continue;
+        }
         let (is_tap, is_geotech) = is_utility_tap_or_geotech_permit(cat, &name_low, &unit_low);
         if (has_site && is_tap) || (has_foundation && is_geotech) {
             suppressed_any = true;
             continue;
         }
-        if has_site
-            && cat == "debris_waste"
-            && (name_low.contains("site clearing") || name_low.contains("excavation spoil"))
+        // Replace greenfield roll-off dumpsters & site clearing haul-off with the single
+        // Renovation Offset selective demolition line so dumpsters are never billed twice.
+        if cat == "debris_waste"
+            && !name_low.contains("selective interior demolition")
+            && !name_low.contains("renovation offset")
         {
             suppressed_any = true;
             continue;
@@ -1530,16 +1657,52 @@ pub fn apply_renovation_filter_to_extraction(
         if cat == "permits_approvals" && !is_tap && !is_geotech {
             c.name = "Renovation / Alteration Building Permit, Trade Permits & Inspections".to_string();
             c.specification = "Municipal renovation permit review (greenfield impact fees & civil/geotech excluded), interior alteration check & trade inspections".to_string();
-            c.quantity = round_dp((c.quantity * 0.50).max(0.5), 2);
+            c.quantity = round_dp((cond / 2000.0).max(1.0) * 0.50, 2).max(0.5);
         }
 
-        if has_vertical && cat == "interior_finishes" && name_low.contains("stairs") {
-            c.name = "Interior Drywall, Hardwood / LVP Flooring, Baseboard Trim & Paint (Existing Stairs Retained)".to_string();
-            c.specification = "Existing interior stairs, stringers & structural landings retained; new drywall walls, flooring, casing trim & 2-coat finish paint".to_string();
-            c.quantity = round_dp((c.quantity * 0.92).max(100.0), 0);
+        if cat == "insulation" {
+            if has_roof && has_exterior {
+                c.name = "Selective Interior Acoustic & Thermal Top-Up Insulation (Existing Exterior Envelope Retained)".to_string();
+                c.specification = "Existing attic & exterior wall thermal envelope retained; selective interior partition sound batts & localized thermal patching only".to_string();
+                c.quantity = round_dp((cond * 0.25).max(120.0), 0);
+                suppressed_any = true;
+            } else if has_roof || has_exterior {
+                c.name = "Partial Envelope Thermal & Interior Acoustic Insulation (Retained Envelope Adjusted)".to_string();
+                c.specification = "Adjusted for retained roof or exterior wall assembly; localized thermal/sound batt replacement".to_string();
+                c.quantity = round_dp((cond * 0.55).max(150.0), 0);
+                suppressed_any = true;
+            }
         }
 
-        if has_mep && matches!(cat, "plumbing" | "electrical" | "hvac") {
+        if cat == "ceiling" {
+            let share = ceiling_share_for_item(&name_low, ceiling_line_count);
+            if has_roof && has_mep {
+                c.quantity = round_dp((cond * 0.45 * share).max(60.0), 0);
+                suppressed_any = true;
+            } else if has_roof && has_exterior {
+                c.quantity = round_dp((cond * 0.65 * share).max(75.0), 0);
+                suppressed_any = true;
+            }
+        }
+
+        if cat == "interior_finishes" && !name_low.contains("patch-and-blend") && !name_low.contains("cabinet") {
+            let area_factor = if has_mep && has_openings {
+                0.72
+            } else if has_vertical {
+                0.92
+            } else {
+                1.0
+            };
+            if has_vertical && name_low.contains("stairs") {
+                c.name = "Interior Drywall, Hardwood / LVP Flooring, Baseboard Trim & Paint (Existing Stairs Retained)".to_string();
+                c.specification = "Existing interior stairs, stringers & structural landings retained; new drywall walls, flooring, casing trim & 2-coat finish paint".to_string();
+            }
+            if area_factor < 0.99 {
+                c.quantity = round_dp((cond * area_factor).max(100.0), 0);
+            }
+        }
+
+        if has_mep && is_core_whole_house_mep_material(cat, &unit_low) {
             if !name_low.contains("branch tie-in") && !name_low.contains("existing rough-in") {
                 c.name = format!("{} (Core Trunks Retained — Branch Tie-Ins & Fixture Swaps)", c.name);
                 c.specification = "Existing main panel, primary HVAC/trunks & main plumbing stacks retained; localized branch extensions, tie-ins & fixture swaps only".to_string();
@@ -1561,9 +1724,9 @@ pub fn apply_renovation_filter_to_extraction(
                 ExtractedComponentSpec {
                     name: "Interior Non-Structural Partition Framing & Structural Patching".to_string(),
                     category: "framing".to_string(),
-                    specification: "Existing primary structural shell retained; selective interior partition framing, headers & blocking repairs".to_string(),
+                    specification: "Existing primary structural shell retained; selective 2x4 interior partition framing, headers & blocking repairs".to_string(),
                     quantity: round_dp(cond * 0.22, 0).max(120.0),
-                    unit: "framing_sqft".to_string(),
+                    unit: "partition_sqft".to_string(),
                 },
             );
         }
@@ -1582,7 +1745,7 @@ pub fn apply_renovation_filter_to_extraction(
                 category: "interior_finishes".to_string(),
                 specification: "Skim-coating, Level-4 drywall feathering, subfloor transitions, trim matching & tie-in blending at existing-to-new boundaries".to_string(),
                 quantity: round_dp(cond * 0.18, 0).max(120.0),
-                unit: "sq_ft".to_string(),
+                unit: "patch_blend_sqft".to_string(),
             });
         }
     }
@@ -1628,6 +1791,9 @@ pub fn apply_renovation_filter_to_extraction(
         if has_foundation && has_frame && (low.contains("masonry") || low.contains("blockwork") || low.contains("rebar")) {
             continue;
         }
+        if (has_foundation || has_frame || has_mep) && !keep_sprinkler && is_fire_sprinkler_labor(&low) {
+            continue;
+        }
         if has_frame && (low.contains("framing") || low.contains("formwork") || low.contains("rough carpentry")) {
             l.trade = "Interior Partition Framing & Structural Repair Carpentry".to_string();
             l.hours = round_dp((l.hours * 0.35).max(24.0), 1);
@@ -1645,10 +1811,44 @@ pub fn apply_renovation_filter_to_extraction(
                 l.hours = round_dp((l.hours * 0.55).max(24.0), 1);
             }
         }
-        if has_mep && (low.contains("plumb") || low.contains("electr") || low.contains("hvac") || low.contains("mechanical")) {
-            l.hours = round_dp((l.hours * 0.48).max(20.0), 1);
-            if !low.contains("trim-out") && !low.contains("upgrade") {
-                l.trade = format!("{} (Existing Rough-In Trim-Out)", l.trade);
+        if low.contains("insulation") || low.contains("drywall") || low.contains("ceiling") || low.contains("pop") {
+            if has_mep && has_roof && has_exterior {
+                l.trade = "Selective Drywall Patching, Acoustic Insulation & Ceiling Finish".to_string();
+                l.hours = round_dp((l.hours * 0.42).max(32.0), 1);
+            } else if has_roof && has_exterior {
+                l.trade = "Interior Drywall, Selective Insulation & Ceiling Finish (Exterior Envelope Retained)".to_string();
+                l.hours = round_dp((l.hours * 0.58).max(40.0), 1);
+            } else if has_roof || has_exterior {
+                l.hours = round_dp((l.hours * 0.78).max(48.0), 1);
+            }
+        }
+        if low.contains("interior") && (low.contains("cabinet") || low.contains("floor") || low.contains("trim") || low.contains("paint") || low.contains("stairs")) {
+            let mut factor = 1.0_f64;
+            if has_vertical {
+                factor -= 0.10;
+                l.trade = l.trade.replace(", Stairs", "").replace("Stairs, ", "");
+                if !l.trade.contains("Existing Stairs Retained") {
+                    l.trade = format!("{} (Existing Stairs Retained)", l.trade);
+                }
+            }
+            if has_openings {
+                factor -= 0.12;
+            }
+            if has_mep {
+                factor -= 0.06;
+            }
+            if factor < 0.99 {
+                l.hours = round_dp((l.hours * factor).max(45.0), 1);
+            }
+        }
+        if low.contains("plumb") || low.contains("electr") || low.contains("hvac") || low.contains("mechanical") {
+            if has_mep {
+                l.hours = round_dp((l.hours * 0.48).max(20.0), 1);
+                if !low.contains("trim-out") && !low.contains("upgrade") {
+                    l.trade = format!("{} (Existing Rough-In Trim-Out)", l.trade);
+                }
+            } else if has_foundation && has_site && has_frame {
+                l.hours = round_dp((l.hours * 0.85).max(32.0), 1);
             }
         }
         if low.contains("debris") || low.contains("cleanout") {
@@ -1682,12 +1882,14 @@ pub fn apply_project_scope_to_priced_lines(
     resolve_material_baseline_cents: impl Fn(&str, &str, &str) -> i64,
     resolve_labor_rate_cents: impl Fn(&str) -> i64,
 ) -> (Vec<PricedMaterial>, Vec<PricedLabor>, BuildSpecOptions, Vec<String>) {
-    let resolved = resolve_build_spec(target_spec, location);
+    let mut resolved = resolve_build_spec(target_spec, location);
     let cond = building_summary.conditioned_sqft.max(100.0);
     let foot = building_summary.footprint_sqft.max(100.0);
     let stories = building_summary.stories.max(1);
-    let include_sprinkler =
-        mandatory_fire_sprinkler || permit_specs.is_some_and(|p| p.has_fire_sprinkler_nfpa13d);
+    let keep_sprinkler_in_reno = scope_explicitly_requests_sprinkler(&resolved.scope_of_work);
+    let include_sprinkler_new_build = mandatory_fire_sprinkler
+        || permit_specs.is_some_and(|p| p.has_fire_sprinkler_nfpa13d)
+        || keep_sprinkler_in_reno;
 
     let mut changes: Vec<String> = Vec::new();
     let existing_set: HashSet<&str> = resolved
@@ -1730,6 +1932,255 @@ pub fn apply_project_scope_to_priced_lines(
         }
     };
 
+    // Step 1: Canonicalize existing priced lines back to full-scope baseline quantities & names
+    // (stripping prior renovation-only synthetic offset items so repeated toggles between
+    // New Build / Light Remodel / Major Structures / Structural Gut are 100% idempotent!).
+    let existing_ceiling_count = existing_materials
+        .iter()
+        .filter(|m| m.category == "ceiling" && m.unit.eq_ignore_ascii_case("sq_ft"))
+        .count();
+    let mut base_mats: Vec<PricedMaterial> = Vec::with_capacity(existing_materials.len() + 12);
+    let mut prior_non_canonical_dropped = 0usize;
+    for mut pm in existing_materials.iter().cloned() {
+        let low = pm.name.to_ascii_lowercase();
+        let unit_low = pm.unit.to_ascii_lowercase();
+        if low.contains("interior non-structural partition")
+            || low.contains("selective interior demolition")
+            || low.contains("patch-and-blend")
+            || low.contains("interior renovation finish & general repair allowance")
+        {
+            prior_non_canonical_dropped += 1;
+            continue;
+        }
+        if low.contains("(existing rough-in") || low.contains("(core trunks retained") {
+            pm.name = pm
+                .name
+                .replace(" (Existing Rough-In — Fixture & Trim Upgrade)", "")
+                .replace(" (Core Trunks Retained — Branch Tie-Ins & Fixture Swaps)", "");
+            match pm.category.as_str() {
+                "plumbing" if unit_low == "fixture_assembly" => {
+                    pm.quantity = round_dp(cond / 250.0, 0).max(7.0);
+                }
+                "electrical" if unit_low == "elec_sqft" => {
+                    pm.quantity = round_dp(cond, 0);
+                }
+                "hvac" if unit_low == "hvac_ton" => {
+                    pm.quantity = round_dp(cond / 600.0, 1).max(2.0);
+                }
+                _ => {}
+            }
+        }
+        if pm.category == "permits_approvals" && low.contains("renovation / alteration") {
+            pm.name = "County Building & Grading Permits, Architectural Plan Review & DPIE Fees".to_string();
+            pm.specification = "Municipal/county plan check, structural stamping, zoning clearance & building/grading permits".to_string();
+            pm.quantity = round_dp(cond / 2000.0, 2).max(1.0);
+        }
+        if pm.category == "insulation"
+            && (low.contains("existing exterior envelope retained") || low.contains("retained envelope adjusted"))
+        {
+            pm.name = "Thermal & Sound Insulation Package (R-49 Attic / R-20 Walls / R-15–19 Basement)".to_string();
+            pm.specification = "Blown-in attic insulation, fiberglass wall batts, basement wall insulation & air-sealing per IECC".to_string();
+            pm.quantity = round_dp(cond, 0);
+        }
+        if pm.category == "ceiling" && pm.unit.eq_ignore_ascii_case("sq_ft") {
+            let share = ceiling_share_for_item(&low, existing_ceiling_count);
+            pm.quantity = round_dp((cond * 0.96).max(150.0) * share, 0).max(50.0);
+        }
+        if pm.category == "interior_finishes" && unit_low == "interior_sqft" {
+            if low.contains("existing stairs retained") {
+                pm.name = "Interior Drywall Walls, Hardwood / LVP Flooring, Stairs, Baseboard Trim & Paint".to_string();
+                pm.specification = "1/2-in gypsum wallboard across all levels, finish taping, flooring, interior stairs, trim casings & 2-coat paint".to_string();
+            }
+            pm.quantity = round_dp(cond, 0);
+        }
+        base_mats.push(pm);
+    }
+    let _ = prior_non_canonical_dropped;
+
+    // Step 2: Restore any missing canonical ground-up categories onto the canonical baseline set
+    // (preserving untouched live-priced / developer-edited lines & custom Scope/Chat add-ons!).
+    let present_cats: HashSet<String> = base_mats.iter().map(|m| m.category.clone()).collect();
+    let has_primary_structural_frame = base_mats.iter().any(|m| {
+        m.category == "framing"
+            && is_structural_frame_material(&m.category, &m.name.to_ascii_lowercase())
+    });
+    let has_primary_sitework = base_mats.iter().any(|m| {
+        m.category == "sitework" && {
+            let nl = m.name.to_ascii_lowercase();
+            m.unit.eq_ignore_ascii_case("sitework_sqft")
+                || (!nl.contains("patio")
+                    && !nl.contains("fence")
+                    && !nl.contains("landscaping")
+                    && !nl.contains("per scope"))
+        }
+    });
+    let mut restored_count: usize = 0;
+
+    if !present_cats.contains("foundation")
+        || !has_primary_structural_frame
+        || !present_cats.contains("masonry_concrete")
+    {
+        for s in build_structure_items(&resolved, cond, foot, stories) {
+            let need_item = match s.category.as_str() {
+                "framing" => !has_primary_structural_frame,
+                other => !present_cats.contains(other),
+            };
+            if need_item {
+                base_mats.push(make_priced_mat(s));
+                restored_count += 1;
+            }
+        }
+    }
+    if !present_cats.contains("roofing") {
+        for s in build_roofing_items(&resolved, foot) {
+            base_mats.push(make_priced_mat(s));
+            restored_count += 1;
+        }
+    }
+    if !present_cats.contains("exterior") {
+        let ext_wall_total = round_dp(cond * 1.02, 0).max(500.0);
+        if permit_specs.is_some_and(|p| p.has_brick_veneer) {
+            let brick_area = round_dp(ext_wall_total * 0.24, 0).max(250.0);
+            let siding_area = round_dp(ext_wall_total - brick_area, 0).max(300.0);
+            base_mats.push(make_priced_mat(ExtractedComponentSpec {
+                name: "Front Brick Veneer Facade on 4-in Concrete Ledge & Steel Lintels".to_string(),
+                category: "exterior".to_string(),
+                specification: "Clay face brick veneer, mortar, brick ties, flashing, weep holes & galvanized steel lintels".to_string(),
+                quantity: brick_area,
+                unit: "brick_veneer_sqft".to_string(),
+            }));
+            base_mats.push(make_priced_mat(ExtractedComponentSpec {
+                name: "Exterior Vinyl / Fiber-Cement Siding (Sides & Rear), Fascia, Soffit & Shutters".to_string(),
+                category: "exterior".to_string(),
+                specification: "Housewrap WRB, vinyl/fiber-cement lap siding, aluminum-wrapped fascia/rakes, shutters & exterior trim".to_string(),
+                quantity: siding_area,
+                unit: "exterior_sqft".to_string(),
+            }));
+            restored_count += 2;
+        } else {
+            base_mats.push(make_priced_mat(ExtractedComponentSpec {
+                name: "Exterior Siding / Cladding, Weather Barrier, Soffit, Fascia & Exterior Trim".to_string(),
+                category: "exterior".to_string(),
+                specification: "Insulated fiber-cement/vinyl siding or stucco render, Tyvek housewrap, flashing & porch trim".to_string(),
+                quantity: ext_wall_total,
+                unit: "exterior_sqft".to_string(),
+            }));
+            restored_count += 1;
+        }
+    }
+    if !has_primary_sitework {
+        let disturbed_qty = if let Some(dist) = permit_specs.and_then(|p| p.disturbed_area_sqft) {
+            round_dp(dist * 0.28, 0).max(800.0)
+        } else {
+            round_dp(foot * 1.05, 0).max(600.0)
+        };
+        base_mats.push(make_priced_mat(ExtractedComponentSpec {
+            name: "Site Clearing, Fine Grading, Silt Fence, Stabilized Entrance & Concrete Driveway".to_string(),
+            category: "sitework".to_string(),
+            specification: "Lot clearing, basement excavation, backfill, sediment/silt control, concrete driveway & front steps/railing".to_string(),
+            quantity: disturbed_qty,
+            unit: "sitework_sqft".to_string(),
+        }));
+        restored_count += 1;
+    }
+    if !present_cats.contains("windows_doors") {
+        for s in build_openings_items(&resolved, cond) {
+            base_mats.push(make_priced_mat(s));
+            restored_count += 1;
+        }
+    }
+    if !present_cats.contains("plumbing") {
+        for s in build_plumbing_items(&resolved, cond, include_sprinkler_new_build) {
+            base_mats.push(make_priced_mat(s));
+            restored_count += 1;
+        }
+    } else if include_sprinkler_new_build
+        && !base_mats
+            .iter()
+            .any(|m| is_fire_sprinkler_material(&m.name.to_ascii_lowercase(), &m.unit.to_ascii_lowercase()))
+    {
+        base_mats.push(make_priced_mat(ExtractedComponentSpec {
+            name: "Mandatory NFPA 13D Automatic Residential Fire Sprinkler System".to_string(),
+            category: "plumbing".to_string(),
+            specification: "CPVC/PEX fire sprinkler piping, recessed concealed heads, riser valve, backflow preventer & hydraulic calc".to_string(),
+            quantity: round_dp(cond, 0),
+            unit: "sprinkler_sqft".to_string(),
+        }));
+        restored_count += 1;
+    }
+    if !present_cats.contains("electrical") {
+        for s in build_electrical_items(&resolved, cond) {
+            base_mats.push(make_priced_mat(s));
+            restored_count += 1;
+        }
+    }
+    if resolved.permit_scope != "none" {
+        let has_tap = base_mats.iter().any(|m| m.unit == "utility_tap_pkg");
+        let has_geo = base_mats.iter().any(|m| m.unit == "geotech_pkg");
+        for s in build_permit_items(&resolved, cond, permit_specs) {
+            if (s.unit == "utility_tap_pkg" && !has_tap)
+                || (s.unit == "geotech_pkg" && !has_geo)
+                || (s.unit == "permit_pkg" && !present_cats.contains("permits_approvals"))
+            {
+                base_mats.push(make_priced_mat(s));
+                restored_count += 1;
+            }
+        }
+    }
+    if resolved.debris_scope != "none" && !present_cats.contains("debris_waste") {
+        for s in build_debris_items(&resolved, cond, foot) {
+            base_mats.push(make_priced_mat(s));
+            restored_count += 1;
+        }
+    }
+
+    // Step 3: Build canonical new-build labor trades while preserving existing hourly rates & custom chat trades.
+    let canonical_hints = reconcile_labor_trades(&[], &resolved, cond, include_sprinkler_new_build);
+    let mut base_labs: Vec<PricedLabor> = Vec::with_capacity(canonical_hints.len() + 2);
+    let mut matched_existing_indices: HashSet<usize> = HashSet::new();
+
+    for hint in canonical_hints {
+        let h_low = hint.trade.to_ascii_lowercase();
+        let matched = existing_labor.iter().enumerate().find(|(idx, pl)| {
+            if matched_existing_indices.contains(idx) {
+                return false;
+            }
+            let p_low = pl.trade.to_ascii_lowercase();
+            (h_low.contains("plumb") && p_low.contains("plumb"))
+                || (h_low.contains("electr") && p_low.contains("electr"))
+                || (h_low.contains("hvac") && p_low.contains("hvac"))
+                || (h_low.contains("sprinkler") && p_low.contains("sprinkler"))
+                || ((h_low.contains("drywall") || h_low.contains("ceiling"))
+                    && (p_low.contains("drywall") || p_low.contains("ceiling") || p_low.contains("insulation")))
+                || (h_low.contains("cabinet") && (p_low.contains("cabinet") || p_low.contains("interior")))
+                || (h_low.contains("excavat") && p_low.contains("excavat"))
+                || (h_low.contains("foundation") && p_low.contains("foundation"))
+                || (h_low.contains("framing") && (p_low.contains("framing") || p_low.contains("carpentry")))
+                || (h_low.contains("roof") && (p_low.contains("roof") || p_low.contains("siding") || p_low.contains("exterior")))
+                || ((h_low.contains("debris") || h_low.contains("cleanout"))
+                    && (p_low.contains("debris") || p_low.contains("cleanout") || p_low.contains("demolition")))
+        });
+        if let Some((idx, m)) = matched {
+            matched_existing_indices.insert(idx);
+            let mut copy = m.clone();
+            copy.trade = hint.trade;
+            copy.hours = hint.hours;
+            base_labs.push(copy);
+        } else {
+            base_labs.push(make_priced_lab(hint));
+        }
+    }
+    // Retain custom user-added labor trades (e.g. Deck, Bathroom, Solar added via chat)
+    for (idx, pl) in existing_labor.iter().enumerate() {
+        if matched_existing_indices.contains(&idx) {
+            continue;
+        }
+        let p_low = pl.trade.to_ascii_lowercase();
+        if !p_low.contains("general renovation carpentry") && !p_low.contains("general renovation labor") {
+            base_labs.push(pl.clone());
+        }
+    }
+
     if resolved.project_scope == "renovation" {
         let has_foundation = existing_set.contains("foundation");
         let has_frame = existing_set.contains("structural_frame");
@@ -1740,15 +2191,23 @@ pub fn apply_project_scope_to_priced_lines(
         let has_openings = existing_set.contains("windows_doors");
         let has_mep = existing_set.contains("mep_roughin");
 
-        let mut out_mats: Vec<PricedMaterial> = Vec::with_capacity(existing_materials.len() + 4);
+        let base_ceiling_count = base_mats
+            .iter()
+            .filter(|m| m.category == "ceiling" && m.unit.eq_ignore_ascii_case("sq_ft"))
+            .count();
+        let mut out_mats: Vec<PricedMaterial> = Vec::with_capacity(base_mats.len() + 4);
         let mut removed_count: usize = 0;
 
-        for mut pm in existing_materials.iter().cloned() {
+        for mut pm in base_mats {
             let cat = pm.category.as_str();
             let name_low = pm.name.to_ascii_lowercase();
             let unit_low = pm.unit.to_ascii_lowercase();
 
             if has_foundation && is_foundation_material(cat, &name_low) {
+                removed_count += 1;
+                continue;
+            }
+            if has_foundation && has_frame && cat == "masonry_concrete" {
                 removed_count += 1;
                 continue;
             }
@@ -1780,116 +2239,93 @@ pub fn apply_project_scope_to_priced_lines(
                 removed_count += 1;
                 continue;
             }
+            if (has_foundation || has_frame || has_mep)
+                && !keep_sprinkler_in_reno
+                && is_fire_sprinkler_material(&name_low, &unit_low)
+            {
+                removed_count += 1;
+                continue;
+            }
             let (is_tap, is_geotech) = is_utility_tap_or_geotech_permit(cat, &name_low, &unit_low);
             if (has_site && is_tap) || (has_foundation && is_geotech) {
                 removed_count += 1;
                 continue;
             }
-            if has_site
-                && cat == "debris_waste"
-                && (name_low.contains("site clearing") || name_low.contains("excavation spoil"))
+            // Replace greenfield dumpsters with single Renovation Offset selective demolition line
+            if cat == "debris_waste"
+                && !name_low.contains("selective interior demolition")
+                && !name_low.contains("renovation offset")
             {
                 removed_count += 1;
                 continue;
             }
-            if cat == "permits_approvals" && !is_tap && !is_geotech && !name_low.contains("renovation") {
+
+            if cat == "permits_approvals" && !is_tap && !is_geotech {
                 pm.name = "Renovation / Alteration Building Permit, Trade Permits & Inspections".to_string();
                 pm.specification = "Municipal renovation permit review (greenfield impact fees & civil/geotech excluded), interior alteration check & trade inspections".to_string();
-                pm.quantity = round_dp((pm.quantity * 0.50).max(0.5), 2);
+                pm.quantity = round_dp((cond / 2000.0).max(1.0) * 0.50, 2).max(0.5);
             }
-            if has_vertical && cat == "interior_finishes" && name_low.contains("stairs") && !name_low.contains("existing stairs retained") {
-                pm.name = "Interior Drywall, Hardwood / LVP Flooring, Baseboard Trim & Paint (Existing Stairs Retained)".to_string();
-                pm.quantity = round_dp((pm.quantity * 0.92).max(100.0), 0);
+            if cat == "insulation" {
+                if has_roof && has_exterior {
+                    pm.name = "Selective Interior Acoustic & Thermal Top-Up Insulation (Existing Exterior Envelope Retained)".to_string();
+                    pm.specification = "Existing attic & exterior wall thermal envelope retained; selective interior partition sound batts & localized thermal patching only".to_string();
+                    pm.quantity = round_dp((cond * 0.25).max(120.0), 0);
+                } else if has_roof || has_exterior {
+                    pm.name = "Partial Envelope Thermal & Interior Acoustic Insulation (Retained Envelope Adjusted)".to_string();
+                    pm.specification = "Adjusted for retained roof or exterior wall assembly; localized thermal/sound batt replacement".to_string();
+                    pm.quantity = round_dp((cond * 0.55).max(150.0), 0);
+                }
             }
-            if has_mep
-                && matches!(cat, "plumbing" | "electrical" | "hvac")
-                && !name_low.contains("branch tie-in")
-                && !name_low.contains("existing rough-in")
-            {
+            if cat == "ceiling" && pm.unit.eq_ignore_ascii_case("sq_ft") {
+                let share = ceiling_share_for_item(&name_low, base_ceiling_count);
+                if has_roof && has_mep {
+                    pm.quantity = round_dp((cond * 0.45 * share).max(60.0), 0);
+                } else if has_roof && has_exterior {
+                    pm.quantity = round_dp((cond * 0.65 * share).max(75.0), 0);
+                }
+            }
+            if cat == "interior_finishes" && unit_low == "interior_sqft" {
+                let area_factor = if has_mep && has_openings {
+                    0.72
+                } else if has_vertical {
+                    0.92
+                } else {
+                    1.0
+                };
+                if has_vertical && name_low.contains("stairs") {
+                    pm.name = "Interior Drywall, Hardwood / LVP Flooring, Baseboard Trim & Paint (Existing Stairs Retained)".to_string();
+                }
+                if area_factor < 0.99 {
+                    pm.quantity = round_dp((cond * area_factor).max(100.0), 0);
+                }
+            }
+            if has_mep && is_core_whole_house_mep_material(cat, &unit_low) {
                 pm.name = format!("{} (Core Trunks Retained — Branch Tie-Ins & Fixture Swaps)", pm.name);
                 pm.quantity = round_dp((pm.quantity * 0.42).max(1.0), 2);
             }
             out_mats.push(pm);
         }
 
-        // Restore any structure category that is NOT marked existing if it was previously removed
-        let present_cats: HashSet<String> = out_mats.iter().map(|m| m.category.clone()).collect();
-        if !has_foundation && !present_cats.contains("foundation") {
-            for s in build_structure_items(&resolved, cond, foot, stories) {
-                if s.category == "foundation" {
-                    out_mats.push(make_priced_mat(s));
-                }
-            }
-        }
-        if !has_frame && !present_cats.contains("framing") {
-            for s in build_structure_items(&resolved, cond, foot, stories) {
-                if s.category == "framing" || (s.category == "masonry_concrete" && !present_cats.contains("masonry_concrete")) {
-                    out_mats.push(make_priced_mat(s));
-                }
-            }
-        }
-        if !has_roof && !present_cats.contains("roofing") {
-            for s in build_roofing_items(&resolved, foot) {
-                out_mats.push(make_priced_mat(s));
-            }
-        }
-        if !has_exterior && !present_cats.contains("exterior") {
-            out_mats.push(make_priced_mat(ExtractedComponentSpec {
-                name: "Exterior Siding / Cladding, Weather Barrier, Soffit, Fascia & Exterior Trim".to_string(),
-                category: "exterior".to_string(),
-                specification: "Insulated fiber-cement/vinyl siding or stucco render, Tyvek housewrap, flashing & porch trim".to_string(),
-                quantity: round_dp(cond * 1.02, 0).max(500.0),
-                unit: "exterior_sqft".to_string(),
-            }));
-        }
-        if !has_site && !present_cats.contains("sitework") {
-            out_mats.push(make_priced_mat(ExtractedComponentSpec {
-                name: "Site Clearing, Fine Grading, Silt Fence, Stabilized Entrance & Concrete Driveway".to_string(),
-                category: "sitework".to_string(),
-                specification: "Lot clearing, grading, backfill, sediment/silt control & driveway restoration".to_string(),
-                quantity: round_dp(foot * 1.05, 0).max(600.0),
-                unit: "sitework_sqft".to_string(),
-            }));
-        }
-        if !has_openings && !present_cats.contains("windows_doors") {
-            for s in build_openings_items(&resolved, cond) {
-                out_mats.push(make_priced_mat(s));
-            }
-        }
-
-        if has_frame
-            && !out_mats
-                .iter()
-                .any(|m| m.name.to_ascii_lowercase().contains("interior non-structural partition"))
-        {
+        if has_frame {
             out_mats.insert(
                 0,
                 make_priced_mat(ExtractedComponentSpec {
                     name: "Interior Non-Structural Partition Framing & Structural Patching".to_string(),
                     category: "framing".to_string(),
-                    specification: "Existing primary structural shell retained; selective interior partition framing, headers & blocking repairs".to_string(),
+                    specification: "Existing primary structural shell retained; selective 2x4 interior partition framing, headers & blocking repairs".to_string(),
                     quantity: round_dp(cond * 0.22, 0).max(120.0),
-                    unit: "framing_sqft".to_string(),
+                    unit: "partition_sqft".to_string(),
                 }),
             );
         }
-        if !out_mats
-            .iter()
-            .any(|m| m.name.to_ascii_lowercase().contains("patch-and-blend"))
-        {
-            out_mats.push(make_priced_mat(ExtractedComponentSpec {
-                name: "Renovation Offset: Patch-and-Blend Finishes (Feathering New Drywall, Trim & Flooring Into Existing)".to_string(),
-                category: "interior_finishes".to_string(),
-                specification: "Skim-coating, Level-4 drywall feathering, subfloor transitions, trim matching & tie-in blending at existing-to-new boundaries".to_string(),
-                quantity: round_dp(cond * 0.18, 0).max(120.0),
-                unit: "sq_ft".to_string(),
-            }));
-        }
-        if resolved.debris_scope != "none"
-            && !out_mats
-                .iter()
-                .any(|m| m.name.to_ascii_lowercase().contains("selective interior demolition"))
-        {
+        out_mats.push(make_priced_mat(ExtractedComponentSpec {
+            name: "Renovation Offset: Patch-and-Blend Finishes (Feathering New Drywall, Trim & Flooring Into Existing)".to_string(),
+            category: "interior_finishes".to_string(),
+            specification: "Skim-coating, Level-4 drywall feathering, subfloor transitions, trim matching & tie-in blending at existing-to-new boundaries".to_string(),
+            quantity: round_dp(cond * 0.18, 0).max(120.0),
+            unit: "patch_blend_sqft".to_string(),
+        }));
+        if resolved.debris_scope != "none" {
             let demo_loads = (cond / 480.0).ceil().max(2.0);
             out_mats.push(make_priced_mat(ExtractedComponentSpec {
                 name: "Renovation Offset: Selective Interior Demolition, Dust Containment & Debris Haul-Off".to_string(),
@@ -1909,8 +2345,8 @@ pub fn apply_project_scope_to_priced_lines(
             }));
         }
 
-        let mut out_labs: Vec<PricedLabor> = Vec::with_capacity(existing_labor.len() + 1);
-        for mut pl in existing_labor.iter().cloned() {
+        let mut out_labs: Vec<PricedLabor> = Vec::with_capacity(base_labs.len() + 1);
+        for mut pl in base_labs {
             let low = pl.trade.to_ascii_lowercase();
             if has_site && (low.contains("excavat") || low.contains("grading") || low.contains("silt")) {
                 continue;
@@ -1924,7 +2360,13 @@ pub fn apply_project_scope_to_priced_lines(
             if has_foundation && has_frame && (low.contains("masonry") || low.contains("blockwork") || low.contains("rebar")) {
                 continue;
             }
-            if has_frame && (low.contains("framing") || low.contains("formwork") || low.contains("rough carpentry")) && !low.contains("interior partition") {
+            if (has_foundation || has_frame || has_mep)
+                && !keep_sprinkler_in_reno
+                && is_fire_sprinkler_labor(&low)
+            {
+                continue;
+            }
+            if has_frame && (low.contains("framing") || low.contains("formwork") || low.contains("rough carpentry")) {
                 pl.trade = "Interior Partition Framing & Structural Repair Carpentry".to_string();
                 pl.hours = round_dp((pl.hours * 0.35).max(24.0), 1);
             }
@@ -1933,19 +2375,55 @@ pub fn apply_project_scope_to_priced_lines(
             {
                 if has_roof && has_exterior {
                     continue;
-                } else if has_roof && !low.contains("renovation") {
+                } else if has_roof {
                     pl.trade = "Exterior Envelope, Siding & Flashing Renovation".to_string();
                     pl.hours = round_dp((pl.hours * 0.55).max(24.0), 1);
-                } else if has_exterior && !low.contains("replacement") {
+                } else if has_exterior {
                     pl.trade = "Roofing Replacement & Exterior Flashing".to_string();
                     pl.hours = round_dp((pl.hours * 0.55).max(24.0), 1);
                 }
             }
-            if has_mep && (low.contains("plumb") || low.contains("electr") || low.contains("hvac") || low.contains("mechanical")) && !low.contains("existing rough-in") {
-                pl.hours = round_dp((pl.hours * 0.48).max(20.0), 1);
-                pl.trade = format!("{} (Existing Rough-In Trim-Out)", pl.trade);
+            if low.contains("insulation") || low.contains("drywall") || low.contains("ceiling") || low.contains("pop") {
+                if has_mep && has_roof && has_exterior {
+                    pl.trade = "Selective Drywall Patching, Acoustic Insulation & Ceiling Finish".to_string();
+                    pl.hours = round_dp((pl.hours * 0.42).max(32.0), 1);
+                } else if has_roof && has_exterior {
+                    pl.trade = "Interior Drywall, Selective Insulation & Ceiling Finish (Exterior Envelope Retained)".to_string();
+                    pl.hours = round_dp((pl.hours * 0.58).max(40.0), 1);
+                } else if has_roof || has_exterior {
+                    pl.hours = round_dp((pl.hours * 0.78).max(48.0), 1);
+                }
             }
-            if (low.contains("debris") || low.contains("cleanout")) && !low.contains("selective demolition") {
+            if low.contains("interior")
+                && (low.contains("cabinet") || low.contains("floor") || low.contains("trim") || low.contains("paint") || low.contains("stairs"))
+            {
+                let mut factor = 1.0_f64;
+                if has_vertical {
+                    factor -= 0.10;
+                    pl.trade = pl.trade.replace(", Stairs", "").replace("Stairs, ", "");
+                    if !pl.trade.contains("Existing Stairs Retained") {
+                        pl.trade = format!("{} (Existing Stairs Retained)", pl.trade);
+                    }
+                }
+                if has_openings {
+                    factor -= 0.12;
+                }
+                if has_mep {
+                    factor -= 0.06;
+                }
+                if factor < 0.99 {
+                    pl.hours = round_dp((pl.hours * factor).max(45.0), 1);
+                }
+            }
+            if low.contains("plumb") || low.contains("electr") || low.contains("hvac") || low.contains("mechanical") {
+                if has_mep {
+                    pl.hours = round_dp((pl.hours * 0.48).max(20.0), 1);
+                    pl.trade = format!("{} (Existing Rough-In Trim-Out)", pl.trade);
+                } else if has_foundation && has_site && has_frame {
+                    pl.hours = round_dp((pl.hours * 0.85).max(32.0), 1);
+                }
+            }
+            if low.contains("debris") || low.contains("cleanout") {
                 pl.trade = "Selective Demolition, Dust Containment & Site Cleanout".to_string();
                 pl.hours = round_dp((pl.hours * 1.45).max(32.0), 1);
             }
@@ -1958,6 +2436,10 @@ pub fn apply_project_scope_to_priced_lines(
                 hours: round_dp(cond * 0.06, 1).max(32.0),
             }));
         }
+
+        // Reconcile existing_structures against final categories so Lean 4 zero-leakage holds
+        let final_cats: HashSet<&str> = out_mats.iter().map(|m| m.category.as_str()).collect();
+        reconcile_existing_structures_for_lean_categories(&mut resolved, &final_cats);
 
         let labels: Vec<&str> = resolved
             .existing_structures
@@ -1975,137 +2457,13 @@ pub fn apply_project_scope_to_priced_lines(
         return (out_mats, out_labs, resolved, changes);
     }
 
-    // Switching to New Build: keep non-renovation-only existing priced lines and restore missing new-build structures.
-    let mut out_mats: Vec<PricedMaterial> = Vec::with_capacity(existing_materials.len() + 10);
-    for mut pm in existing_materials.iter().cloned() {
-        let low = pm.name.to_ascii_lowercase();
-        if low.contains("interior non-structural partition")
-            || low.contains("selective interior demolition")
-            || low.contains("patch-and-blend")
-            || low.contains("interior renovation finish & general repair allowance")
-        {
-            continue;
-        }
-        if low.contains("(existing rough-in") || low.contains("(core trunks retained") {
-            pm.name = pm
-                .name
-                .replace(" (Existing Rough-In — Fixture & Trim Upgrade)", "")
-                .replace(" (Core Trunks Retained — Branch Tie-Ins & Fixture Swaps)", "");
-            pm.quantity = round_dp(pm.quantity / 0.42, 2);
-        }
-        if pm.category == "permits_approvals" && low.contains("renovation / alteration") {
-            pm.name = "County Building & Grading Permits, Architectural Plan Review & DPIE Fees".to_string();
-            pm.quantity = round_dp((pm.quantity * 2.0).max(1.0), 2);
-        }
-        out_mats.push(pm);
-    }
-
-    let present_cats: HashSet<String> = out_mats.iter().map(|m| m.category.clone()).collect();
-    let mut restored_count: usize = 0;
-
-    if !present_cats.contains("foundation") || !present_cats.contains("framing") || !present_cats.contains("masonry_concrete") {
-        for s in build_structure_items(&resolved, cond, foot, stories) {
-            if !present_cats.contains(&s.category) {
-                out_mats.push(make_priced_mat(s));
-                restored_count += 1;
-            }
-        }
-    }
-    if !present_cats.contains("roofing") {
-        for s in build_roofing_items(&resolved, foot) {
-            out_mats.push(make_priced_mat(s));
-            restored_count += 1;
-        }
-    }
-    if !present_cats.contains("exterior") {
-        out_mats.push(make_priced_mat(ExtractedComponentSpec {
-            name: "Exterior Siding / Cladding, Weather Barrier, Soffit, Fascia & Exterior Trim".to_string(),
-            category: "exterior".to_string(),
-            specification: "Insulated fiber-cement/vinyl siding or stucco render, Tyvek housewrap, flashing & porch trim".to_string(),
-            quantity: round_dp(cond * 1.02, 0).max(500.0),
-            unit: "exterior_sqft".to_string(),
-        }));
-        restored_count += 1;
-    }
-    if !present_cats.contains("sitework") {
-        out_mats.push(make_priced_mat(ExtractedComponentSpec {
-            name: "Site Clearing, Fine Grading, Silt Fence, Stabilized Entrance & Concrete Driveway".to_string(),
-            category: "sitework".to_string(),
-            specification: "Lot clearing, basement excavation, backfill, sediment/silt control, concrete driveway & front steps/railing".to_string(),
-            quantity: round_dp(foot * 1.05, 0).max(600.0),
-            unit: "sitework_sqft".to_string(),
-        }));
-        restored_count += 1;
-    }
-    if !present_cats.contains("windows_doors") {
-        for s in build_openings_items(&resolved, cond) {
-            out_mats.push(make_priced_mat(s));
-            restored_count += 1;
-        }
-    }
-    if !present_cats.contains("plumbing") {
-        for s in build_plumbing_items(&resolved, cond, include_sprinkler) {
-            out_mats.push(make_priced_mat(s));
-            restored_count += 1;
-        }
-    }
-    if !present_cats.contains("electrical") {
-        for s in build_electrical_items(&resolved, cond) {
-            out_mats.push(make_priced_mat(s));
-            restored_count += 1;
-        }
-    }
-    if resolved.permit_scope != "none" {
-        let has_tap = out_mats.iter().any(|m| m.unit == "utility_tap_pkg");
-        let has_geo = out_mats.iter().any(|m| m.unit == "geotech_pkg");
-        for s in build_permit_items(&resolved, cond, permit_specs) {
-            if (s.unit == "utility_tap_pkg" && !has_tap)
-                || (s.unit == "geotech_pkg" && !has_geo)
-                || (s.unit == "permit_pkg" && !present_cats.contains("permits_approvals"))
-            {
-                out_mats.push(make_priced_mat(s));
-                restored_count += 1;
-            }
-        }
-    }
-
-    // Reconcile full new-build labor trades while preserving existing hourly rates for matching trades
-    let canonical_hints = reconcile_labor_trades(&[], &resolved, cond, include_sprinkler);
-    let mut out_labs: Vec<PricedLabor> = Vec::with_capacity(canonical_hints.len());
-    for hint in canonical_hints {
-        let h_low = hint.trade.to_ascii_lowercase();
-        let matched = existing_labor.iter().find(|pl| {
-            let p_low = pl.trade.to_ascii_lowercase();
-            (h_low.contains("plumb") && p_low.contains("plumb"))
-                || (h_low.contains("electr") && p_low.contains("electr"))
-                || (h_low.contains("hvac") && p_low.contains("hvac"))
-                || (h_low.contains("sprinkler") && p_low.contains("sprinkler"))
-                || (h_low.contains("drywall") && p_low.contains("drywall"))
-                || (h_low.contains("cabinet") && p_low.contains("cabinet"))
-                || (h_low.contains("excavat") && p_low.contains("excavat"))
-                || (h_low.contains("foundation") && p_low.contains("foundation"))
-                || (h_low.contains("framing") && p_low.contains("framing") && !p_low.contains("interior partition"))
-                || (h_low.contains("roof") && p_low.contains("roof") && !p_low.contains("renovation"))
-        });
-        if let Some(m) = matched {
-            let mut copy = m.clone();
-            if copy.trade.to_ascii_lowercase().contains("existing rough-in") {
-                copy.trade = hint.trade;
-                copy.hours = hint.hours;
-            }
-            out_labs.push(copy);
-        } else {
-            out_labs.push(make_priced_lab(hint));
-        }
-    }
-
     changes.push("Switched to New Construction (all major structures included)".to_string());
     if restored_count > 0 {
         changes.push(format!("Restored {restored_count} ground-up structural/site line item(s)"));
     }
 
     let _ = DEFAULT_RENOVATION_EXISTING_STRUCTURES;
-    (out_mats, out_labs, resolved, changes)
+    (base_mats, base_labs, resolved, changes)
 }
 
 #[cfg(test)]
@@ -2288,5 +2646,389 @@ mod tests {
         assert!(nb_mats.iter().any(|m| m.category == "roofing"));
         assert!(nb_mats.iter().any(|m| m.category == "exterior"));
         assert!(nb_labs.len() >= 9);
+    }
+
+    #[test]
+    fn lanham_md_renovation_aligns_with_benchmark_and_roundtrips_idempotently() {
+        use crate::benchmarks::evaluate_benchmark_alignment_with_scope;
+        use crate::estimator::build_tiered_estimates;
+        use crate::pricing_engine::{baseline_for_trade, resolve_static_baseline_cents};
+        use crate::schemas::{BuildingSummary, RENOVATION_OFFSET_CONTINGENCY_BPS};
+
+        let lanham_loc = LocationResponse {
+            query: "9114 Sheridan St, Lanham, MD 20706".into(),
+            display_name:
+                "9114 Sheridan Street, Lanham, Prince George's County, Maryland, 20706, United States"
+                    .into(),
+            country_code: "US".into(),
+            latitude: 38.9759,
+            longitude: -76.8533,
+            geocode_source: "nominatim".into(),
+            material_multiplier: 1.14,
+            material_multiplier_bps: 11400,
+            labor_multiplier: 1.20,
+            labor_multiplier_bps: 12000,
+            currency_code: "USD".into(),
+            native_currency_code: "USD".into(),
+            fx_rate_from_usd: 1.0,
+            fx_source: "usd_base".into(),
+        };
+        let raw = ExtractedDiagramData {
+            building_summary: ExtractedBuildingSummary {
+                conditioned_sqft: 2291.0,
+                footprint_sqft: 1211.0,
+                stories: 2,
+                ..Default::default()
+            },
+            components: vec![ExtractedComponentSpec {
+                name: "Wall Studs".into(),
+                category: "framing".into(),
+                specification: "2x6".into(),
+                quantity: 200.0,
+                unit: "stud".into(),
+            }],
+            labor_hints: vec![],
+        };
+        let permit = PermitSpecsDetected {
+            detected_sqft: Some(2291.0),
+            upper_sqft: Some(1211.0),
+            lower_sqft: Some(1080.0),
+            has_fire_sprinkler_nfpa13d: true,
+            has_wssc_or_public_utility_tap: true,
+            has_geotech_certification: true,
+            has_brick_veneer: true,
+            has_finished_basement: true,
+            ..Default::default()
+        };
+        let reno_spec = BuildSpecOptions {
+            project_scope: "renovation".into(),
+            existing_structures: DEFAULT_RENOVATION_EXISTING_STRUCTURES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            permit_scope: "full_permits".into(),
+            debris_scope: "full_debris_haul".into(),
+            ..Default::default()
+        };
+
+        let (reno_out, res_opt) = apply_build_spec_to_extraction_with_scope(
+            &raw,
+            Some(&reno_spec),
+            &lanham_loc,
+            true,
+            Some(&permit),
+            None,
+            true,
+        );
+        let res = res_opt.unwrap();
+        assert_eq!(res.project_scope, "renovation");
+        // Zero duplicate dumpsters (only 1 debris_waste item: Selective Interior Demolition)
+        let debris_items: Vec<_> = reno_out
+            .components
+            .iter()
+            .filter(|c| c.category == "debris_waste")
+            .collect();
+        assert_eq!(debris_items.len(), 1);
+        assert!(debris_items[0].name.contains("Selective Interior Demolition"));
+        // No greenfield NFPA 13D sprinkler billed unless explicitly requested in Scope of Work
+        assert!(!reno_out.components.iter().any(|c| c.unit == "sprinkler_sqft"));
+        assert!(!reno_out.labor_hints.iter().any(|l| l.trade.contains("Sprinkler")));
+        // Zero sitework or structural masonry leakage
+        assert!(!reno_out.components.iter().any(|c| c.category == "sitework"));
+        assert!(!reno_out.components.iter().any(|c| c.category == "masonry_concrete"));
+        // Dedicated partition & patch-blend units
+        assert!(reno_out.components.iter().any(|c| c.unit == "partition_sqft"));
+        assert!(reno_out.components.iter().any(|c| c.unit == "patch_blend_sqft"));
+
+        let priced_mats: Vec<PricedMaterial> = reno_out
+            .components
+            .iter()
+            .map(|c| {
+                let b = resolve_static_baseline_cents(&c.name, &c.category, &c.unit).max(100);
+                PricedMaterial {
+                    name: c.name.clone(),
+                    category: c.category.clone(),
+                    specification: c.specification.clone(),
+                    quantity: c.quantity,
+                    unit: c.unit.clone(),
+                    base_unit_cost_cents: b,
+                    pricing_source: PricingSource::RegionalBaselineFallback,
+                    source_name: "baseline".into(),
+                    source_url: None,
+                    fallback_reason: None,
+                    low_unit_cost_cents: None,
+                    high_unit_cost_cents: None,
+                    retailer_quotes: Vec::new(),
+                    search_model_used: None,
+                    static_baseline_cents: b,
+                }
+            })
+            .collect();
+        let priced_labs: Vec<PricedLabor> = reno_out
+            .labor_hints
+            .iter()
+            .map(|l| PricedLabor {
+                trade: l.trade.clone(),
+                hours: l.hours,
+                base_hourly_rate_cents: baseline_for_trade(&l.trade).0,
+                pricing_source: PricingSource::RegionalBaselineFallback,
+                source_name: "baseline".into(),
+                source_url: None,
+                fallback_reason: None,
+            })
+            .collect();
+        let bsum = BuildingSummary {
+            building_type: "Single-Family Residential".into(),
+            stories: 2,
+            footprint_sqft: 1211.0,
+            conditioned_sqft: 2291.0,
+            dimensions_ft: "44 x 28".into(),
+            rooms: vec!["Living".into(), "Kitchen".into()],
+            vision_notes: String::new(),
+            detected_address: Some("9114 SHERIDAN ST., LANHAM, MD 20706".into()),
+        };
+
+        let tiered = build_tiered_estimates(
+            &bsum,
+            &lanham_loc,
+            &priced_mats,
+            &priced_labs,
+            RENOVATION_OFFSET_CONTINGENCY_BPS,
+        );
+        let bench = evaluate_benchmark_alignment_with_scope(
+            &lanham_loc,
+            2291.0,
+            &tiered.low.totals,
+            &tiered.medium.totals,
+            &tiered.high.totals,
+            &tiered.low.materials,
+            &tiered.medium.materials,
+            &tiered.high.materials,
+            &tiered.low.labor,
+            &tiered.medium.labor,
+            &tiered.high.labor,
+            None,
+            Some(2026),
+            "renovation",
+            &res.existing_structures,
+        );
+        assert!(
+            bench.in_benchmark_range,
+            "Lanham MD 2,291 sf Renovation Medium (${:.2}) must align with regional Renovation benchmark (mid=${:.2}, var={:+.1}%)",
+            tiered.medium.totals.grand_total_usd,
+            bench.benchmark_total_mid_usd,
+            bench.variance_vs_mid_pct
+        );
+        assert!(
+            bench.variance_vs_mid_pct.abs() <= 15.0,
+            "Expected Lanham Renovation variance within ±15% of mid, got {:+.1}% (${:.2} vs ${:.2})",
+            bench.variance_vs_mid_pct,
+            tiered.medium.totals.grand_total_usd,
+            bench.benchmark_total_mid_usd
+        );
+
+        // Idempotent multi-preset round-trip: Major -> Light -> Gut -> New Build -> Major
+        let mut light_spec = res.clone();
+        light_spec.existing_structures = vec![
+            "foundation", "structural_frame", "roof_structure", "exterior_shell",
+            "site_utilities", "vertical_hardscape", "windows_doors", "mep_roughin",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let (light_m, light_l, _, _) = apply_project_scope_to_priced_lines(
+            &priced_mats, &priced_labs, &bsum, &lanham_loc, &light_spec, Some(&permit), true,
+            resolve_static_baseline_cents, |t| baseline_for_trade(t).0,
+        );
+
+        let mut gut_spec = res.clone();
+        gut_spec.existing_structures = vec!["foundation".into(), "structural_frame".into(), "site_utilities".into()];
+        let (gut_m, gut_l, _, _) = apply_project_scope_to_priced_lines(
+            &light_m, &light_l, &bsum, &lanham_loc, &gut_spec, Some(&permit), true,
+            resolve_static_baseline_cents, |t| baseline_for_trade(t).0,
+        );
+        // Structural Gut must restore roofing, exterior, windows_doors, and roofing/exterior labor!
+        assert!(gut_m.iter().any(|m| m.category == "roofing"));
+        assert!(gut_m.iter().any(|m| m.category == "exterior"));
+        assert!(gut_m.iter().any(|m| m.category == "windows_doors"));
+        assert!(gut_l.iter().any(|l| l.trade.to_ascii_lowercase().contains("roof")));
+
+        let mut nb_spec = res.clone();
+        nb_spec.project_scope = "new_build".into();
+        nb_spec.existing_structures.clear();
+        let (nb_m, nb_l, _, _) = apply_project_scope_to_priced_lines(
+            &gut_m, &gut_l, &bsum, &lanham_loc, &nb_spec, Some(&permit), true,
+            resolve_static_baseline_cents, |t| baseline_for_trade(t).0,
+        );
+        assert!(nb_m.iter().any(|m| m.unit == "sprinkler_sqft"));
+        assert!(nb_m.iter().any(|m| m.category == "debris_waste"));
+        assert!(nb_l.iter().any(|l| l.trade.contains("Sprinkler")));
+
+        let (major2_m, major2_l, _, _) = apply_project_scope_to_priced_lines(
+            &nb_m, &nb_l, &bsum, &lanham_loc, &res, Some(&permit), true,
+            resolve_static_baseline_cents, |t| baseline_for_trade(t).0,
+        );
+        let t_major2 = build_tiered_estimates(
+            &bsum, &lanham_loc, &major2_m, &major2_l, RENOVATION_OFFSET_CONTINGENCY_BPS,
+        );
+        // Round-trip back to Major Structures must produce identical grand total within $1!
+        assert!(
+            (t_major2.medium.totals.grand_total_usd - tiered.medium.totals.grand_total_usd).abs() < 1.0,
+            "Round-trip Major Structures drifted: initial=${:.2}, after round-trip=${:.2}",
+            tiered.medium.totals.grand_total_usd,
+            t_major2.medium.totals.grand_total_usd
+        );
+        // Brick veneer permit spec must survive Structural Gut / New Build restoration!
+        assert!(
+            nb_m.iter().any(|m| m.unit == "brick_veneer_sqft"),
+            "Brick veneer exterior item should restore on New Build when permit_specs.has_brick_veneer is true"
+        );
+    }
+
+    #[test]
+    fn scope_roundtrip_preserves_custom_addons_and_hybrid_ceiling_split_without_inflation() {
+        use crate::pricing_engine::{baseline_for_trade, resolve_static_baseline_cents};
+        use crate::schemas::BuildingSummary;
+
+        let raw = ExtractedDiagramData {
+            building_summary: ExtractedBuildingSummary {
+                conditioned_sqft: 2000.0,
+                footprint_sqft: 1000.0,
+                stories: 2,
+                ..Default::default()
+            },
+            components: vec![ExtractedComponentSpec {
+                name: "Wall Studs".into(),
+                category: "framing".into(),
+                specification: "2x4".into(),
+                quantity: 100.0,
+                unit: "stud".into(),
+            }],
+            labor_hints: vec![],
+        };
+        let reno_spec = BuildSpecOptions {
+            project_scope: "renovation".into(),
+            existing_structures: DEFAULT_RENOVATION_EXISTING_STRUCTURES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            ceiling_type: "pop_and_suspended".into(),
+            scope_of_work: "Add 260 sqft composite deck, concrete patio, and Level 2 EV charger.".into(),
+            ..Default::default()
+        };
+        let (reno_out, res_opt) = apply_build_spec_to_extraction_with_scope(
+            &raw,
+            Some(&reno_spec),
+            &austin_loc(),
+            true,
+            None,
+            None,
+            false,
+        );
+        let res = res_opt.unwrap();
+        let priced_mats: Vec<PricedMaterial> = reno_out
+            .components
+            .iter()
+            .map(|c| {
+                let b = resolve_static_baseline_cents(&c.name, &c.category, &c.unit).max(100);
+                PricedMaterial {
+                    name: c.name.clone(),
+                    category: c.category.clone(),
+                    specification: c.specification.clone(),
+                    quantity: c.quantity,
+                    unit: c.unit.clone(),
+                    base_unit_cost_cents: b,
+                    pricing_source: PricingSource::RegionalBaselineFallback,
+                    source_name: "baseline".into(),
+                    source_url: None,
+                    fallback_reason: None,
+                    low_unit_cost_cents: None,
+                    high_unit_cost_cents: None,
+                    retailer_quotes: Vec::new(),
+                    search_model_used: None,
+                    static_baseline_cents: b,
+                }
+            })
+            .collect();
+        let priced_labs: Vec<PricedLabor> = reno_out
+            .labor_hints
+            .iter()
+            .map(|l| PricedLabor {
+                trade: l.trade.clone(),
+                hours: l.hours,
+                base_hourly_rate_cents: baseline_for_trade(&l.trade).0,
+                pricing_source: PricingSource::RegionalBaselineFallback,
+                source_name: "baseline".into(),
+                source_url: None,
+                fallback_reason: None,
+            })
+            .collect();
+        let bsum = BuildingSummary {
+            building_type: "Single-Family Residential".into(),
+            stories: 2,
+            footprint_sqft: 1000.0,
+            conditioned_sqft: 2000.0,
+            dimensions_ft: "40 x 25".into(),
+            rooms: vec!["Living".into(), "Kitchen".into()],
+            vision_notes: String::new(),
+            detected_address: None,
+        };
+
+        // 1. Switch to Light Remodel (mep_roughin retained) -> EV charger qty MUST stay 1.0 (not 2.38!)
+        let mut light_spec = res.clone();
+        light_spec.existing_structures = vec![
+            "foundation", "structural_frame", "roof_structure", "exterior_shell",
+            "site_utilities", "vertical_hardscape", "windows_doors", "mep_roughin",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let (light_m, light_l, _, _) = apply_project_scope_to_priced_lines(
+            &priced_mats, &priced_labs, &bsum, &austin_loc(), &light_spec, None, false,
+            resolve_static_baseline_cents, |t| baseline_for_trade(t).0,
+        );
+        let ev_light = light_m
+            .iter()
+            .find(|m| m.name.to_ascii_lowercase().contains("ev charger"))
+            .expect("EV charger must remain in Light Remodel");
+        assert!((ev_light.quantity - 1.0).abs() < 0.01, "EV charger qty mutated: {}", ev_light.quantity);
+        assert!(
+            !ev_light.name.contains("Core Trunks Retained"),
+            "Specialty EV charger add-on must not be relabeled as Core Trunks Retained"
+        );
+
+        // 2. Switch from Light Remodel to New Build ->
+        //    - EV charger MUST stay qty 1.0 (never 2.38!)
+        //    - Primary structural framing (framing_sqft) AND primary sitework (sitework_sqft) MUST restore despite Deck & Patio!
+        //    - Hybrid POP + Suspended ceiling total MUST sum to ~1920 sq ft (96% of 2000), NEVER 3840 sq ft!
+        let mut nb_spec = res.clone();
+        nb_spec.project_scope = "new_build".into();
+        nb_spec.existing_structures.clear();
+        let (nb_m, _, _, _) = apply_project_scope_to_priced_lines(
+            &light_m, &light_l, &bsum, &austin_loc(), &nb_spec, None, false,
+            resolve_static_baseline_cents, |t| baseline_for_trade(t).0,
+        );
+        let ev_nb = nb_m
+            .iter()
+            .find(|m| m.name.to_ascii_lowercase().contains("ev charger"))
+            .expect("EV charger must survive toggle to New Build");
+        assert!((ev_nb.quantity - 1.0).abs() < 0.01, "EV charger inflated to {}", ev_nb.quantity);
+        assert!(
+            nb_m.iter().any(|m| m.unit == "framing_sqft"),
+            "Primary framing_sqft must restore even when a custom Deck is in framing category"
+        );
+        assert!(
+            nb_m.iter().any(|m| m.unit == "sitework_sqft"),
+            "Primary sitework_sqft must restore even when a custom Patio is in sitework category"
+        );
+        let ceil_sum: f64 = nb_m
+            .iter()
+            .filter(|m| m.category == "ceiling")
+            .map(|m| m.quantity)
+            .sum();
+        assert!(
+            (ceil_sum - 1920.0).abs() <= 5.0,
+            "Hybrid POP+Suspended ceiling must total ~1920 sq ft (not double to 3840), got {ceil_sum}"
+        );
     }
 }

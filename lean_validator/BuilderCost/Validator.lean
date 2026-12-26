@@ -402,7 +402,9 @@ def componentAllowedUnderScopeBool (scope : String) (existing : List String) (c 
     decide (!existing.contains "foundation" ∨ c.category ≠ "foundation") &&
     decide (!existing.contains "roof_structure" ∨ c.category ≠ "roofing") &&
     decide (!existing.contains "exterior_shell" ∨ c.category ≠ "exterior") &&
-    decide (!existing.contains "windows_doors" ∨ c.category ≠ "windows_doors")
+    decide (!existing.contains "windows_doors" ∨ c.category ≠ "windows_doors") &&
+    decide (!existing.contains "site_utilities" ∨ c.category ≠ "sitework") &&
+    decide (!(existing.contains "foundation" && existing.contains "structural_frame") ∨ c.category ≠ "masonry_concrete")
   else
     true
 
@@ -411,7 +413,9 @@ def ComponentAllowedUnderScopeProp (scope : String) (existing : List String) (c 
     ("foundation" ∈ existing → c.category ≠ "foundation") ∧
     ("roof_structure" ∈ existing → c.category ≠ "roofing") ∧
     ("exterior_shell" ∈ existing → c.category ≠ "exterior") ∧
-    ("windows_doors" ∈ existing → c.category ≠ "windows_doors")
+    ("windows_doors" ∈ existing → c.category ≠ "windows_doors") ∧
+    ("site_utilities" ∈ existing → c.category ≠ "sitework") ∧
+    ("foundation" ∈ existing ∧ "structural_frame" ∈ existing → c.category ≠ "masonry_concrete")
 
 private theorem not_contains_or_ne_iff (xs : List String) (k cat target : String) :
     ((!xs.contains k) = true ∨ cat ≠ target) ↔ (k ∈ xs → cat ≠ target) := by
@@ -427,16 +431,36 @@ private theorem not_contains_or_ne_iff (xs : List String) (k cat target : String
     · exact Or.inr (h hk)
     · exact Or.inl (by simp [hk])
 
+private theorem not_both_contains_or_ne_iff (xs : List String) (k1 k2 cat target : String) :
+    ((!(xs.contains k1 && xs.contains k2)) = true ∨ cat ≠ target) ↔
+      (k1 ∈ xs ∧ k2 ∈ xs → cat ≠ target) := by
+  constructor
+  · intro h hk
+    rcases hk with ⟨hk1, hk2⟩
+    rcases h with hnc | hne
+    · have hc1 : xs.contains k1 = true := List.contains_iff_mem.mpr hk1
+      have hc2 : xs.contains k2 = true := List.contains_iff_mem.mpr hk2
+      rw [hc1, hc2] at hnc
+      cases hnc
+    · exact hne
+  · intro h
+    by_cases hk1 : k1 ∈ xs
+    · by_cases hk2 : k2 ∈ xs
+      · exact Or.inr (h ⟨hk1, hk2⟩)
+      · exact Or.inl (by simp [hk1, hk2])
+    · exact Or.inl (by simp [hk1])
+
 theorem componentAllowedUnderScope_iff (scope : String) (existing : List String) (c : ComponentItem) :
     componentAllowedUnderScopeBool scope existing c = true ↔
       ComponentAllowedUnderScopeProp scope existing c := by
   unfold componentAllowedUnderScopeBool ComponentAllowedUnderScopeProp
   by_cases hs : scope = "renovation"
   · simp only [hs, ↓reduceIte, Bool.and_eq_true, decide_eq_true_eq, true_implies]
-    rw [not_contains_or_ne_iff, not_contains_or_ne_iff, not_contains_or_ne_iff, not_contains_or_ne_iff]
+    rw [not_contains_or_ne_iff, not_contains_or_ne_iff, not_contains_or_ne_iff,
+      not_contains_or_ne_iff, not_contains_or_ne_iff, not_both_contains_or_ne_iff]
     constructor
-    · rintro ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩; exact ⟨h1, h2, h3, h4⟩
-    · rintro ⟨h1, h2, h3, h4⟩; exact ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩
+    · rintro ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩; exact ⟨h1, h2, h3, h4, h5, h6⟩
+    · rintro ⟨h1, h2, h3, h4, h5, h6⟩; exact ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
   · simp [hs]
 
 def validRenovationScopeBool (b : BundleInput) : Bool :=
@@ -642,6 +666,21 @@ theorem renovation_no_roofing_leakage (b : BundleInput) (h : ValidBundleProp b)
     ∀ c, c ∈ b.medium.components → c.category ≠ "roofing" := by
   intro c hc
   exact (h.renovation_scope_valid.med_no_leakage c hc hscope).2.1 hexist
+
+theorem renovation_no_sitework_leakage (b : BundleInput) (h : ValidBundleProp b)
+    (hscope : b.project_scope = "renovation")
+    (hexist : "site_utilities" ∈ b.existing_structures) :
+    ∀ c, c ∈ b.medium.components → c.category ≠ "sitework" := by
+  intro c hc
+  exact (h.renovation_scope_valid.med_no_leakage c hc hscope).2.2.2.2.1 hexist
+
+theorem renovation_no_structural_masonry_leakage (b : BundleInput) (h : ValidBundleProp b)
+    (hscope : b.project_scope = "renovation")
+    (hfound : "foundation" ∈ b.existing_structures)
+    (hframe : "structural_frame" ∈ b.existing_structures) :
+    ∀ c, c ∈ b.medium.components → c.category ≠ "masonry_concrete" := by
+  intro c hc
+  exact (h.renovation_scope_valid.med_no_leakage c hc hscope).2.2.2.2.2 ⟨hfound, hframe⟩
 
 theorem bundle_phase_sum_exact (b : BundleInput) (h : ValidBundleProp b)
     (hne : b.phases ≠ []) :

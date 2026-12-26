@@ -398,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "buildercost-cli"
-version = "1.2.12"
+version = "1.2.13"
 dependencies = [
  "anyhow",
  "buildercost-core",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "buildercost-core"
-version = "1.2.12"
+version = "1.2.13"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -446,7 +446,7 @@ dependencies = [
 
 [[package]]
 name = "buildercost-launcher"
-version = "1.2.12"
+version = "1.2.13"
 dependencies = [
  "anyhow",
  "buildercost-core",
@@ -463,7 +463,7 @@ dependencies = [
 
 [[package]]
 name = "buildercost-server"
-version = "1.2.12"
+version = "1.2.13"
 dependencies = [
  "anyhow",
  "axum",

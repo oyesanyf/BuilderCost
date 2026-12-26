@@ -230,7 +230,7 @@ def sampleValidRenovationBundle : BundleInput :=
     medium := sampleRenoMed
     high := sampleRenoHigh
     project_scope := "renovation"
-    existing_structures := ["foundation", "structural_frame", "roof_structure", "exterior_shell"]
+    existing_structures := ["foundation", "structural_frame", "roof_structure", "exterior_shell", "site_utilities"]
     fx_rate_micros := 785400
     low_local_cents := roundMicros 1770000 785400
     medium_local_cents := roundMicros 2183000 785400
@@ -250,6 +250,48 @@ def sampleLeakingRenovationBundle : BundleInput :=
         [ { name := "Leaked Foundation Slab"
             category := "foundation"
             unit := "cu_yd"
+            qty_milli := 1000
+            base_unit_cost_cents := 1000000
+            adjusted_unit_cost_cents := 1000000
+            adjusted_total_cents := 1000000 }
+        , { name := "Renovation Offset: Selective Demolition & Dust Containment"
+            category := "debris_waste"
+            unit := "debris_load"
+            qty_milli := 2000
+            base_unit_cost_cents := 125000
+            adjusted_unit_cost_cents := 125000
+            adjusted_total_cents := 250000 }
+        ] }
+  { sampleValidRenovationBundle with medium := leakyTier }
+
+def sampleLeakingSiteworkBundle : BundleInput :=
+  let leakyTier : EstimateInput :=
+    { sampleRenoMed with
+      components :=
+        [ { name := "Leaked Greenfield Sitework Grading"
+            category := "sitework"
+            unit := "sitework_sqft"
+            qty_milli := 1000
+            base_unit_cost_cents := 1000000
+            adjusted_unit_cost_cents := 1000000
+            adjusted_total_cents := 1000000 }
+        , { name := "Renovation Offset: Selective Demolition & Dust Containment"
+            category := "debris_waste"
+            unit := "debris_load"
+            qty_milli := 2000
+            base_unit_cost_cents := 125000
+            adjusted_unit_cost_cents := 125000
+            adjusted_total_cents := 250000 }
+        ] }
+  { sampleValidRenovationBundle with medium := leakyTier }
+
+def sampleLeakingMasonryBundle : BundleInput :=
+  let leakyTier : EstimateInput :=
+    { sampleRenoMed with
+      components :=
+        [ { name := "Leaked Structural Rebar & Concrete Masonry"
+            category := "masonry_concrete"
+            unit := "12m_rod"
             qty_milli := 1000
             base_unit_cost_cents := 1000000
             adjusted_unit_cost_cents := 1000000
@@ -309,6 +351,10 @@ example : (validateBundle sampleValidRenovationBundle).errors = [] := by decide
 
 example : validateBundleBool sampleLeakingRenovationBundle = false := by decide
 example : (validateBundle sampleLeakingRenovationBundle).renovation_scope_verified = false := by decide
+example : validateBundleBool sampleLeakingSiteworkBundle = false := by decide
+example : (validateBundle sampleLeakingSiteworkBundle).renovation_scope_verified = false := by decide
+example : validateBundleBool sampleLeakingMasonryBundle = false := by decide
+example : (validateBundle sampleLeakingMasonryBundle).renovation_scope_verified = false := by decide
 example : validateBundleBool sampleInvertedTierBundle = false := by decide
 example : (validateBundle sampleInvertedTierBundle).tier_ordering_verified = false := by decide
 example : validateBundleBool sampleDriftedPhaseBundle = false := by decide
@@ -345,6 +391,8 @@ theorem sampleRenoBundle_local_mono :
 #print axioms BuilderCost.bundle_local_currency_monotonic
 #print axioms BuilderCost.renovation_no_foundation_leakage
 #print axioms BuilderCost.renovation_no_roofing_leakage
+#print axioms BuilderCost.renovation_no_sitework_leakage
+#print axioms BuilderCost.renovation_no_structural_masonry_leakage
 #print axioms BuilderCost.bundle_phase_sum_exact
 
 end BuilderCost.Tests
