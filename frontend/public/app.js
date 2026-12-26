@@ -614,26 +614,6 @@
           }
         }
       }
-      const safeCert = data.report_certificate && typeof data.report_certificate === 'object'
-        ? {
-          certificate_id: data.report_certificate.certificate_id || null,
-          verified: Boolean(data.report_certificate.verified),
-          verified_at_utc: data.report_certificate.verified_at_utc || '',
-          report_sha256: data.report_certificate.report_sha256 || '',
-          lean_version: data.report_certificate.lean_version || '4.36.0',
-          theorem_ref: data.report_certificate.theorem_ref || 'BuilderCost.validateBundle_sound',
-          all_tiers_verified: data.report_certificate.all_tiers_verified !== false,
-          tier_ordering_verified: data.report_certificate.tier_ordering_verified !== false,
-          cross_tier_consistency_verified: data.report_certificate.cross_tier_consistency_verified !== false,
-          renovation_scope_verified: data.report_certificate.renovation_scope_verified !== false,
-          fx_conversion_verified: data.report_certificate.fx_conversion_verified !== false,
-          phase_conservation_verified: data.report_certificate.phase_conservation_verified !== false,
-          checked_invariants: Array.isArray(data.report_certificate.checked_invariants)
-            ? data.report_certificate.checked_invariants
-            : [],
-          errors: Array.isArray(data.report_certificate.errors) ? data.report_certificate.errors : [],
-        }
-        : null;
       const allowlisted = {
         estimate_id: data.estimate_id,
         diagram: safeDiagram,
@@ -645,7 +625,6 @@
         totals: data.totals || null,
         pricing_summary: data.pricing_summary || null,
         lean_validation: data.lean_validation || null,
-        report_certificate: safeCert,
         tiers: data.tiers || null,
         build_spec_applied: data.build_spec_applied || null,
         timing: data.timing || null,
@@ -904,7 +883,6 @@
             leanCertHash.title = dbDoc.report_certificate.report_sha256;
           }
           renderLeanPanel(getActiveTierPayload(lastEstimateData)?.lean_validation || lastEstimateData.lean_validation, dbDoc.report_certificate);
-          persistSessionState();
           updateBreadcrumbs();
           return;
         }
@@ -933,7 +911,6 @@
               leanCertHash.title = cert.report_sha256;
             }
             renderLeanPanel(getActiveTierPayload(lastEstimateData)?.lean_validation || lastEstimateData.lean_validation, cert);
-            persistSessionState();
             updateBreadcrumbs();
           }
         }
@@ -5017,6 +4994,9 @@
       const h = data.report_certificate?.report_sha256 || '';
       leanCertHash.textContent = h ? `${h.slice(0, 16)}…` : '--';
       leanCertHash.title = h;
+    }
+    if (data.estimate_id && (!data.report_certificate?.certificate_id || !data.report_certificate?.report_sha256)) {
+      hydrateMissingReportCertificate(data);
     }
 
     if (!opts.fromSessionRestore) {
