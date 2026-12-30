@@ -1,3 +1,4 @@
+mod autoresearch_cmd;
 mod branch_protection;
 mod github;
 mod msi_build;
@@ -14,6 +15,10 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::autoresearch_cmd::{
+    run_autoresearch_eval_cmd, run_autoresearch_ratchet_cmd, AutoresearchEvalCliOptions,
+    AutoresearchRatchetCliOptions,
+};
 use crate::branch_protection::{run_setup_branch_protection, BranchProtectionOptions};
 use crate::github::{detect_repo_root, DEFAULT_REPO};
 use crate::msi_build::{build_msi, MsiBuildOptions, DEFAULT_VERSION};
@@ -116,6 +121,42 @@ enum Commands {
         #[arg(long)]
         verify_only: bool,
     },
+    /// Run locked native Rust + Lean 4 Autoresearch benchmark evaluator (Train / Holdout / All)
+    AutoresearchEval {
+        #[arg(long)]
+        repo_root: Option<PathBuf>,
+        #[arg(long, default_value = "train")]
+        split: String,
+        #[arg(long, default_value = "all")]
+        target: String,
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        record_tsv: Option<PathBuf>,
+        #[arg(long, default_value = "eval")]
+        status: String,
+        #[arg(long, default_value = "manual eval")]
+        description: String,
+    },
+    /// Execute one fail-closed Karpathy keep/discard research ratchet over a single edited file
+    AutoresearchRatchet {
+        #[arg(long)]
+        repo_root: Option<PathBuf>,
+        #[arg(long)]
+        target_file: String,
+        #[arg(long, default_value = "all")]
+        target: String,
+        #[arg(long)]
+        description: String,
+        #[arg(long)]
+        baseline_loss: Option<f64>,
+        #[arg(long, default_value_t = 1e-6)]
+        min_improvement: f64,
+        #[arg(long, default_value = "results.tsv")]
+        results_tsv: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn run() -> anyhow::Result<()> {
@@ -185,6 +226,45 @@ fn run() -> anyhow::Result<()> {
             repo,
             branch,
             verify_only,
+        }),
+        Commands::AutoresearchEval {
+            repo_root,
+            split,
+            target,
+            json,
+            record_tsv,
+            status,
+            description,
+        } => {
+            let _ = run_autoresearch_eval_cmd(AutoresearchEvalCliOptions {
+                repo_root,
+                split,
+                target,
+                json,
+                record_tsv,
+                status,
+                description,
+            })?;
+            Ok(())
+        }
+        Commands::AutoresearchRatchet {
+            repo_root,
+            target_file,
+            target,
+            description,
+            baseline_loss,
+            min_improvement,
+            results_tsv,
+            json,
+        } => run_autoresearch_ratchet_cmd(AutoresearchRatchetCliOptions {
+            repo_root,
+            target_file,
+            target,
+            description,
+            baseline_loss,
+            min_improvement,
+            results_tsv,
+            json,
         }),
     }
 }

@@ -185,6 +185,11 @@ jobs:
           LEAN_VALIDATOR_EXE: ${{ github.workspace }}/lean_validator/.lake/build/bin/buildercost_validator
         run: cargo test --workspace
 
+      - name: Run Locked 4-Target Autoresearch Baseline Evaluation (Train + Blind Holdout + Lean 4)
+        env:
+          LEAN_VALIDATOR_EXE: ${{ github.workspace }}/lean_validator/.lake/build/bin/buildercost_validator
+        run: cargo run -q -p buildercost-cli -- autoresearch-eval --split all --target all
+
   build-windows-msi:
     name: Build Windows MSI Installer Artifact
     runs-on: windows-latest

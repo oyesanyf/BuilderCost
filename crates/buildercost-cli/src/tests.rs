@@ -4,6 +4,11 @@ use std::path::{Path, PathBuf};
 
 use chrono::{Duration as ChronoDuration, Utc};
 
+use crate::autoresearch_cmd::{
+    append_results_tsv, is_ignored_results_artifact, parse_and_validate_single_file_git_status,
+    parse_best_keep_loss_from_tsv, parse_eval_split, parse_eval_target, sanitize_tsv_field,
+    validate_editable_target_path, validate_ratchet_branch, ResultsTsvRow, ALLOWED_EDIT_TARGETS,
+};
 use crate::github::detect_repo_root;
 use crate::msi_build::{stage_payload, verify_staged_payload};
 use crate::release_msi::build_release_notes;
@@ -1337,4 +1342,190 @@ fn ci_workflow_derives_msi_version_dynamically_from_cargo_toml() {
         wf.contains("DisplayVersion -ne $pkgVer"),
         "CI ARP version assertion must validate against dynamic $pkgVer parsed from Cargo.toml"
     );
+}
+
+#[test]
+fn autoresearch_ratchet_guards_enforce_branch_allowlist_and_single_file_scope() {
+    // 1. Branch protection guard: reject main, master, detached HEAD, arbitrary branches
+    assert!(validate_ratchet_branch("main").is_err());
+    assert!(validate_ratchet_branch("MAIN").is_err());
+    assert!(validate_ratchet_branch("master").is_err());
+    assert!(validate_ratchet_branch("HEAD").is_err());
+    assert!(validate_ratchet_branch("").is_err());
+    assert!(validate_ratchet_branch("feature/foo").is_err());
+    assert!(validate_ratchet_branch("research/calibration-1").is_ok());
+    assert!(validate_ratchet_branch("pr/solo-123").is_ok());
+
+    // 2. Tamper-locked files must ALWAYS be rejected
+    for locked in [
+        "crates/buildercost-core/src/autoresearch.rs",
+        "crates\\buildercost-core\\src\\autoresearch.rs",
+        "crates/buildercost-cli/src/autoresearch_cmd.rs",
+        "crates/buildercost-cli/src/tests.rs",
+        "lean_validator/BuilderCost/Validator.lean",
+        "lean_validator/BuilderCost/Tests.lean",
+        ".github/workflows/raptor-security-ci.yml",
+        "Cargo.toml",
+        "Cargo.lock",
+        "../outside.rs",
+        "/etc/passwd",
+        "crates/buildercost-core/src/config.rs",
+    ] {
+        assert!(
+            validate_editable_target_path(locked).is_err(),
+            "Locked or non-allowlisted path must fail closed: {locked}"
+        );
+    }
+
+    // Every allowlisted target passes validation
+    for allowed in ALLOWED_EDIT_TARGETS {
+        assert_eq!(validate_editable_target_path(allowed).unwrap(), *allowed);
+    }
+
+    // 3. Single-file porcelain diff guard
+    let target = "crates/buildercost-core/src/diagram_loader.rs";
+    // Empty diff fails closed
+    assert!(parse_and_validate_single_file_git_status("", target).is_err());
+    // Single matching target + ignored results.tsv succeeds
+    let valid_status = " M crates/buildercost-core/src/diagram_loader.rs\n?? results.tsv\n?? autoresearch/run1.tsv\n";
+    assert_eq!(
+        parse_and_validate_single_file_git_status(valid_status, target).unwrap(),
+        target
+    );
+    // Multi-file diff fails closed
+    let multi_status = " M crates/buildercost-core/src/diagram_loader.rs\n M crates/buildercost-core/src/pricing_engine.rs\n";
+    assert!(parse_and_validate_single_file_git_status(multi_status, target).is_err());
+    // Editing locked evaluator alongside target fails closed
+    let tamper_status = " M crates/buildercost-core/src/diagram_loader.rs\n M crates/buildercost-core/src/autoresearch.rs\n";
+    assert!(parse_and_validate_single_file_git_status(tamper_status, target).is_err());
+    // Wrong file edited fails closed
+    let wrong_file = " M crates/buildercost-core/src/pricing_engine.rs\n";
+    assert!(parse_and_validate_single_file_git_status(wrong_file, target).is_err());
+    // Deletion of target fails closed
+    let deleted = " D crates/buildercost-core/src/diagram_loader.rs\n";
+    assert!(parse_and_validate_single_file_git_status(deleted, target).is_err());
+
+    // 4. Split/Target parsers fail closed on invalid values
+    assert!(parse_eval_split("train").is_ok());
+    assert!(parse_eval_split("holdout").is_ok());
+    assert!(parse_eval_split("all").is_ok());
+    assert!(parse_eval_split("cheat").is_err());
+    assert!(parse_eval_target("all").is_ok());
+    assert!(parse_eval_target("calibration").is_ok());
+    assert!(parse_eval_target("nlp").is_ok());
+    assert!(parse_eval_target("pricing").is_ok());
+    assert!(parse_eval_target("rl").is_ok());
+    assert!(parse_eval_target("bogus").is_err());
+    assert!(is_ignored_results_artifact("results.tsv"));
+    assert!(is_ignored_results_artifact("autoresearch/exp.tsv"));
+    assert!(!is_ignored_results_artifact("autoresearch/program.md"));
+}
+
+#[test]
+fn autoresearch_tsv_logging_sanitizes_control_chars_and_finds_best_keep_loss() {
+    let tmp = unique_temp_dir("bc_cli_autoresearch_tsv");
+    let tsv = tmp.join("results.tsv");
+
+    assert_eq!(sanitize_tsv_field("ok\twith\nctrl\x07\u{FFFD}text"), "ok with ctrl text");
+
+    append_results_tsv(
+        &tsv,
+        &ResultsTsvRow {
+            timestamp_utc: "2026-12-30T10:00:00Z".to_string(),
+            commit: "abc1234".to_string(),
+            target: "all".to_string(),
+            split: "train".to_string(),
+            train_loss: 0.145000,
+            holdout_loss: None,
+            lean_passed: 20,
+            lean_total: 20,
+            corpus_sha256: "deadbeef".to_string(),
+            status: "keep".to_string(),
+            duration_ms: 4200,
+            description: "baseline\twith\nnewline".to_string(),
+        },
+    )
+    .unwrap();
+    append_results_tsv(
+        &tsv,
+        &ResultsTsvRow {
+            timestamp_utc: "2026-12-30T10:05:00Z".to_string(),
+            commit: "def5678".to_string(),
+            target: "all".to_string(),
+            split: "train".to_string(),
+            train_loss: 0.131250,
+            holdout_loss: None,
+            lean_passed: 20,
+            lean_total: 20,
+            corpus_sha256: "deadbeef".to_string(),
+            status: "keep".to_string(),
+            duration_ms: 4100,
+            description: "improved nlp".to_string(),
+        },
+    )
+    .unwrap();
+    append_results_tsv(
+        &tsv,
+        &ResultsTsvRow {
+            timestamp_utc: "2026-12-30T10:06:00Z".to_string(),
+            commit: "def5678".to_string(),
+            target: "all".to_string(),
+            split: "train".to_string(),
+            train_loss: 0.010000,
+            holdout_loss: None,
+            lean_passed: 0,
+            lean_total: 20,
+            corpus_sha256: "deadbeef".to_string(),
+            status: "crash_lean".to_string(),
+            duration_ms: 3900,
+            description: "broken lean must be ignored".to_string(),
+        },
+    )
+    .unwrap();
+
+    let raw = fs::read_to_string(&tsv).unwrap();
+    assert_eq!(raw.lines().count(), 4); // header + 3 rows
+    assert!(
+        !raw.chars()
+            .any(|ch| u32::from(ch) < 32 && ch != '\n' && ch != '\r' && ch != '\t'),
+        "TSV must contain zero ASCII control characters"
+    );
+    let best = parse_best_keep_loss_from_tsv(&raw, "all").expect("best keep loss");
+    assert!((best - 0.13125).abs() < 1e-6);
+    assert!(parse_best_keep_loss_from_tsv(&raw, "nlp").is_none());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn autoresearch_program_gitignore_and_zero_msi_bloat_invariants() {
+    let root = detect_repo_root();
+    let program = fs::read_to_string(root.join("autoresearch").join("program.md"))
+        .expect("autoresearch/program.md must exist");
+    assert!(program.contains("autoresearch-eval"));
+    assert!(program.contains("autoresearch-ratchet"));
+    assert!(program.contains("BuilderCost.validateBundle_sound"));
+    assert!(program.contains("results.tsv"));
+    assert!(
+        !program
+            .chars()
+            .any(|ch| u32::from(ch) < 32 && ch != '\n' && ch != '\r' && ch != '\t'),
+        "autoresearch/program.md must contain zero control characters"
+    );
+
+    let gitignore = fs::read_to_string(root.join(".gitignore")).expect(".gitignore must exist");
+    assert!(gitignore.contains("results.tsv"));
+    assert!(gitignore.contains("autoresearch/*.tsv"));
+
+    // Verify MSI stage_payload NEVER copies autoresearch/ or results.tsv into the Windows installer
+    let tmp = unique_temp_dir("bc_cli_stage_no_autoresearch");
+    let repo = tmp.join("repo");
+    let stage = tmp.join("stage");
+    create_synthetic_rust_repo(&repo);
+    write_file_tree(&repo, "autoresearch/program.md", b"# Research\n");
+    write_file_tree(&repo, "results.tsv", b"header\n");
+    stage_payload(&repo, &stage, None, None, true, true).unwrap();
+    assert!(!stage.join("autoresearch").exists());
+    assert!(!stage.join("results.tsv").exists());
+    let _ = fs::remove_dir_all(&tmp);
 }
