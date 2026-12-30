@@ -851,8 +851,8 @@ async fn evaluate_calibration_split(
                 &alt_spec,
                 Some(&permit_specs),
                 regional_bench.mandatory_fire_sprinkler,
-                &mat_resolver,
-                &lab_resolver,
+                mat_resolver,
+                lab_resolver,
             );
             let (back_mats, back_labs, back_resolved, _) = apply_project_scope_to_priced_lines(
                 &alt_mats,
@@ -862,8 +862,8 @@ async fn evaluate_calibration_split(
                 &applied_spec,
                 Some(&permit_specs),
                 regional_bench.mandatory_fire_sprinkler,
-                &mat_resolver,
-                &lab_resolver,
+                mat_resolver,
+                lab_resolver,
             );
             let alt_oh = if alt_resolved.project_scope == "renovation" {
                 RENOVATION_OFFSET_CONTINGENCY_BPS
@@ -1391,13 +1391,23 @@ fn set_f1(pred: &BTreeSet<String>, gold: &BTreeSet<String>) -> f64 {
     (2.0 * prec * rec) / (prec + rec)
 }
 
+struct NlpCaseEval {
+    scope_ok: bool,
+    ret_f1: f64,
+    rep_f1: f64,
+    deliv_f1: f64,
+    addr_ok: Option<bool>,
+    deliv_fp: usize,
+    failure_note: Option<String>,
+}
+
 fn evaluate_nlp_split(split: EvalSplit) -> NlpMetrics {
     let cases: Vec<NlpCase> = nlp_cases()
         .into_iter()
         .filter(|c| split == EvalSplit::All || c.split == split)
         .collect();
 
-    let per_case: Vec<(bool, f64, f64, f64, Option<bool>, usize, Option<String>)> = cases
+    let per_case: Vec<NlpCaseEval> = cases
         .par_iter()
         .map(|c| {
             let fname_hint = extract_filename_scope_hint(c.filename);
@@ -1481,23 +1491,31 @@ fn evaluate_nlp_split(split: EvalSplit) -> NlpMetrics {
                 None
             };
 
-            (scope_ok, ret_f1, rep_f1, deliv_f1, addr_ok, deliv_fp, failure_note)
+            NlpCaseEval {
+                scope_ok,
+                ret_f1,
+                rep_f1,
+                deliv_f1,
+                addr_ok,
+                deliv_fp,
+                failure_note,
+            }
         })
         .collect();
 
     let n = per_case.len().max(1) as f64;
-    let scope_acc = per_case.iter().filter(|x| x.0).count() as f64 / n;
-    let retained_f1 = per_case.iter().map(|x| x.1).sum::<f64>() / n;
-    let replace_f1 = per_case.iter().map(|x| x.2).sum::<f64>() / n;
-    let deliverable_f1 = per_case.iter().map(|x| x.3).sum::<f64>() / n;
-    let addr_checks: Vec<bool> = per_case.iter().filter_map(|x| x.4).collect();
+    let scope_acc = per_case.iter().filter(|x| x.scope_ok).count() as f64 / n;
+    let retained_f1 = per_case.iter().map(|x| x.ret_f1).sum::<f64>() / n;
+    let replace_f1 = per_case.iter().map(|x| x.rep_f1).sum::<f64>() / n;
+    let deliverable_f1 = per_case.iter().map(|x| x.deliv_f1).sum::<f64>() / n;
+    let addr_checks: Vec<bool> = per_case.iter().filter_map(|x| x.addr_ok).collect();
     let address_acc = if addr_checks.is_empty() {
         1.0
     } else {
         addr_checks.iter().filter(|&&b| b).count() as f64 / (addr_checks.len() as f64)
     };
-    let fp_total: usize = per_case.iter().map(|x| x.5).sum();
-    let failing_cases: Vec<String> = per_case.into_iter().filter_map(|x| x.6).collect();
+    let fp_total: usize = per_case.iter().map(|x| x.deliv_fp).sum();
+    let failing_cases: Vec<String> = per_case.into_iter().filter_map(|x| x.failure_note).collect();
 
     let weighted_score = 0.30 * scope_acc
         + 0.20 * retained_f1

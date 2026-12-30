@@ -1604,6 +1604,7 @@ pub fn apply_renovation_filter_to_extraction(
             continue;
         }
         if has_foundation && has_frame && cat == "masonry_concrete" {
+            dropped_structural_frame = true;
             suppressed_any = true;
             continue;
         }
