@@ -14,7 +14,7 @@ anyhow = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 hayro = "0.10"
 pdf-extract = "0.12"
-lopdf = "0.42"
+lopdf = "0.48"
 image = { version = "0.25", features = ["png", "jpeg", "webp"] }
 imageproc = "0.27"
 ab_glyph = "0.2"
