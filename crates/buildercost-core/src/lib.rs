@@ -1,4 +1,5 @@
 pub mod ai_providers;
+pub mod autoresearch;
 pub mod benchmarks;
 pub mod build_spec;
 pub mod chat_engine;

@@ -43,3 +43,8 @@ dist/
 *.cer
 *.pvk
 *.spc
+
+# Autoresearch experiment logs (leave untracked, never commit)
+results.tsv
+autoresearch/*.tsv
+autoresearch/results*.json

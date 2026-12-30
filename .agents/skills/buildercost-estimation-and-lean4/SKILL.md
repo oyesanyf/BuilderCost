@@ -27,6 +27,9 @@ description: >-
 6. **SQLite WAL Persistence, Revision History, Continuous RL & HTTP Endpoints** (`crates/buildercost-core/src/persistence.rs`, `crates/buildercost-core/src/rl_engine.rs`, `crates/buildercost-server/src/lib.rs`):
    - Persists every saved estimate and immutable revision snapshot in `buildercost.db` (`saved_estimates` + `estimate_revisions` with `ON DELETE CASCADE`, bounded at `MAX_REVISIONS_PER_ESTIMATE = 100` while preserving Rev #1 baseline, automatic legacy baseline backfill, non-destructive revision restore recording a new `restored_revision` entry, and permanent single/bulk estimate deletion via `DELETE /api/estimates/{id}` and `DELETE /api/estimates`).
    - Updates UCB1 strategy bandits, extraction prompt lessons, and TD(0) regional pricing multipliers in `rl_memory.db` and exposes all 27 `/api/*` endpoints (including `/api/history`, `/api/estimates/{id}/revisions`, `/api/estimates/{id}/revisions/{num}`, `/api/estimates/{id}/revisions/{num}/restore`, `DELETE /api/estimates/{id}`, and `DELETE /api/estimates`) via native Axum (`BuilderCostService.exe`).
+7. **Native Rust + Lean 4 Autoresearch Benchmark & Keep/Discard Ratchet** (`crates/buildercost-core/src/autoresearch.rs`, `crates/buildercost-cli/src/autoresearch_cmd.rs`, `autoresearch/program.md`):
+   - Locked 4-target deterministic benchmark suite (`calibration` + 32 compiled Lean 4 proofs, `nlp`, `pricing`, `rl` 5-baseline matched-seed benchmark with 95% CIs + Stage 2 JSON repair) split into `train` and blind `holdout` corpora fingerprinted by `corpus_sha256`.
+   - Fail-closed CLI ratchet (`buildercost-cli autoresearch-eval` and `buildercost-cli autoresearch-ratchet`) strictly enforcing dedicated `research/*` branches, single-file allowlist edits (tamper-locked evaluator, Lean 4 proofs, CI, and test suite), blank-secret verification, zero-warning Clippy, full workspace tests, Lean 4 proof gate, `CREATE_NO_WINDOW` subprocess execution (zero DOS windows), and untracked `results.tsv` logging.
 
 ## Verification Steps
 
@@ -35,7 +38,11 @@ description: >-
    Select-String -Path 'lean_validator\BuilderCost\*.lean','lean_validator\BuilderCost.lean','lean_validator\Main.lean' -Pattern '\bsorry\b'
    $env:PATH = "$env:USERPROFILE\.elan\bin;$env:PATH"; Push-Location lean_validator; lake build; Pop-Location
    ```
-2. Run the native Rust workspace tests (Lean 4 parity, estimation math, HTTP endpoints, pricing, geocoding, 9-sheet Excel, persistence, RL, and regression parity):
+2. Run the native Rust workspace tests (Lean 4 parity, estimation math, HTTP endpoints, pricing, geocoding, 9-sheet Excel, persistence, RL, autoresearch evaluator/ratchet, and regression parity):
    ```powershell
    cargo test --workspace
+   ```
+3. Run the locked 4-target Train + blind-Holdout Autoresearch evaluation (zero Python, zero DOS windows):
+   ```powershell
+   cargo run -q -p buildercost-cli -- autoresearch-eval --split all --target all
    ```

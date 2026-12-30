@@ -14,3 +14,4 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 sha2 = "0.10"
 hex = "0.4"
 chrono = { version = "0.4", features = ["clock"] }
+tokio = { version = "1", features = ["rt-multi-thread"] }
