@@ -55,9 +55,9 @@ use crate::pricing_engine::{
 use crate::report_verifier::verify_full_estimate_with_lean;
 use crate::rl_engine::{ContinuousRLEngine, EXTRACTION_ARMS, PricingObservation};
 use crate::schemas::{
-    BuildSpecOptions, BuildingSummary, EstimateTiers, ExtractedComponentSpec,
-    ExtractedDiagramData, ExtractedLaborHint, PermitSpecsDetected, TierEstimate, TierKey,
-    ValidationResult, DEFAULT_RENOVATION_EXISTING_STRUCTURES,
+    BuildSpecOptions, BuildingSummary, EstimateTiers, ExtractedBuildingSummary,
+    ExtractedComponentSpec, ExtractedDiagramData, ExtractedLaborHint, PermitSpecsDetected,
+    TierEstimate, TierKey, ValidationResult, DEFAULT_RENOVATION_EXISTING_STRUCTURES,
     RENOVATION_OFFSET_CONTINGENCY_BPS,
 };
 
@@ -548,7 +548,7 @@ fn synthetic_extraction_for_scenario(sc: &CalibrationScenario) -> ExtractedDiagr
     let width = (sc.footprint_sqft.sqrt() * 1.15).round().max(24.0);
     let depth = (sc.footprint_sqft / width).round().max(20.0);
     ExtractedDiagramData {
-        building_summary: BuildingSummary {
+        building_summary: ExtractedBuildingSummary {
             building_type: format!("{}-story Single Family Residence", sc.stories),
             stories: sc.stories,
             footprint_sqft: sc.footprint_sqft,
@@ -623,9 +623,19 @@ fn synthetic_extraction_for_scenario(sc: &CalibrationScenario) -> ExtractedDiagr
                 hours: (sc.conditioned_sqft * 0.14).round().max(110.0),
             },
         ],
-        ai_provider: "autoresearch_deterministic".to_string(),
-        vision_model: None,
-        reasoning_model: None,
+    }
+}
+
+fn to_building_summary(eb: &ExtractedBuildingSummary) -> BuildingSummary {
+    BuildingSummary {
+        building_type: eb.building_type.clone(),
+        stories: eb.stories,
+        footprint_sqft: eb.footprint_sqft,
+        conditioned_sqft: eb.conditioned_sqft,
+        dimensions_ft: eb.dimensions_ft.clone(),
+        rooms: eb.rooms.clone(),
+        vision_notes: eb.vision_notes.clone(),
+        detected_address: eb.detected_address.clone(),
     }
 }
 
@@ -770,8 +780,9 @@ async fn evaluate_calibration_split(
             )
             .await;
 
+            let summary = to_building_summary(&reconciled.building_summary);
             let tiered = build_tiered_estimates(
-                &reconciled.building_summary,
+                &summary,
                 &loc,
                 &priced_mats,
                 &priced_labs,
@@ -779,7 +790,7 @@ async fn evaluate_calibration_split(
             );
             let bench = evaluate_benchmark_alignment_with_scope(
                 &loc,
-                reconciled.building_summary.conditioned_sqft,
+                summary.conditioned_sqft,
                 &tiered.low.totals,
                 &tiered.medium.totals,
                 &tiered.high.totals,
@@ -797,7 +808,7 @@ async fn evaluate_calibration_split(
             let tiers_payload = build_tiers_from_map(&tiered);
             let cert_initial = verify_full_estimate_with_lean(
                 sc.id,
-                &reconciled.building_summary,
+                &summary,
                 &loc,
                 &tiers_payload,
                 Some(&applied_spec),
@@ -835,7 +846,7 @@ async fn evaluate_calibration_split(
             let (alt_mats, alt_labs, alt_resolved, _) = apply_project_scope_to_priced_lines(
                 &priced_mats,
                 &priced_labs,
-                &reconciled.building_summary,
+                &summary,
                 &loc,
                 &alt_spec,
                 Some(&permit_specs),
@@ -846,7 +857,7 @@ async fn evaluate_calibration_split(
             let (back_mats, back_labs, back_resolved, _) = apply_project_scope_to_priced_lines(
                 &alt_mats,
                 &alt_labs,
-                &reconciled.building_summary,
+                &summary,
                 &loc,
                 &applied_spec,
                 Some(&permit_specs),
@@ -860,7 +871,7 @@ async fn evaluate_calibration_split(
                 1500
             };
             let alt_tiered = build_tiered_estimates(
-                &reconciled.building_summary,
+                &summary,
                 &loc,
                 &alt_mats,
                 &alt_labs,
@@ -868,7 +879,7 @@ async fn evaluate_calibration_split(
             );
             let alt_bench = evaluate_benchmark_alignment_with_scope(
                 &loc,
-                reconciled.building_summary.conditioned_sqft,
+                summary.conditioned_sqft,
                 &alt_tiered.low.totals,
                 &alt_tiered.medium.totals,
                 &alt_tiered.high.totals,
@@ -886,7 +897,7 @@ async fn evaluate_calibration_split(
             let alt_payload = build_tiers_from_map(&alt_tiered);
             let cert_alt = verify_full_estimate_with_lean(
                 &format!("{}_alt", sc.id),
-                &reconciled.building_summary,
+                &summary,
                 &loc,
                 &alt_payload,
                 Some(&alt_resolved),
@@ -896,7 +907,7 @@ async fn evaluate_calibration_split(
             .await;
 
             let back_tiered = build_tiered_estimates(
-                &reconciled.building_summary,
+                &summary,
                 &loc,
                 &back_mats,
                 &back_labs,
@@ -905,7 +916,7 @@ async fn evaluate_calibration_split(
             let back_payload = build_tiers_from_map(&back_tiered);
             let cert_back = verify_full_estimate_with_lean(
                 &format!("{}_back", sc.id),
-                &reconciled.building_summary,
+                &summary,
                 &loc,
                 &back_payload,
                 Some(&back_resolved),
